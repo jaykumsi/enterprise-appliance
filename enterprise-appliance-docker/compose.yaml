@@ -1,0 +1,147 @@
+name: tinitiate-aws
+
+services:
+  floci:
+    # Pinned: 2.x publishes MSK (Kafka) brokers on host ports so tools on your machine can connect.
+    image: floci/floci:${FLOCI_VERSION:-2.5.0}
+    environment:
+      FLOCI_HOSTNAME: floci
+      FLOCI_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      FLOCI_STORAGE_MODE: hybrid
+      FLOCI_STORAGE_PERSISTENT_PATH: /app/data
+      # MSK runs each Kafka cluster as a Redpanda container. Its host listener is published on a port in
+      # 9300-9399 and advertised as localhost:<port>; containers use <container-name>:9092.
+      FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME: localhost
+      # SQS kept in memory: with saved storage, Floci slows down as a queue fills (about 2,700 sends/s empty,
+      # 160/s at 60,000 messages). In memory it stays fast, but queues and messages are gone after Floci restarts;
+      # create them again on the Control Tower page. Set FLOCI_SQS_STORAGE_MODE=hybrid to keep them instead.
+      FLOCI_STORAGE_SERVICES_SQS_MODE: ${FLOCI_SQS_STORAGE_MODE:-memory}
+      # Floci's FIFO queues slow down as their deduplication cache grows. Purging a queue (Reset stream) clears it.
+      FLOCI_SERVICES_SQS_CLEAR_FIFO_DEDUPLICATION_CACHE_ON_PURGE: "true"
+    ports:
+      - "${FLOCI_AWS_PORT:-4566}:4566"
+      # RDS: Floci proxies the first database instance on 7001 (Control Tower uses one shared instance)
+      - "${FLOCI_RDS_PORT:-7001}:7001"
+    volumes:
+      - aws_floci_data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+
+  website:
+    build:
+      context: ./website
+      args:
+        SITE_REPO: ${SITE_REPO:-https://github.com/jaykumsi/enterprise-appliance.git}
+        SITE_REF: ${SITE_REF:-main}
+    image: enterprise-appliance-website:latest
+    ports:
+      - "${WEBSITE_PORT:-8081}:80"
+    restart: unless-stopped
+
+  control-tower-api:
+    build:
+      context: ./control-tower-api
+    image: enterprise-appliance-control-tower-api:latest
+    environment:
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      AWS_ENDPOINT_URL: http://floci:4566
+      SITE_BASE: http://website
+      RDS_INSTANCE_ID: ${RDS_INSTANCE_ID:-tinitiate-rds}
+      RDS_MASTER_USERNAME: ${RDS_MASTER_USERNAME:-tinitiate}
+      RDS_MASTER_PASSWORD: ${RDS_MASTER_PASSWORD:-Tinitiate23456}
+      RDS_HOST_PORT: ${FLOCI_RDS_PORT:-7001}
+      DOCDB_CLUSTER_ID: ${DOCDB_CLUSTER_ID:-tinitiate-docdb}
+      DOCDB_MASTER_USERNAME: ${DOCDB_MASTER_USERNAME:-tinitiate}
+      DOCDB_MASTER_PASSWORD: ${DOCDB_MASTER_PASSWORD:-Tinitiate23456}
+      DOCDB_HOST_PORT: ${DOCDB_PORT:-27017}
+      DYNAMODB_ADMIN_URL: http://localhost:${DYNAMODB_ADMIN_PORT:-8001}
+      KAFKA_UI_URL: http://localhost:${KAFKA_UI_PORT:-8090}
+      MSK_CLUSTER_NAME: ${MSK_CLUSTER_NAME:-tinitiate-msk}
+      EXPORT_DIR: /data/exports
+    volumes:
+      # Files exported from DynamoDB and DocumentDB delta batches, for download.
+      - control_tower_exports:/data/exports
+    depends_on:
+      - floci
+      - website
+    restart: unless-stopped
+
+  # Browser UI for the DynamoDB tables in Floci (the Floci UI has no DynamoDB page).
+  dynamodb-admin:
+    image: aaronshaf/dynamodb-admin:5.1.3
+    environment:
+      DYNAMO_ENDPOINT: http://floci:4566
+      AWS_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+    ports:
+      - "${DYNAMODB_ADMIN_PORT:-8001}:8001"
+    depends_on:
+      - floci
+    restart: unless-stopped
+
+  # Floci runs DocumentDB as its own container (floci-aws-docdb-<cluster id>) without a host port.
+  # This forwards localhost:27017 to it so Compass or mongosh on your machine can connect.
+  docdb-proxy:
+    image: alpine/socat:1.8.0.1
+    command: tcp-listen:27017,fork,reuseaddr tcp-connect:floci-aws-docdb-${DOCDB_CLUSTER_ID:-tinitiate-docdb}:27017
+    ports:
+      - "${DOCDB_PORT:-27017}:27017"
+    depends_on:
+      - floci
+    restart: unless-stopped
+
+  # Floci runs each MSK (Kafka) cluster as a Redpanda container (floci-aws-msk-<random id>) but doesn't start it
+  # again after Docker or the machine restarts. This starts stopped brokers and sets them to restart with Docker.
+  # It also gives the Control Tower cluster's broker the fixed name "msk" on this network, for Kafka UI, and
+  # restarts Kafka UI when the cluster gets a new broker.
+  msk-keeper:
+    image: docker:27.3.1-cli
+    environment:
+      MSK_CLUSTER: ${MSK_CLUSTER_NAME:-tinitiate-msk}
+      NETWORK: tinitiate-aws_default
+    command:
+      - sh
+      - -c
+      - |
+        while true; do
+          for c in $$(docker ps -aq --filter label=io.floci.service=msk); do
+            docker update --restart unless-stopped "$$c" >/dev/null
+            [ "$$(docker inspect -f '{{.State.Running}}' "$$c")" = true ] || docker start "$$c" >/dev/null
+          done
+          c=$$(docker ps -q --filter label=io.floci.service=msk --filter "label=io.floci.resource-id=$$MSK_CLUSTER" | head -n 1)
+          if [ -n "$$c" ] && ! docker inspect -f "{{json (index .NetworkSettings.Networks \"$$NETWORK\").Aliases}}" "$$c" | grep -q '"msk"'; then
+            docker network disconnect "$$NETWORK" "$$c" && docker network connect --alias msk "$$NETWORK" "$$c" && echo "named $$c msk"
+            # A new broker (the cluster was deleted and created again): Kafka UI keeps the old broker's address
+            # until it restarts.
+            for ui in $$(docker ps -q --filter label=com.docker.compose.project=tinitiate-aws --filter label=com.docker.compose.service=kafka-ui); do
+              docker restart "$$ui" >/dev/null && echo "restarted Kafka UI"
+            done
+          fi
+          sleep 15
+        done
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      - floci
+    restart: unless-stopped
+
+  # Browser UI for the Kafka topics (read-only). It shows the cluster as offline until the first
+  # "Create Kafka topics" click on the Control Tower page.
+  kafka-ui:
+    image: kafbat/kafka-ui:v1.1.0
+    environment:
+      KAFKA_CLUSTERS_0_NAME: ${MSK_CLUSTER_NAME:-tinitiate-msk}
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: msk:9092
+      KAFKA_CLUSTERS_0_READONLY: "true"
+    ports:
+      - "${KAFKA_UI_PORT:-8090}:8080"
+    depends_on:
+      - msk-keeper
+    restart: unless-stopped
+
+volumes:
+  aws_floci_data:
+  control_tower_exports:
