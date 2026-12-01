@@ -129,7 +129,10 @@
       delete jobsByKey[serviceOf(job)];
       if (job.status === "done") {
         var r = job.result || {};
-        var extra = r.kinesis_archive ? " Archived " + num(r.records) + " records from Kinesis in " + num(r.files) + " files to S3."
+        if (r.report) fetchReport(true);
+        var extra = r.report ? " Kafka " + num(r.kafka_messages) + " messages · SQS " + num(r.sqs_waiting) + " waiting · Kinesis " +
+            num(r.kinesis_records) + " records. Results are in 4 · Stream report."
+          : r.kinesis_archive ? " Archived " + num(r.records) + " records from Kinesis in " + num(r.files) + " files to S3."
           : r.sqs_archive ? " Archived " + num(r.records) + " messages from " + r.queue + " in " + num(r.files) +
             " files to S3 and deleted them from the queue." + (r.left_in_queue ? " Left " + num(r.left_in_queue) +
             " messages that aren't change events in the queue." : "")
@@ -974,6 +977,7 @@
     var streaming = running && /^(Stream at|Publish \d)/.test(job.label);
     var c = card("Real-time change stream", "AmazonMSK.svg", "Inserts, updates and deletes as they happen · to Kafka, SQS and Kinesis");
     c.classList.add("ct-wide");
+    c.querySelector(".ct-head").appendChild(reportLink());
     var has = function (name) { return q.queues.some(function (x) { return x.name === name && x.exists; }); };
     var avail = { kafka: k.created, sqs: has(slug + "-changes"), sqs_fifo: has(slug + "-changes.fifo"), kinesis: !!(S.kinesis && S.kinesis.created) };
     var opts = Object.keys(S.destinations).map(function (d) {
@@ -1133,6 +1137,7 @@
     } else if (st.snapshot) hist.appendChild(el("p", "ct-meta", streaming ? "This run appears here when it finishes." : "No stream runs yet."));
     right.appendChild(hist);
     archiveSection(c, A, k, running);
+    reportSection(c);
 
     c.appendChild(el("p", "ct-meta", "Every message is a Debezium-style change event: {op, before, after, ts_ms, source}. op is r (snapshot), " +
       "c (insert), u (update) or d (delete); columns are snake_case like the RDS tables. Updates carry only after; deletes carry the " +
@@ -1408,6 +1413,150 @@
     }
   }
 
+  // ---------- stream report: runs clients/stream_report.py in the API container ----------
+  var report = null;
+
+  function fetchReport(scroll) {
+    return request("GET", api + "/stream/report").then(function (r) {
+      report = r && r.ran ? r : null;
+      render();
+      if (scroll) {
+        var box = document.getElementById("ct-stream-report");
+        if (box) box.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }).catch(function () {});
+  }
+
+  function reportRunning() { var j = jobsByKey.report; return !!(busy.report || (j && j.status === "running")); }
+
+  function runReport() {
+    if (reportRunning()) return;
+    run("report", "Stream report", function () { return request("POST", api + "/stream/report"); });
+  }
+
+  function reportLink() {
+    var a = el("a", "ct-link", reportRunning() ? "Stream report running…" : "Run stream report");
+    a.href = "#ct-stream-report";
+    a.addEventListener("click", function (e) {
+      e.preventDefault();
+      runReport();
+      var box = document.getElementById("ct-stream-report");
+      if (box) box.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    return a;
+  }
+
+  var OP_NAMES = ["snapshot", "insert", "update", "delete"];
+
+  function grid(headers, rows) {
+    var wrap = el("div", "ct-report-table");
+    var t = el("table", "ct-offsets");
+    var h = el("tr");
+    headers.forEach(function (x) { h.appendChild(el("th", null, x)); });
+    t.appendChild(h);
+    rows.forEach(function (r) {
+      var tr = el("tr", r.total ? "ct-total" : null);
+      r.cells.forEach(function (x) { tr.appendChild(el("td", null, typeof x === "number" ? num(x) : x)); });
+      t.appendChild(tr);
+    });
+    wrap.appendChild(t);
+    return wrap;
+  }
+
+  function opCells(ops) { return OP_NAMES.map(function (n) { return ops ? ops[n] : "—"; }); }
+  function sumOps(list) {
+    var t = { snapshot: 0, insert: 0, update: 0, delete: 0 };
+    list.forEach(function (o) { if (o) OP_NAMES.forEach(function (n) { t[n] += o[n]; }); });
+    return t;
+  }
+
+  function newestList(items, where) {
+    if (!items.length) return null;
+    var ul = el("ul", "ct-report-newest");
+    items.forEach(function (n) { ul.appendChild(el("li", null, where(n) + " · " + n.text)); });
+    return ul;
+  }
+
+  function reportBody(r) {
+    var body = el("div", "ct-report-body");
+    // Kafka
+    var k = r.kafka || {};
+    var kb = el("div", "ct-report-part");
+    kb.appendChild(el("h4", null, "Kafka (Amazon MSK)"));
+    var kc = k.companies && k.companies[slug];
+    if (k.error) kb.appendChild(el("p", "ct-meta", k.error));
+    else if (!kc) kb.appendChild(el("p", "ct-meta", "No topics for this company yet."));
+    else {
+      kb.appendChild(el("p", "ct-meta", num(kc.topics.length) + " topics · " + num(kc.messages) + " messages · cluster " + k.cluster +
+        ". Each delete is followed by a tombstone, so Kafka holds more messages than SQS or Kinesis."));
+      var rows = kc.topics.map(function (t) {
+        return { cells: [t.topic, t.messages].concat(opCells(t.ops), [t.tombstones,
+          Object.keys(t.partitions).map(function (p) { return "p" + p + ": " + num(t.partitions[p]); }).join("  ")]) };
+      });
+      rows.push({ total: true, cells: ["Total", kc.messages].concat(opCells(sumOps(kc.topics.map(function (t) { return t.ops; }))),
+        [kc.topics.reduce(function (a, t) { return a + (t.tombstones || 0); }, 0), ""]) });
+      kb.appendChild(grid(["Topic", "Messages", "Snapshot", "Insert", "Update", "Delete", "Tombstone", "Per partition"], rows));
+      var newest = [];
+      kc.topics.forEach(function (t) { t.newest.forEach(function (n) { newest.push({ text: n.text, where: t.table + " p" + n.partition + " offset " + n.offset }); }); });
+      var nl = newestList(newest, function (n) { return n.where; });
+      if (nl) { kb.appendChild(el("p", "ct-meta", "Newest messages per topic:")); kb.appendChild(nl); }
+    }
+    body.appendChild(kb);
+    // SQS
+    var sb = el("div", "ct-report-part");
+    sb.appendChild(el("h4", null, "Amazon SQS"));
+    var sq = r.sqs || {};
+    if (sq.error) sb.appendChild(el("p", "ct-meta", sq.error));
+    else if (!sq[slug]) sb.appendChild(el("p", "ct-meta", "No queues for this company yet."));
+    else {
+      sb.appendChild(el("p", "ct-meta", "Counts only: SQS has no read-only receive, because receiving a message counts as a delivery try."));
+      sb.appendChild(grid(["Queue", "Type", "Waiting", "In flight", "Delayed"], sq[slug].map(function (q) {
+        return { cells: [q.queue, q.type, q.waiting, q.in_flight, q.delayed] };
+      })));
+    }
+    body.appendChild(sb);
+    // Kinesis
+    var nb = el("div", "ct-report-part");
+    nb.appendChild(el("h4", null, "Amazon Kinesis Data Streams"));
+    var ks = r.kinesis;
+    if (ks && ks.error) nb.appendChild(el("p", "ct-meta", ks.error));
+    else if (!ks || !ks.length) nb.appendChild(el("p", "ct-meta", "No data stream for this company yet."));
+    else ks.forEach(function (s) {
+      nb.appendChild(el("p", "ct-meta", s.stream + " · " + s.status + " · " + s.shards.length + " shards · " + num(s.records) +
+        " records · kept " + s.retention_hours + " hours"));
+      nb.appendChild(grid(["Shard", "Records", "Snapshot", "Insert", "Update", "Delete"], s.shards.map(function (x) {
+        return { cells: [shardName(x.shard), x.records].concat(opCells(x.ops)) };
+      }).concat([{ total: true, cells: ["Total", s.records].concat(opCells(s.ops)) }])));
+      var tables = Object.keys(s.tables);
+      if (tables.length) nb.appendChild(grid(["Table", "Records", "Snapshot", "Insert", "Update", "Delete"], tables.map(function (t) {
+        return { cells: [t, s.tables[t].records].concat(opCells(s.tables[t].ops)) };
+      })));
+      var nl = newestList(s.newest, function (n) { return shardName(n.shard) + " seq …" + n.sequence.slice(-8); });
+      if (nl) { nb.appendChild(el("p", "ct-meta", "Newest records:")); nb.appendChild(nl); }
+    });
+    body.appendChild(nb);
+    return body;
+  }
+
+  function reportSection(c) {
+    var box = el("div", "ct-archive ct-report");
+    box.id = "ct-stream-report";
+    section(box, "4 · Stream report");
+    box.appendChild(el("p", "ct-meta", "Runs the client program clients/stream_report.py in the background: it reads every Kafka topic " +
+      "and the Kinesis stream from the start, and counts the SQS queues. It changes nothing: no consumer group, no checkpoint, " +
+      "and no SQS message is received. The same script runs from your machine: python clients/stream_report.py " + slug + "."));
+    var row = el("div", "ct-actions");
+    var going = reportRunning();
+    row.appendChild(button(going ? "Running…" : report ? "Run stream report again" : "Run stream report", going, runReport, { secondary: !!report }));
+    if (report) row.appendChild(el("span", "ct-meta", "Last run " + report.ran.slice(0, 16).replace("T", " ") + " UTC, took " + report.seconds + " s"));
+    box.appendChild(row);
+    var p = progress("report");
+    if (p) box.appendChild(p);
+    if (report) box.appendChild(reportBody(report));
+    c.appendChild(box);
+  }
+
   root.appendChild(el("p", "ct-loading", "Loading status…"));
   load();
+  fetchReport(false);
 })();

@@ -141,3 +141,12 @@
 /* Stream archive (Kafka -> S3) */
 .ct-archive { display: flex; flex-direction: column; gap: 12px; padding-top: 6px; border-top: 1px solid var(--line); }
 .ct-subhead { margin: 6px 0 -4px; font: 600 .92rem var(--font); color: var(--ink); }
+
+/* Stream report (clients/stream_report.py) */
+.ct-report-body { display: grid; gap: 18px; }
+.ct-report-part { display: grid; gap: 8px; min-width: 0; }
+.ct-report-part h4 { margin: 0; font: 700 .95rem var(--font); color: var(--ink); }
+.ct-report-table { overflow-x: auto; }
+.ct-offsets tr.ct-total td { font-weight: 700; border-top: 2px solid var(--line); }
+.ct-report-newest { margin: 0; padding-left: 18px; font: 500 .8rem var(--mono); color: var(--muted); display: grid; gap: 2px; }
+.ct-head .ct-link { align-self: center; white-space: nowrap; }

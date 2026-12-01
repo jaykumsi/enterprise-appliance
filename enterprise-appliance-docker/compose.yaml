@@ -41,6 +41,8 @@ services:
   control-tower-api:
     build:
       context: ./control-tower-api
+      additional_contexts:
+        clients: ./clients   # clients/stream_report.py, run by the page's "Run stream report" link
     image: enterprise-appliance-control-tower-api:latest
     environment:
       AWS_ACCESS_KEY_ID: test

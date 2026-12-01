@@ -1813,6 +1813,51 @@ def stream_reset(slug: str):
     return jobs.start(f"{slug}:stream", slug, "Reset stream", 2, work)
 
 
+# ---------- stream report (clients/stream_report.py, run in the background) ----------
+
+def _report_path(slug):
+    return os.path.join(STATE_DIR, slug, "report.json")
+
+
+@app.post("/api/companies/{slug}/stream/report")
+def stream_report_run(slug: str):
+    """Run the client program clients/stream_report.py for this company: read every Kafka topic and the Kinesis
+    stream from the start (read-only: no consumer group, no checkpoint) and count the SQS queues."""
+    _check_slug(slug)
+    import stream_report
+
+    def work(progress):
+        progress(0, 0, "Reading Kafka, SQS and Kinesis")
+        c = streaming.cluster()
+        internal = streaming.bootstrap(c)[0] if c and c["State"] == "ACTIVE" else None
+        t0 = time.time()
+        r = stream_report.report([slug], show=3, bootstrap=internal)
+        r.update({"company": slug, "ran": _now(), "seconds": round(time.time() - t0, 1)})
+        path = _report_path(slug)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(r, f, default=str)
+        os.replace(path + ".tmp", path)
+        k, ks = r.get("kafka") or {}, r.get("kinesis")
+        return {"report": True,
+                "kafka_messages": sum(x["messages"] for x in (k.get("companies") or {}).values()),
+                "sqs_waiting": sum(q["waiting"] for qs in (r.get("sqs") or {}).values() if isinstance(qs, list) for q in qs),
+                "kinesis_records": sum(s["records"] for s in ks) if isinstance(ks, list) else 0}
+
+    return jobs.start(f"{slug}:report", slug, "Stream report", 0, work)
+
+
+@app.get("/api/companies/{slug}/stream/report")
+def stream_report_last(slug: str):
+    """The last stream report, or {} if it has never run."""
+    _check_slug(slug)
+    try:
+        with open(_report_path(slug), encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
 @app.get("/api/companies/{slug}/streaming/counts")
 def streaming_counts(slug: str):
     """Message counts only (cheap), for updating the page while a stream runs."""

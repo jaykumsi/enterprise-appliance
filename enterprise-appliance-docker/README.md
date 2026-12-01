@@ -91,6 +91,7 @@ Each company's **AWS Control Tower** tab (for example <http://localhost:8081/dom
 | Real-time change stream | **Archive now** / **Kafka → S3** every minute | Writes the change events from Kafka to the landing-zone bucket under `stream/<format>/`, as JSON Lines, CSV and/or Parquet files per table, date and hour. **Delete archive** removes the files so the archive can be rewritten, for example in other formats. See [Archive to S3](#archive-to-s3). |
 | Real-time change stream | **Archive queue now** / **SQS → S3** every minute | Receives the messages of the picked SQS change queue (Standard or FIFO), writes them to the landing-zone bucket under `sqs/<queue>/<format>/`, then deletes them from the queue. This empties the queue. **Delete SQS archive** removes the files. See [From SQS](#from-sqs). |
 | Real-time change stream | **Archive stream now** / **Kinesis → S3** every minute | Like Amazon Data Firehose: writes the Kinesis records to the landing-zone bucket under `kinesis/<format>/`. **Delete Kinesis archive** removes the files and checkpoints so the archive can be rebuilt. See [From Kinesis](#from-kinesis). |
+| Real-time change stream | **Run stream report** (link in the card's header, or in **4 · Stream report**) | Runs the client program [`clients/stream_report.py`](#client-program-count-what-has-been-published) in the background and shows its results on the page: messages per Kafka topic and partition (with snapshot, insert, update, delete and tombstone counts), waiting and in-flight messages per SQS queue, and records per Kinesis shard and table, plus the newest messages. Read-only. |
 | Real-time change stream | **Reset stream** | Asks first, then empties the company's topics, queues and Kinesis stream, deletes the S3 archives, the demo consumer groups and the Kinesis lease table, and forgets the snapshot, so you can publish a new one. |
 
 Kafka, SQS, Kinesis and the change stream are explained in [Real-time streaming](#real-time-streaming).
@@ -392,6 +393,32 @@ So "3,243 waiting" on an SQS queue means nobody has consumed those messages yet.
 
 Kafka UI's **Consumers** page is empty until a consumer group commits an offset. Peeking, Kafka UI's own message view and the stream itself don't create groups. The sample consumer, the Kafka archive to S3 and your own consumers do. (The SQS archive reads SQS, not Kafka, so it doesn't create one.)
 
+#### Client program: count what has been published
+
+[`clients/stream_report.py`](clients/stream_report.py) is a Python client that reports what the Control Tower page has published, per company:
+
+- **Kafka:** finds the `tinitiate-msk` cluster and its bootstrap brokers with boto3 (`kafka` client), then reads every topic from the beginning. It shows messages per topic and per partition, with snapshot, insert, update, delete and tombstone counts, and the newest messages with `--show N`.
+- **SQS:** each queue's waiting, in-flight and delayed messages.
+- **Kinesis:** reads each shard from the oldest record (`TRIM_HORIZON`), with record counts per shard and per table.
+
+```bash
+pip install boto3 confluent-kafka
+python clients/stream_report.py                                   # every company
+python clients/stream_report.py healthcare-amerimed --show 3      # one company, plus the 3 newest events per topic/stream
+python clients/stream_report.py healthcare-amerimed --offsets-only --only kafka   # Kafka counts from offsets only (fast)
+python clients/stream_report.py healthcare-amerimed --sqs-consume 10              # receive AND delete 10 SQS messages
+```
+
+Things to point out to students:
+- **boto3 can't read Kafka messages.** boto3 covers the AWS management API (MSK: list clusters, get the brokers). The messages travel over Kafka's own protocol, so the script uses a Kafka client (`confluent-kafka`) for them. SQS and Kinesis messages are read with boto3 itself.
+- **Kafka and Kinesis can be read without changing anything.** The script assigns partitions itself and commits nothing, so it doesn't create a consumer group. For Kinesis it saves no checkpoint.
+- **SQS can't be read without side effects.** Every receive counts as a delivery try, and 3 tries move a message to the dead-letter queue. So by default the script shows only counts. `--sqs-consume N` works like a real worker: it receives N messages from `<company>-changes` and deletes them.
+- **Kafka has more messages than SQS or Kinesis:** each delete on a Kafka topic is followed by a tombstone. For example, after a 198-row snapshot and 300 changes (52 of them deletes), Kafka has 550 messages, and SQS and Kinesis have 498 each.
+
+**On the page:** **Run stream report**, in the change stream card's header or in its **4 · Stream report** section, runs the same script in the `control-tower-api` container, in the background, and shows the results as tables (a few seconds). The last report is kept, so it's still there after a reload. Compose copies the script into the API image (`additional_contexts` in `compose.yaml`), so after changing it, run `docker compose up -d --build control-tower-api`.
+
+The script connects to Floci at `http://localhost:4566`. Set `AWS_ENDPOINT_URL`, or `KAFKA_BOOTSTRAP` for the Kafka brokers, to use another endpoint.
+
 #### Archive to S3
 
 The **3 · Archive to S3** section copies the change events into the company's landing-zone bucket, from Kafka, an SQS queue or Kinesis, so the stream history can be queried later, for example with Athena, Spark or DuckDB.
@@ -473,7 +500,7 @@ GROUP BY change_type;
 | SQS messages | Floci's memory | Until consumed, up to 4 days. **Lost when Floci restarts:** select **Create SQS queues** again. Set `FLOCI_SQS_STORAGE_MODE=hybrid` in `.env` to keep them, at the cost of speed as queues fill. |
 | S3 archives (`stream/<format>/` from Kafka, `sqs/<queue>/<format>/` from SQS, `kinesis/<format>/` from Kinesis) | The landing-zone bucket, in the `aws_floci_data` volume | Until **Delete archive** / **Delete SQS archive** / **Delete Kinesis archive** or **Reset stream**. |
 | Kinesis sample consumer checkpoints | DynamoDB table `<company>-kinesis-sample-consumer`, in the `aws_floci_data` volume | Until **Reset checkpoints** or **Reset stream**. |
-| Stream progress (snapshot, runs, held-back changes, archive totals and settings, Kinesis record count and archive checkpoints) | The `control_tower_exports` volume | Until **Reset stream** (the archive formats and picked queue are kept). |
+| Stream progress (snapshot, runs, held-back changes, the last stream report, archive totals and settings, Kinesis record count and archive checkpoints) | The `control_tower_exports` volume | Until **Reset stream** (the archive formats and picked queue are kept). |
 
 ### Connect to RDS
 
