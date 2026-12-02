@@ -1,0 +1,512 @@
+import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
+from bank import Topic, B, I, A
+
+T = Topic("PD", "46 · pandas (Series and DataFrames)", "python-libraries/pandas",
+          "Subtopics (Series and DataFrame versions of each): creation, head/tail, indexing and slicing (boolean indexing), "
+          "detecting missing values (isna/isnull), removing, filling and interpolating missing values, grouping, merging, "
+          "pivoting, reshaping, date ranges, to_datetime, Timestamp/DatetimeIndex, resampling, rolling windows, shifting and "
+          "time-zone handling. Install: `pip install pandas`.", requires=["pandas"])
+
+# ---------------- Beginner ----------------
+@T.q(B, "Series creation", """
+Create a Series of systolic readings from VITALS indexed by patient id (`pd.Series(values, index=ids, name="systolic")`). Print it and its dtype.""")
+def _():
+    import pandas as pd
+    from amerimed import VITALS
+    s = pd.Series([v["systolic"] for v in VITALS], index=[v["patient_id"] for v in VITALS], name="systolic")
+    print(s.head(3), s.dtype, sep="\n")
+
+@T.q(B, "DataFrame creation", """
+Create DataFrames from PATIENTS, ENCOUNTERS and CLAIMS with `pd.DataFrame(list_of_dicts)`. Print each shape and the PATIENTS columns.""")
+def _():
+    import pandas as pd
+    from amerimed import CLAIMS, ENCOUNTERS, PATIENTS
+    patients, enc, claims = pd.DataFrame(PATIENTS), pd.DataFrame(ENCOUNTERS), pd.DataFrame(CLAIMS)
+    print(patients.shape, enc.shape, claims.shape)
+    print(list(patients.columns))
+
+@T.q(B, "head and tail", """
+Show the first 3 and last 2 encounters with `head(3)` / `tail(2)` (columns encounter_id, date, type only).""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS
+    df = pd.DataFrame(ENCOUNTERS)[["encounter_id", "date", "type"]]
+    print(df.head(3).to_string(index=False))
+    print(df.tail(2).to_string(index=False))
+
+@T.q(B, "Selecting columns", """
+Select one column (Series) and two columns (DataFrame) from the PATIENTS frame, and print their types.""")
+def _():
+    import pandas as pd
+    from amerimed import PATIENTS
+    df = pd.DataFrame(PATIENTS)
+    print(type(df["name"]).__name__, type(df[["name", "state"]]).__name__)
+    print(df[["name", "state"]].head(2).to_string(index=False))
+
+@T.q(B, "Boolean indexing", """
+Filter encounters with charge above 1000 and print id and charge.""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS
+    df = pd.DataFrame(ENCOUNTERS)
+    print(df.loc[df["charge"] > 1000, ["encounter_id", "charge"]].to_string(index=False))
+
+@T.q(B, "loc and iloc", """
+Set `encounter_id` as the index. Use `.loc[1004]` to get one row by label and `.iloc[0:2]` to get the first two rows by position.""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS
+    df = pd.DataFrame(ENCOUNTERS).set_index("encounter_id")
+    print(df.loc[1004, ["date", "type", "charge"]].to_dict())
+    print(df.iloc[0:2][["date", "type"]].to_string())
+
+@T.q(B, "Detecting missing values", """
+Use `isna()` (and its alias `isnull()`) to count missing values per column in the PATIENTS and ENCOUNTERS frames.""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS, PATIENTS
+    p, e = pd.DataFrame(PATIENTS), pd.DataFrame(ENCOUNTERS)
+    print(p.isna().sum()[lambda s: s > 0].to_dict(), e.isnull().sum()[lambda s: s > 0].to_dict())
+
+@T.q(B, "Removing missing values", """
+Drop encounters whose charge is missing with `dropna(subset=["charge"])`. Print the number of rows before and after.""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS
+    df = pd.DataFrame(ENCOUNTERS)
+    print(len(df), len(df.dropna(subset=["charge"])))
+
+@T.q(B, "Filling missing values", """
+Fill missing emails with `"(none)"` and missing heart rates in VITALS with the column mean (rounded).""")
+def _():
+    import pandas as pd
+    from amerimed import PATIENTS, VITALS
+    p = pd.DataFrame(PATIENTS)
+    v = pd.DataFrame(VITALS)
+    p["email"] = p["email"].fillna("(none)")
+    v["heart_rate"] = v["heart_rate"].fillna(round(v["heart_rate"].mean()))
+    print(p.loc[p["patient_id"] == 104, "email"].item(), v.loc[v["patient_id"] == 105, "heart_rate"].item())
+
+@T.q(B, "Basic statistics", """
+Print `describe()` for the charge column and the mean/min/max of systolic in VITALS.""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS, VITALS
+    print(pd.DataFrame(ENCOUNTERS)["charge"].describe().round(2).to_dict())
+    v = pd.DataFrame(VITALS)["systolic"]
+    print(round(v.mean(), 1), v.min(), v.max())
+
+@T.q(B, "Sorting", """
+Sort claims by billed descending and show claim_id, payer, billed.""")
+def _():
+    import pandas as pd
+    from amerimed import CLAIMS
+    print(pd.DataFrame(CLAIMS).sort_values("billed", ascending=False)[["claim_id", "payer", "billed"]].head(4).to_string(index=False))
+
+@T.q(B, "Adding columns", """
+Add a `balance = billed - paid` column and a `collection_rate` column (paid / billed, 2 decimals) to the claims frame.""")
+def _():
+    import pandas as pd
+    from amerimed import CLAIMS
+    df = pd.DataFrame(CLAIMS)
+    df["balance"] = df["billed"] - df["paid"]
+    df["collection_rate"] = (df["paid"] / df["billed"]).round(2)
+    print(df[["claim_id", "balance", "collection_rate"]].head(3).to_string(index=False))
+
+@T.q(B, "value_counts", """
+Count encounters per type and patients per insurance with `value_counts()`.""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS, PATIENTS
+    print(pd.DataFrame(ENCOUNTERS)["type"].value_counts().to_dict())
+    print(pd.DataFrame(PATIENTS)["insurance"].value_counts().to_dict())
+
+@T.q(B, "to_datetime", """
+Convert the encounter `date` column to datetime with `pd.to_datetime` and print the dtype and the month of each encounter.""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS
+    df = pd.DataFrame(ENCOUNTERS)
+    df["date"] = pd.to_datetime(df["date"])
+    print(df["date"].dtype, df["date"].dt.month.tolist())
+
+@T.q(B, "Reading and writing CSV", """
+Write the claims frame to `claims.csv` with `to_csv(index=False)` and read it back with `pd.read_csv`. Check the shapes match.""")
+def _():
+    import pandas as pd
+    from amerimed import CLAIMS
+    pd.DataFrame(CLAIMS).to_csv("claims.csv", index=False)
+    back = pd.read_csv("claims.csv")
+    print(back.shape == pd.DataFrame(CLAIMS).shape, back.dtypes["billed"])
+
+# ---------------- Intermediate ----------------
+@T.q(I, "Grouping", """
+Group encounters by type and compute count, total and mean charge (`groupby().agg`).""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS
+    df = pd.DataFrame(ENCOUNTERS)
+    print(df.groupby("type")["charge"].agg(["count", "sum", "mean"]).round(2).to_string())
+
+@T.q(I, "Grouping multiple keys", """
+Group claims by payer and status and sum billed and paid; reset the index to get a flat table.""")
+def _():
+    import pandas as pd
+    from amerimed import CLAIMS
+    out = pd.DataFrame(CLAIMS).groupby(["payer", "status"], as_index=False)[["billed", "paid"]].sum()
+    print(out.to_string(index=False))
+
+@T.q(I, "Merging", """
+Merge encounters with patients (on patient_id) and providers (on provider_id) to list encounter_id, patient name and provider name.""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS, PATIENTS, PROVIDERS
+    df = (pd.DataFrame(ENCOUNTERS)
+          .merge(pd.DataFrame(PATIENTS)[["patient_id", "name"]], on="patient_id")
+          .merge(pd.DataFrame(PROVIDERS)[["provider_id", "name"]], on="provider_id", suffixes=("_patient", "_provider")))
+    print(df[["encounter_id", "name_patient", "name_provider"]].head(4).to_string(index=False))
+
+@T.q(I, "Join types", """
+Left-join encounters to claims (some encounters have no claim) and count encounters without a claim. Compare with an inner join's row count. Use
+`indicator=True`.""")
+def _():
+    import pandas as pd
+    from amerimed import CLAIMS, ENCOUNTERS
+    left = pd.DataFrame(ENCOUNTERS).merge(pd.DataFrame(CLAIMS), on="encounter_id", how="left", indicator=True)
+    inner = pd.DataFrame(ENCOUNTERS).merge(pd.DataFrame(CLAIMS), on="encounter_id", how="inner")
+    print(len(left), len(inner), left.loc[left["_merge"] == "left_only", "encounter_id"].tolist())
+
+@T.q(I, "Pivoting", """
+Pivot encounters into a table with patient_id rows, type columns and total charge values (`pivot_table`, fill 0).""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS
+    df = pd.DataFrame(ENCOUNTERS)
+    print(df.pivot_table(index="patient_id", columns="type", values="charge", aggfunc="sum", fill_value=0).to_string())
+
+@T.q(I, "Reshaping (melt)", """
+Reshape VITALS from wide (systolic, diastolic, heart_rate columns) to long format with `melt` (patient_id, date, measure, value), then back with
+`pivot`.""")
+def _():
+    import pandas as pd
+    from amerimed import VITALS
+    wide = pd.DataFrame(VITALS)[["patient_id", "date", "systolic", "diastolic", "heart_rate"]]
+    long = wide.melt(id_vars=["patient_id", "date"], var_name="measure", value_name="value")
+    print(long.head(3).to_string(index=False), len(long))
+    back = long.pivot(index=["patient_id", "date"], columns="measure", values="value").reset_index()
+    print(back.shape)
+
+@T.q(I, "Date ranges", """
+Create a daily `pd.date_range` for Q1 2024 and count encounters per day, filling days without encounters with 0 (`reindex`). Print the number of
+days and of busy days.""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS
+    days = pd.date_range("2024-01-01", "2024-03-31", freq="D")
+    counts = pd.to_datetime(pd.DataFrame(ENCOUNTERS)["date"]).value_counts().reindex(days, fill_value=0)
+    print(len(days), int((counts > 0).sum()), int(counts.sum()))
+
+@T.q(I, "DatetimeIndex", """
+Set the encounter date as a DatetimeIndex and select February 2024 with partial string indexing (`df.loc["2024-02"]`).""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS
+    df = pd.DataFrame(ENCOUNTERS)
+    df.index = pd.DatetimeIndex(pd.to_datetime(df.pop("date")))
+    print(df.sort_index().loc["2024-02", ["encounter_id", "type"]].to_string())
+
+@T.q(I, "Resampling", """
+Resample encounter charges to monthly totals (`resample("MS").sum()`) and weekly counts.""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS
+    s = pd.DataFrame(ENCOUNTERS).assign(date=lambda d: pd.to_datetime(d["date"])).set_index("date")["charge"]
+    print(s.resample("MS").sum().to_dict())
+    print(s.resample("W").count().loc[lambda x: x > 0].size)
+
+@T.q(I, "Rolling windows", """
+Sort VITALS by date and compute a 3-reading rolling mean of systolic pressure with `rolling(3).mean()` (the first two values are NaN because
+the window isn't full yet).""")
+def _():
+    import pandas as pd
+    from amerimed import VITALS
+    s = pd.DataFrame(VITALS).sort_values("date")["systolic"].reset_index(drop=True)
+    print(s.rolling(3).mean().round(1).tolist())
+
+@T.q(I, "Shifting", """
+Use `shift(1)` to compute the change in systolic between consecutive readings of the same patient (`groupby("patient_id")["systolic"].diff()` vs
+shift).""")
+def _():
+    import pandas as pd
+    from amerimed import VITALS
+    v = pd.DataFrame(VITALS).sort_values(["patient_id", "date"])
+    v["prev"] = v.groupby("patient_id")["systolic"].shift(1)
+    v["change"] = v["systolic"] - v["prev"]
+    print(v.dropna(subset=["prev"])[["patient_id", "date", "prev", "systolic", "change"]].to_string(index=False))
+
+@T.q(I, "Interpolating missing values", """
+Create a Series of daily heart rates for one week with two missing days (NaN) and fill them with `interpolate()` (linear) and with `ffill()`;
+compare.""")
+def _():
+    import numpy as np
+    import pandas as pd
+    s = pd.Series([72, np.nan, 76, 80, np.nan, np.nan, 74], index=pd.date_range("2024-03-01", periods=7, freq="D"))
+    print(s.interpolate().round(1).tolist())
+    print(s.ffill().tolist())
+
+@T.q(I, "Time zones", """
+Localize encounter timestamps (noon local) to America/Chicago with `tz_localize`, convert to UTC and New York with `tz_convert`.""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS
+    ts = pd.to_datetime(pd.DataFrame(ENCOUNTERS)["date"].head(3)) + pd.Timedelta(hours=12)
+    local = ts.dt.tz_localize("America/Chicago")
+    print(local.dt.tz_convert("UTC").dt.strftime("%Y-%m-%d %H:%M %Z").tolist())
+    print(local.dt.tz_convert("America/New_York").dt.hour.tolist())
+
+@T.q(I, "apply and map", """
+Use `map` with a dict to add the provider specialty to encounters, and `apply` with a function to label each claim as full/partial/none payment.""")
+def _():
+    import pandas as pd
+    from amerimed import CLAIMS, ENCOUNTERS, PROVIDERS
+    enc = pd.DataFrame(ENCOUNTERS)
+    enc["specialty"] = enc["provider_id"].map({p["provider_id"]: p["specialty"] for p in PROVIDERS})
+    claims = pd.DataFrame(CLAIMS)
+    claims["label"] = claims.apply(lambda r: "none" if r["paid"] == 0 else "full" if r["paid"] >= 0.9 * r["billed"] else "partial",
+                                   axis=1)
+    print(enc["specialty"].head(3).tolist(), claims["label"].tolist())
+
+@T.q(I, "String methods", """
+Use the `.str` accessor to split patient names into first/last columns, upper-case last names and find emails ending with `example.com`.""")
+def _():
+    import pandas as pd
+    from amerimed import PATIENTS
+    p = pd.DataFrame(PATIENTS)
+    p[["first", "last"]] = p["name"].str.split(" ", n=1, expand=True)
+    p["last"] = p["last"].str.upper()
+    print(p[["first", "last"]].head(3).to_string(index=False), p["email"].str.endswith("example.com", na=False).sum())
+
+# ---------------- Advanced ----------------
+@T.q(A, "Patient 360 frame", """
+Build one tidy frame per encounter with patient name, age at visit, provider specialty, charge, claim status (or "No claim"), paid, and number of
+diagnosis codes; then compute per-specialty totals.""")
+def _():
+    import pandas as pd
+    from amerimed import CLAIMS, DIAGNOSES, ENCOUNTERS, PATIENTS, PROVIDERS
+    enc = pd.DataFrame(ENCOUNTERS).assign(date=lambda d: pd.to_datetime(d["date"]))
+    pts = pd.DataFrame(PATIENTS).assign(dob=lambda d: pd.to_datetime(d["dob"]))
+    dx = pd.DataFrame(DIAGNOSES, columns=["encounter_id", "code"]).groupby("encounter_id").size().rename("n_codes")
+    df = (enc.merge(pts[["patient_id", "name", "dob"]], on="patient_id")
+          .merge(pd.DataFrame(PROVIDERS)[["provider_id", "specialty"]], on="provider_id")
+          .merge(pd.DataFrame(CLAIMS)[["encounter_id", "status", "paid"]], on="encounter_id", how="left", suffixes=("", "_claim"))
+          .merge(dx, left_on="encounter_id", right_index=True, how="left"))
+    df["age"] = ((df["date"] - df["dob"]).dt.days // 365.25).astype(int)
+    df["status_claim"] = df["status_claim"].fillna("No claim")
+    df["n_codes"] = df["n_codes"].fillna(0).astype(int)
+    print(df[["encounter_id", "name", "age", "specialty", "status_claim", "n_codes"]].head(4).to_string(index=False))
+    print(df.groupby("specialty")[["charge", "paid"]].sum().round(2).to_string())
+
+@T.q(A, "Readmissions with shift", """
+Find 30-day revisits with pandas: sort encounters by patient and date, use `groupby().shift(-1)` to get each patient's next visit date and type, and
+flag rows where the next visit is within 30 days after an Inpatient/Emergency encounter. (The sample data has none within 30 days; also show
+the result for a 90-day window.)""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS
+    df = pd.DataFrame(ENCOUNTERS).assign(date=lambda d: pd.to_datetime(d["date"])).sort_values(["patient_id", "date"])
+    g = df.groupby("patient_id")
+    df["next_date"] = g["date"].shift(-1)
+    df["next_id"] = g["encounter_id"].shift(-1)
+    df["days_to_next"] = (df["next_date"] - df["date"]).dt.days
+    for window in (30, 90):
+        flagged = df[df["type"].isin(["Inpatient", "Emergency"]) & (df["days_to_next"] <= window)]
+        if flagged.empty:
+            print(f"{window} days: none")
+        else:
+            print(f"{window} days:")
+            print(flagged[["patient_id", "encounter_id", "next_id", "days_to_next"]].astype(int).to_string(index=False))
+
+@T.q(A, "Time series features", """
+Generate a synthetic daily ER arrivals series for 90 days (seeded random Poisson with a weekly pattern), then compute 7-day rolling mean, week-over-week
+change (`shift(7)`), the busiest weekday on average and resample to weekly totals.""")
+def _():
+    import numpy as np
+    import pandas as pd
+    rng = np.random.default_rng(7)
+    idx = pd.date_range("2024-01-01", periods=90, freq="D")
+    base = np.where(idx.dayofweek < 5, 40, 55)
+    s = pd.Series(rng.poisson(base), index=idx, name="arrivals")
+    feats = pd.DataFrame({"arrivals": s, "rolling7": s.rolling(7).mean().round(1), "wow_change": s - s.shift(7)})
+    print(feats.dropna().head(3).to_string())
+    print(s.groupby(s.index.day_name()).mean().idxmax(), s.resample("W").sum().head(3).tolist())
+
+@T.q(A, "Data cleaning pipeline", """
+Clean the messy INTAKE_LINES with pandas in a method chain: split into columns, strip whitespace, title-case names, upper-case states, parse dates
+with `errors="coerce"`, drop invalid rows and report what was dropped.""")
+def _():
+    import pandas as pd
+    from amerimed import INTAKE_LINES
+    raw = pd.Series(INTAKE_LINES, name="raw")
+    parts = raw.str.split("|", expand=True)
+    clean = (parts.set_axis(["pid", "name", "dob", "state"], axis=1)
+             .apply(lambda col: col.str.strip())
+             .assign(pid=lambda d: pd.to_numeric(d["pid"], errors="coerce"),
+                     name=lambda d: d["name"].str.title(),
+                     dob=lambda d: pd.to_datetime(d["dob"], errors="coerce"),
+                     state=lambda d: d["state"].str.upper()))
+    valid = clean.dropna(subset=["pid", "dob", "state"])
+    print(valid.assign(pid=valid["pid"].astype(int)).to_string(index=False))
+    print("dropped:", raw[~raw.index.isin(valid.index)].tolist())
+
+@T.q(A, "Window functions", """
+Rank claims by billed within each payer (`groupby().rank`), compute each claim's share of the payer total (`transform("sum")`) and a running total
+per payer in claim order (`cumsum`).""")
+def _():
+    import pandas as pd
+    from amerimed import CLAIMS
+    df = pd.DataFrame(CLAIMS)
+    g = df.groupby("payer")["billed"]
+    df["rank_in_payer"] = g.rank(ascending=False).astype(int)
+    df["share"] = (df["billed"] / g.transform("sum")).round(3)
+    df["running"] = g.cumsum()
+    print(df[["claim_id", "payer", "billed", "rank_in_payer", "share", "running"]].sort_values(["payer", "claim_id"]).to_string(index=False))
+
+@T.q(A, "MultiIndex", """
+Create a MultiIndex series of total charge by (month, type), select one month with `.loc`, swap levels and unstack into a table.""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS
+    df = pd.DataFrame(ENCOUNTERS).assign(month=lambda d: d["date"].str[:7])
+    s = df.groupby(["month", "type"])["charge"].sum()
+    print(s.loc["2024-01"].to_dict())
+    print(s.swaplevel().sort_index().unstack(fill_value=0).to_string())
+
+@T.q(A, "Merging time series (asof)", """
+Attach to each encounter the most recent vitals reading on or before the encounter date for the same patient using `pd.merge_asof` (by patient_id).""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS, VITALS
+    enc = pd.DataFrame(ENCOUNTERS).assign(date=lambda d: pd.to_datetime(d["date"])).sort_values("date")
+    vit = pd.DataFrame(VITALS).assign(date=lambda d: pd.to_datetime(d["date"])).sort_values("date")
+    m = pd.merge_asof(enc, vit[["patient_id", "date", "systolic"]], on="date", by="patient_id", direction="backward")
+    print(m[["encounter_id", "patient_id", "date", "systolic"]].to_string(index=False))
+
+@T.q(A, "Resampling with irregular data", """
+Given irregular vitals timestamps for one patient (several per day, gaps), resample to hourly means with `resample("h").mean()`, interpolate gaps with
+`limit=2`, and show which hours stayed NaN.""")
+def _():
+    import pandas as pd
+    times = pd.to_datetime(["2024-03-01 08:05", "2024-03-01 08:40", "2024-03-01 09:10", "2024-03-01 13:20", "2024-03-01 14:55"])
+    s = pd.Series([72, 76, 80, 90, 84], index=times)
+    hourly = s.resample("h").mean()
+    filled = hourly.interpolate(limit=2)
+    print(filled.round(1).to_dict())
+    print([t.strftime("%H:%M") for t in filled[filled.isna()].index])
+
+@T.q(A, "Performance: vectorization", """
+Compute a copay column for 200,000 synthetic encounters three ways: Python loop over rows (`iterrows` on a 2,000-row sample, scaled), `apply`, and
+vectorized `np.where`/arithmetic. Verify results match and print whether vectorized was fastest.""")
+def _():
+    import time
+    import numpy as np
+    import pandas as pd
+    rng = np.random.default_rng(1)
+    df = pd.DataFrame({"charge": rng.uniform(50, 9000, 200_000).round(2),
+                       "plan": rng.choice(["Medicare", "Medicaid", "Aetna"], 200_000)})
+    rate = {"Medicare": 0.2, "Medicaid": 0.0, "Aetna": 0.1}
+    t0 = time.perf_counter()
+    sample = df.head(2000)
+    loop = [r.charge * rate[r.plan] for r in sample.itertuples()]
+    t_loop = (time.perf_counter() - t0) * 100
+    t0 = time.perf_counter()
+    applied = df.apply(lambda r: r["charge"] * rate[r["plan"]], axis=1)
+    t_apply = time.perf_counter() - t0
+    t0 = time.perf_counter()
+    vec = df["charge"] * df["plan"].map(rate)
+    t_vec = time.perf_counter() - t0
+    print(np.allclose(applied, vec), np.allclose(loop, vec[:2000]), "vectorized fastest:", t_vec < min(t_apply, t_loop))
+
+@T.q(A, "Categoricals and memory", """
+Generate 500,000 claim rows with repeated payer/status strings and compare memory usage before/after converting them to `category` dtype
+(`memory_usage(deep=True)`).""")
+def _():
+    import numpy as np
+    import pandas as pd
+    rng = np.random.default_rng(2)
+    df = pd.DataFrame({"payer": rng.choice(["Medicare", "Medicaid", "Aetna", "Cigna"], 500_000),
+                       "status": rng.choice(["Paid", "Denied", "Pending"], 500_000)})
+    before = df.memory_usage(deep=True).sum()
+    after = df.astype("category").memory_usage(deep=True).sum()
+    print(round(before / after, 1) > 5)
+
+@T.q(A, "Cohort analysis", """
+Build a simple cohort table: patients grouped by the month of their first encounter (cohort) vs months since first visit; values = number of patients
+with a visit. Use `groupby` + `transform("min")` + period arithmetic.""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS
+    df = pd.DataFrame(ENCOUNTERS).assign(month=lambda d: pd.to_datetime(d["date"]).dt.to_period("M"))
+    df["cohort"] = df.groupby("patient_id")["month"].transform("min")
+    df["months_since"] = (df["month"] - df["cohort"]).apply(lambda x: x.n)
+    table = df.groupby(["cohort", "months_since"])["patient_id"].nunique().unstack(fill_value=0)
+    print(table.to_string())
+
+@T.q(A, "Wide report export", """
+Produce a provider x month revenue report with row and column totals (`pivot_table(margins=True)`), formatted as currency strings, and export it to
+CSV and to an HTML table.""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS, PROVIDERS
+    df = (pd.DataFrame(ENCOUNTERS).merge(pd.DataFrame(PROVIDERS)[["provider_id", "name"]], on="provider_id")
+          .assign(month=lambda d: d["date"].str[:7]))
+    report = df.pivot_table(index="name", columns="month", values="charge", aggfunc="sum", fill_value=0, margins=True,
+                            margins_name="Total")
+    formatted = report.map(lambda v: f"${v:,.2f}")
+    formatted.to_csv("revenue.csv")
+    formatted.to_html("revenue.html")
+    print(formatted.to_string())
+
+@T.q(A, "Validation with pandas", """
+Validate the claims frame with vectorized checks: claim id pattern, payer in allowed set, paid <= billed, no duplicate ids. Build a "problems" frame
+(row index, column, problem) by concatenating the failing masks. Add two bad rows first.""")
+def _():
+    import pandas as pd
+    from amerimed import CLAIMS
+    df = pd.DataFrame(CLAIMS + [{**CLAIMS[0], "paid": 999.0}, {**CLAIMS[1], "claim_id": "X-1", "payer": "Acme"}])
+    checks = {
+        ("claim_id", "bad format"): ~df["claim_id"].str.fullmatch(r"C-\d{4}"),
+        ("payer", "unknown payer"): ~df["payer"].isin(["Medicare", "Medicaid", "Aetna", "Cigna"]),
+        ("paid", "paid exceeds billed"): df["paid"] > df["billed"],
+        ("claim_id", "duplicate"): df["claim_id"].duplicated(keep=False),
+    }
+    problems = pd.concat([pd.DataFrame({"row": df.index[mask], "column": col, "problem": msg}) for (col, msg), mask in checks.items()])
+    print(problems.sort_values("row").to_string(index=False))
+
+@T.q(A, "Time zone aware aggregation", """
+Encounters happen at different sites (timezones from the patient's state). Store event timestamps in UTC, then compute daily counts by LOCAL date per
+site using `tz_convert` before grouping. Show a case where UTC date and local date differ.""")
+def _():
+    import pandas as pd
+    events = pd.DataFrame({"site_tz": ["America/Los_Angeles", "America/Los_Angeles", "America/New_York", "America/Chicago"],
+                           "ts_utc": pd.to_datetime(["2024-03-02 05:30", "2024-03-02 16:00", "2024-03-02 04:30", "2024-03-02 15:00"],
+                                                    utc=True)})
+    events["local_date"] = [ts.tz_convert(tz).date() for ts, tz in zip(events["ts_utc"], events["site_tz"])]
+    events["utc_date"] = events["ts_utc"].dt.date
+    print(events.groupby(["site_tz", "local_date"]).size().to_string())
+    print(events.loc[events["local_date"] != events["utc_date"], ["site_tz", "ts_utc"]].to_string(index=False))
+
+@T.q(A, "Chunked processing", """
+Process a large CSV (300,000 generated claim rows) with `pd.read_csv(..., chunksize=50_000)`, aggregating billed per status across chunks, and confirm
+it matches reading the file whole.""")
+def _():
+    import numpy as np
+    import pandas as pd
+    rng = np.random.default_rng(3)
+    pd.DataFrame({"status": rng.choice(["Paid", "Denied", "Pending"], 300_000),
+                  "billed": rng.uniform(50, 5000, 300_000).round(2)}).to_csv("big_claims.csv", index=False)
+    total = None
+    for chunk in pd.read_csv("big_claims.csv", chunksize=50_000):
+        part = chunk.groupby("status")["billed"].sum()
+        total = part if total is None else total.add(part, fill_value=0)
+    whole = pd.read_csv("big_claims.csv").groupby("status")["billed"].sum()
+    print(np.allclose(total.sort_index(), whole.sort_index()), sorted(total.index))

@@ -1,0 +1,687 @@
+import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
+from bank import Topic, B, I, A
+
+DDL = """IF OBJECT_ID('dbo.patients') IS NULL
+CREATE TABLE dbo.patients (
+    patient_id INT PRIMARY KEY, name NVARCHAR(100) NOT NULL, dob DATE NOT NULL, gender CHAR(1), state CHAR(2),
+    region NVARCHAR(20), insurance NVARCHAR(30), phone VARCHAR(20), email NVARCHAR(100));
+IF OBJECT_ID('dbo.encounters') IS NULL
+CREATE TABLE dbo.encounters (
+    encounter_id INT PRIMARY KEY, patient_id INT NOT NULL REFERENCES dbo.patients(patient_id), provider_id INT NOT NULL,
+    [date] DATE NOT NULL, [type] NVARCHAR(20) NOT NULL, status NVARCHAR(10) NOT NULL, charge DECIMAL(10, 2));
+IF OBJECT_ID('dbo.claims') IS NULL
+CREATE TABLE dbo.claims (
+    claim_id VARCHAR(10) PRIMARY KEY, encounter_id INT NOT NULL REFERENCES dbo.encounters(encounter_id),
+    payer NVARCHAR(30) NOT NULL, billed DECIMAL(10, 2) NOT NULL, paid DECIMAL(10, 2) NOT NULL DEFAULT 0, status NVARCHAR(12) NOT NULL);"""
+
+T = Topic("MS", "53 · SQL Server with pymssql", "python-libraries/pymssql",
+          "Subtopics: connecting to Microsoft SQL Server, cursors (tuple and `as_dict=True`), parameters (`%s`, `%(name)s`), "
+          "fetching, inserts/updates/deletes, transactions, identity values, `OUTPUT` clauses, MERGE upserts, stored "
+          "procedures, errors and T-SQL specifics (TOP, square-bracket identifiers, NVARCHAR). Install: `pip install pymssql`.\n\n"
+          "**Setup:** a SQL Server database `amerimed` with these tables, loaded from `amerimed.py` (question MS-B05). Settings "
+          "come from `MSSQL_SERVER`, `MSSQL_PORT`, `MSSQL_DATABASE`, `MSSQL_USER`, `MSSQL_PASSWORD`.\n\n```sql\n" + DDL + "\n```\n\n"
+          "Answers that need a running server are shown but not executed in the instructor build; offline answers run.",
+          requires=["pymssql"])
+
+
+def connect(**extra):
+    """Open a pymssql connection from MSSQL_* environment variables (helper used by the answers)."""
+    import os
+    import pymssql
+    return pymssql.connect(server=os.environ.get("MSSQL_SERVER", "localhost"), port=os.environ.get("MSSQL_PORT", "1433"),
+                           database=os.environ.get("MSSQL_DATABASE", "amerimed"), user=os.environ.get("MSSQL_USER", "sa"),
+                           password=os.environ["MSSQL_PASSWORD"], login_timeout=5, **extra)
+
+
+# ---------------- Beginner ----------------
+@T.q(B, "Connecting", """
+Connect with `pymssql.connect(server=..., user=..., password=..., database=...)` from environment variables and print `SELECT @@VERSION` (first line).""",
+     run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("SELECT @@VERSION")
+        print(cur.fetchone()[0].splitlines()[0])
+    conn.close()
+
+@T.q(B, "Connection errors", """
+Connect to a closed port (`127.0.0.1:1`) with `login_timeout=2` and catch `pymssql.OperationalError` (also a `pymssql.Error`).""")
+def _():
+    import pymssql
+    try:
+        pymssql.connect(server="127.0.0.1", port="1", user="x", password="x", login_timeout=2)
+    except pymssql.OperationalError as e:
+        print("OperationalError", isinstance(e, pymssql.Error))
+
+@T.q(B, "SELECT with TOP", """
+Get the 3 most expensive encounters with `SELECT TOP 3 ... ORDER BY charge DESC`.""", run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("SELECT TOP 3 encounter_id, charge FROM dbo.encounters ORDER BY charge DESC")
+        print(cur.fetchall())
+    conn.close()
+
+@T.q(B, "Create tables", """
+Create the tables with the setup DDL (one `execute` can run a T-SQL batch) and commit.""", run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute(DDL)
+    conn.commit()
+    conn.close()
+
+@T.q(B, "Loading the practice data", """
+Insert PATIENTS, ENCOUNTERS and CLAIMS with `executemany` and named parameters (`%(patient_id)s`); commit.""", run=False)
+def _():
+    from amerimed import CLAIMS, ENCOUNTERS, PATIENTS
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.executemany("INSERT INTO dbo.patients VALUES (%(patient_id)s, %(name)s, %(dob)s, %(gender)s, %(state)s, %(region)s, "
+                        "%(insurance)s, %(phone)s, %(email)s)", PATIENTS)
+        cur.executemany("INSERT INTO dbo.encounters VALUES (%(encounter_id)s, %(patient_id)s, %(provider_id)s, %(date)s, %(type)s, "
+                        "%(status)s, %(charge)s)", ENCOUNTERS)
+        cur.executemany("INSERT INTO dbo.claims VALUES (%(claim_id)s, %(encounter_id)s, %(payer)s, %(billed)s, %(paid)s, %(status)s)", CLAIMS)
+    conn.commit()
+    conn.close()
+
+@T.q(B, "Parameters", """
+Query patients of one state with `WHERE state = %s` (tuple parameter) and print their names.""", run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("SELECT name FROM dbo.patients WHERE state = %s ORDER BY name", ("TX",))
+        print([r[0] for r in cur.fetchall()])
+    conn.close()
+
+@T.q(B, "Dict rows", """
+Use `conn.cursor(as_dict=True)` to get rows as dicts for Denied claims.""", run=False)
+def _():
+    conn = connect()
+    with conn.cursor(as_dict=True) as cur:
+        cur.execute("SELECT claim_id, payer, billed FROM dbo.claims WHERE status = %s", ("Denied",))
+        print(cur.fetchall())
+    conn.close()
+
+@T.q(B, "Square brackets", """
+`date` and `type` are reserved-ish words in T-SQL. Query them with square brackets (`[date]`, `[type]`) and filter Emergency encounters.""", run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("SELECT encounter_id, [date] FROM dbo.encounters WHERE [type] = %s ORDER BY [date]", ("Emergency",))
+        print(cur.fetchall())
+    conn.close()
+
+@T.q(B, "INSERT and commit", """
+Insert a new patient with NVARCHAR text containing accents (`José Müller`) and commit; read it back.""", run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO dbo.patients (patient_id, name, dob, state) VALUES (%s, %s, %s, %s)", (140, "José Müller", "1980-01-01", "TX"))
+        conn.commit()
+        cur.execute("SELECT name FROM dbo.patients WHERE patient_id = %s", (140,))
+        print(cur.fetchone()[0])
+    conn.close()
+
+@T.q(B, "UPDATE / DELETE", """
+Update patient 104's email and delete patient 140; print `cur.rowcount` for each.""", run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("UPDATE dbo.patients SET email = %s WHERE patient_id = %s", ("rchen@example.com", 104))
+        print(cur.rowcount)
+        cur.execute("DELETE FROM dbo.patients WHERE patient_id = %s", (140,))
+        print(cur.rowcount)
+    conn.commit()
+    conn.close()
+
+@T.q(B, "Aggregates", """
+Total billed and paid per payer with GROUP BY; also COUNT the claims.""", run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("SELECT payer, COUNT(*), SUM(billed), SUM(paid) FROM dbo.claims GROUP BY payer ORDER BY payer")
+        for row in cur:
+            print(row)
+    conn.close()
+
+@T.q(B, "DB-API facts (offline)", """
+Print pymssql's `paramstyle`, `apilevel` and the MRO of `pymssql.IntegrityError`.""")
+def _():
+    import pymssql
+    print(pymssql.paramstyle, pymssql.apilevel, [c.__name__ for c in pymssql.IntegrityError.__mro__[:3]])
+
+@T.q(B, "Identity columns", """
+Create an `appointments` table with `id INT IDENTITY(1,1)` and get the new id after an insert with `SELECT SCOPE_IDENTITY()` (or `cur.lastrowid`).""",
+     run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("IF OBJECT_ID('dbo.appointments') IS NULL CREATE TABLE dbo.appointments (id INT IDENTITY(1,1) PRIMARY KEY, "
+                    "patient_id INT, slot DATETIME2)")
+        cur.execute("INSERT INTO dbo.appointments (patient_id, slot) VALUES (%s, %s)", (101, "2024-03-07 09:00"))
+        cur.execute("SELECT CAST(SCOPE_IDENTITY() AS INT)")
+        print(cur.fetchone()[0], cur.lastrowid)
+    conn.commit()
+    conn.close()
+
+@T.q(B, "Closing safely", """
+Use `with connect() as conn:` and `with conn.cursor() as cur:` so both are closed even when a query fails.""", run=False)
+def _():
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM dbo.encounters WHERE status = %s", ("Open",))
+            print(cur.fetchone()[0])
+
+@T.q(B, "Mocked connection (offline)", """
+Unit-test `open_encounters(conn)` with a `MagicMock` connection returning canned rows, and assert the SQL contained `status = %s`.""")
+def _():
+    from unittest.mock import MagicMock
+
+    def open_encounters(conn):
+        with conn.cursor() as cur:
+            cur.execute("SELECT encounter_id FROM dbo.encounters WHERE status = %s", ("Open",))
+            return [r[0] for r in cur.fetchall()]
+
+    conn = MagicMock()
+    cur = conn.cursor.return_value.__enter__.return_value
+    cur.fetchall.return_value = [(1005,), (1008,), (1010,)]
+    print(open_encounters(conn), "status = %s" in cur.execute.call_args.args[0])
+
+# ---------------- Intermediate ----------------
+@T.q(I, "Transactions", """
+Create an encounter and its claim in one transaction; on error roll back both. Trigger the error with a duplicate claim id.""", run=False)
+def _():
+    import pymssql
+    conn = connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO dbo.encounters VALUES (%s, %s, %s, %s, %s, %s, %s)", (1013, 105, 2, "2024-04-04", "Outpatient", "Open", 95))
+            cur.execute("INSERT INTO dbo.claims VALUES (%s, %s, %s, %s, %s, %s)", ("C-5001", 1013, "Aetna", 95, 0, "Pending"))
+        conn.commit()
+    except pymssql.IntegrityError:
+        conn.rollback()
+        print("rolled back")
+    finally:
+        conn.close()
+
+@T.q(I, "OUTPUT clause", """
+Use `INSERT ... OUTPUT inserted.*` to get the inserted row back, and `UPDATE ... OUTPUT deleted.status, inserted.status` to see old and new values.""",
+     run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO dbo.claims (claim_id, encounter_id, payer, billed, status) OUTPUT inserted.claim_id, inserted.paid "
+                    "VALUES (%s, %s, %s, %s, %s)", ("C-6101", 1008, "Cigna", 210, "Pending"))
+        print(cur.fetchone())
+        cur.execute("UPDATE dbo.claims SET status = 'Paid', paid = billed OUTPUT deleted.status, inserted.status WHERE claim_id = %s",
+                    ("C-6101",))
+        print(cur.fetchone())
+    conn.commit()
+    conn.close()
+
+@T.q(I, "MERGE upsert", """
+Upsert patient contacts with a T-SQL `MERGE` using a parameterised source row.""", run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("""
+            MERGE dbo.patients AS t
+            USING (SELECT %s AS patient_id, %s AS name, %s AS dob, %s AS email) AS s
+            ON t.patient_id = s.patient_id
+            WHEN MATCHED THEN UPDATE SET email = s.email
+            WHEN NOT MATCHED THEN INSERT (patient_id, name, dob, email) VALUES (s.patient_id, s.name, s.dob, s.email);""",
+                    (104, "Robert Chen", "1975-01-30", "rchen@example.com"))
+    conn.commit()
+    conn.close()
+
+@T.q(I, "Stored procedures", """
+Create a stored procedure `dbo.denied_claims @payer` and call it with `cur.callproc("dbo.denied_claims", ("Aetna",))`; print the result rows.""", run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("CREATE OR ALTER PROCEDURE dbo.denied_claims @payer NVARCHAR(30) AS "
+                    "SELECT claim_id, billed FROM dbo.claims WHERE payer = @payer AND status = 'Denied'")
+        conn.commit()
+        cur.callproc("dbo.denied_claims", ("Aetna",))
+        print(cur.fetchall())
+    conn.close()
+
+@T.q(I, "Pagination", """
+Page through encounters with `ORDER BY ... OFFSET %s ROWS FETCH NEXT %s ROWS ONLY` (3 per page) until no rows come back.""", run=False)
+def _():
+    conn = connect()
+    page, size = 0, 3
+    with conn.cursor() as cur:
+        while True:
+            cur.execute("SELECT encounter_id FROM dbo.encounters ORDER BY encounter_id OFFSET %s ROWS FETCH NEXT %s ROWS ONLY",
+                        (page * size, size))
+            rows = cur.fetchall()
+            if not rows:
+                break
+            print("page", page + 1, [r[0] for r in rows])
+            page += 1
+    conn.close()
+
+@T.q(I, "Duplicate keys", """
+Catch the duplicate-key error for an existing claim id and print SQL Server's message number (2627 for PK violations) from the exception args.""",
+     run=False)
+def _():
+    import pymssql
+    conn = connect()
+    with conn.cursor() as cur:
+        try:
+            cur.execute("INSERT INTO dbo.claims VALUES (%s, %s, %s, %s, %s, %s)", ("C-5001", 1001, "Medicare", 1, 0, "Paid"))
+        except pymssql.IntegrityError as e:
+            conn.rollback()
+            print(e.args[0])
+    conn.close()
+
+@T.q(I, "Dates and DATETIME2", """
+Insert and read a check-in time into a `DATETIME2` column from a Python `datetime`, and query encounters between two `date` parameters.""", run=False)
+def _():
+    from datetime import date, datetime
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("IF OBJECT_ID('tempdb..#checkins') IS NULL CREATE TABLE #checkins (pid INT, at DATETIME2)")
+        cur.execute("INSERT INTO #checkins VALUES (%s, %s)", (101, datetime(2024, 3, 1, 8, 45, 30)))
+        cur.execute("SELECT at FROM #checkins")
+        print(cur.fetchone()[0])
+        cur.execute("SELECT encounter_id FROM dbo.encounters WHERE [date] BETWEEN %s AND %s", (date(2024, 2, 1), date(2024, 2, 29)))
+        print([r[0] for r in cur.fetchall()])
+    conn.close()
+
+@T.q(I, "Pandas", """
+Read claims into a DataFrame and compute paid/billed per payer.""", run=False)
+def _():
+    import pandas as pd
+    conn = connect()
+    with conn.cursor(as_dict=True) as cur:
+        cur.execute("SELECT payer, billed, paid FROM dbo.claims")
+        df = pd.DataFrame(cur.fetchall())
+    conn.close()
+    sums = df.groupby("payer")[["billed", "paid"]].sum()
+    print((sums["paid"] / sums["billed"]).round(2))
+
+@T.q(I, "IN lists", """
+Query an arbitrary list of claim ids with a generated list of `%s` placeholders.""", run=False)
+def _():
+    ids = ["C-5001", "C-5003", "C-5005"]
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT claim_id, status FROM dbo.claims WHERE claim_id IN ({', '.join(['%s'] * len(ids))})", tuple(ids))
+        print(cur.fetchall())
+    conn.close()
+
+@T.q(I, "Bulk insert performance", """
+Insert 5,000 rows with `executemany` vs a single multi-row `INSERT ... VALUES (...), (...)` statement per 500 rows (SQL Server allows 1000 rows per VALUES
+list); compare timings.""", run=False)
+def _():
+    import time
+    rows = [(i, f"name {i}") for i in range(5000)]
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("IF OBJECT_ID('tempdb..#perf') IS NOT NULL DROP TABLE #perf; CREATE TABLE #perf (id INT, name NVARCHAR(50))")
+        t = time.perf_counter()
+        cur.executemany("INSERT INTO #perf VALUES (%s, %s)", rows)
+        t_many = time.perf_counter() - t
+        cur.execute("TRUNCATE TABLE #perf")
+        t = time.perf_counter()
+        for i in range(0, len(rows), 500):
+            chunk = rows[i:i + 500]
+            cur.execute("INSERT INTO #perf VALUES " + ", ".join(["(%s, %s)"] * len(chunk)), tuple(v for r in chunk for v in r))
+        t_multi = time.perf_counter() - t
+    conn.commit()
+    conn.close()
+    print("multi-row faster:", t_multi < t_many)
+
+@T.q(I, "Isolation levels", """
+Set `SET TRANSACTION ISOLATION LEVEL SNAPSHOT` (if enabled) or READ COMMITTED for a report and print the session's level from `sys.dm_exec_sessions`.""",
+     run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        cur.execute("SELECT transaction_isolation_level FROM sys.dm_exec_sessions WHERE session_id = @@SPID")
+        print(cur.fetchone()[0])  # 2 = READ COMMITTED
+    conn.close()
+
+@T.q(I, "Safe identifiers (offline)", """
+Write `quote_ident(name)` that validates an identifier and returns it in square brackets (escaping `]` as `]]`), and use it to build a sort clause.""")
+def _():
+    import re
+
+    def quote_ident(name):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_ ]{0,127}", name):
+            raise ValueError(f"bad identifier {name!r}")
+        return "[" + name.replace("]", "]]") + "]"
+
+    print(f"SELECT claim_id FROM dbo.claims ORDER BY {quote_ident('billed')} DESC")
+    try:
+        quote_ident("billed]; DROP TABLE dbo.claims--")
+    except ValueError as e:
+        print(e)
+
+@T.q(I, "Schema inspection", """
+List the columns and data types of `dbo.claims` from `INFORMATION_SCHEMA.COLUMNS`.""", run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = %s ORDER BY ORDINAL_POSITION",
+                    ("claims",))
+        for row in cur:
+            print(row)
+    conn.close()
+
+@T.q(I, "Window functions", """
+Rank encounters by charge within each type with `ROW_NUMBER() OVER (PARTITION BY [type] ORDER BY charge DESC)` and keep the top one per type.""",
+     run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("""SELECT [type], encounter_id, charge FROM (
+                         SELECT [type], encounter_id, charge, ROW_NUMBER() OVER (PARTITION BY [type] ORDER BY charge DESC) AS rn
+                         FROM dbo.encounters WHERE charge IS NOT NULL) x WHERE rn = 1 ORDER BY [type]""")
+        print(cur.fetchall())
+    conn.close()
+
+@T.q(I, "Generating T-SQL (offline)", """
+Generate a parameterised T-SQL MERGE statement for any table from a key column list and a row dict (identifiers validated and bracketed), and print it.""")
+def _():
+    import re
+
+    def br(name):
+        if not re.fullmatch(r"[A-Za-z_]\w*", name):
+            raise ValueError(name)
+        return f"[{name}]"
+
+    def merge_sql(table, row, keys):
+        cols = list(row)
+        source = ", ".join(f"%s AS {br(c)}" for c in cols)
+        on = " AND ".join(f"t.{br(k)} = s.{br(k)}" for k in keys)
+        updates = ", ".join(f"{br(c)} = s.{br(c)}" for c in cols if c not in keys)
+        return (f"MERGE dbo.{br(table)} AS t USING (SELECT {source}) AS s ON {on} "
+                f"WHEN MATCHED THEN UPDATE SET {updates} "
+                f"WHEN NOT MATCHED THEN INSERT ({', '.join(map(br, cols))}) VALUES ({', '.join('s.' + br(c) for c in cols)});"), tuple(row.values())
+
+    print(merge_sql("patients", {"patient_id": 104, "email": "rchen@example.com"}, ["patient_id"]))
+
+# ---------------- Advanced ----------------
+@T.q(A, "Queue processing with locking hints", """
+Let multiple workers claim pending claims safely with `UPDATE TOP (1) ... WITH (ROWLOCK, READPAST, UPDLOCK) ... OUTPUT inserted.claim_id`.""", run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("""UPDATE TOP (1) dbo.claims WITH (ROWLOCK, READPAST, UPDLOCK)
+                       SET status = 'Processing'
+                       OUTPUT inserted.claim_id
+                       WHERE status = 'Pending'""")
+        print("claimed:", cur.fetchone())
+    conn.commit()
+    conn.close()
+
+@T.q(A, "Deadlock retry", """
+Retry a transaction when SQL Server chooses it as a deadlock victim (error 1205), up to 3 times with backoff.""", run=False)
+def _():
+    import time
+    import pymssql
+
+    def with_retry(fn, attempts=3):
+        for i in range(attempts):
+            conn = connect()
+            try:
+                with conn.cursor() as cur:
+                    out = fn(cur)
+                conn.commit()
+                return out
+            except pymssql.OperationalError as e:
+                conn.rollback()
+                if 1205 not in e.args[0:1] and "1205" not in str(e):
+                    raise
+                time.sleep(0.1 * 2 ** i)
+            finally:
+                conn.close()
+        raise RuntimeError("deadlocked too many times")
+
+    print(with_retry(lambda cur: cur.execute("UPDATE dbo.claims SET paid = paid WHERE payer = %s", ("Aetna",))))
+
+@T.q(A, "Table-valued data via JSON", """
+Send many rows in ONE round trip by passing a JSON array as a parameter and expanding it on the server with `OPENJSON`, inserting vitals rows.""", run=False)
+def _():
+    import json
+    from amerimed import VITALS
+    payload = json.dumps([{k: v[k] for k in ("patient_id", "date", "systolic", "diastolic")} for v in VITALS])
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("IF OBJECT_ID('dbo.vitals') IS NULL CREATE TABLE dbo.vitals (patient_id INT, [date] DATE, systolic INT, diastolic INT)")
+        cur.execute("""INSERT INTO dbo.vitals (patient_id, [date], systolic, diastolic)
+                       SELECT patient_id, [date], systolic, diastolic
+                       FROM OPENJSON(%s) WITH (patient_id INT, [date] DATE, systolic INT, diastolic INT)""", (payload,))
+        print(cur.rowcount)
+    conn.commit()
+    conn.close()
+
+@T.q(A, "Temporal history", """
+Create a system-versioned temporal table for claims status history and query the status of a claim AS OF an earlier time from Python.""", run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("""IF OBJECT_ID('dbo.claim_status') IS NULL
+            CREATE TABLE dbo.claim_status (
+                claim_id VARCHAR(10) PRIMARY KEY, status NVARCHAR(12),
+                valid_from DATETIME2 GENERATED ALWAYS AS ROW START, valid_to DATETIME2 GENERATED ALWAYS AS ROW END,
+                PERIOD FOR SYSTEM_TIME (valid_from, valid_to))
+            WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.claim_status_history))""")
+        cur.execute("INSERT INTO dbo.claim_status (claim_id, status) VALUES (%s, %s)", ("C-5005", "Pending"))
+        conn.commit()
+        cur.execute("SELECT SYSUTCDATETIME()")
+        before = cur.fetchone()[0]
+        cur.execute("UPDATE dbo.claim_status SET status = 'Paid' WHERE claim_id = %s", ("C-5005",))
+        conn.commit()
+        cur.execute("SELECT status FROM dbo.claim_status FOR SYSTEM_TIME AS OF %s WHERE claim_id = %s", (before, "C-5005"))
+        print(cur.fetchone())
+    conn.close()
+
+@T.q(A, "Error mapping", """
+Map SQL Server error numbers to friendly application errors (2627/2601 duplicate, 547 foreign key, 8152/2628 truncation, 1205 deadlock) in a function and
+test it offline with fake exception args.""")
+def _():
+    messages = {2627: "duplicate record", 2601: "duplicate record", 547: "related record missing or in use",
+                8152: "value too long", 2628: "value too long", 1205: "temporary conflict, please retry"}
+
+    def friendly(exc):
+        number = exc.args[0] if exc.args and isinstance(exc.args[0], int) else None
+        return messages.get(number, "unexpected database error")
+
+    class FakeDbError(Exception):
+        pass
+
+    for n in (2627, 547, 2628, 1205, 9999):
+        print(n, "->", friendly(FakeDbError(n, b"server message")))
+
+@T.q(A, "Change tracking export", """
+Export only changed claims since the last run using a `rowversion` column: store the last exported rowversion in a state file and query rows greater than
+it.""", run=False)
+def _():
+    import json
+    import os
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("IF COL_LENGTH('dbo.claims', 'rv') IS NULL ALTER TABLE dbo.claims ADD rv ROWVERSION")
+        conn.commit()
+        last = bytes.fromhex(json.load(open("state.json"))["rv"]) if os.path.exists("state.json") else b"\x00" * 8
+        cur.execute("SELECT claim_id, status, rv FROM dbo.claims WHERE rv > %s ORDER BY rv", (last,))
+        rows = cur.fetchall()
+        if rows:
+            json.dump({"rv": rows[-1][2].hex()}, open("state.json", "w"))
+        print(len(rows), "changed claims exported")
+    conn.close()
+
+@T.q(A, "Repository and unit of work", """
+Implement a `UnitOfWork` context manager that opens a connection, exposes repositories (`patients`, `claims`), commits on success and rolls back on any
+exception.""", run=False)
+def _():
+    class ClaimsRepo:
+        def __init__(self, cur):
+            self.cur = cur
+
+        def mark_paid(self, claim_id, amount):
+            self.cur.execute("UPDATE dbo.claims SET paid = %s, status = 'Paid' WHERE claim_id = %s AND %s <= billed", (amount, claim_id, amount))
+            if self.cur.rowcount != 1:
+                raise ValueError(f"cannot pay {claim_id}")
+
+    class UnitOfWork:
+        def __enter__(self):
+            self.conn = connect()
+            self.cur = self.conn.cursor()
+            self.claims = ClaimsRepo(self.cur)
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            (self.conn.rollback if exc_type else self.conn.commit)()
+            self.conn.close()
+            return False
+
+    try:
+        with UnitOfWork() as uow:
+            uow.claims.mark_paid("C-5005", 8000)
+            uow.claims.mark_paid("C-9999", 10)
+    except ValueError as e:
+        print("rolled back:", e)
+
+@T.q(A, "Testing SQL generation (offline)", """
+Test a function that builds a WHERE clause from optional filters (payer, status, min_billed) with pytest-style asserts on the SQL text and the parameter
+tuple, for several filter combinations.""")
+def _():
+    def build_query(payer=None, status=None, min_billed=None):
+        clauses, params = [], []
+        if payer:
+            clauses.append("payer = %s")
+            params.append(payer)
+        if status:
+            clauses.append("status = %s")
+            params.append(status)
+        if min_billed is not None:
+            clauses.append("billed >= %s")
+            params.append(min_billed)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        return "SELECT claim_id FROM dbo.claims" + where, tuple(params)
+
+    assert build_query() == ("SELECT claim_id FROM dbo.claims", ())
+    assert build_query(payer="Aetna") == ("SELECT claim_id FROM dbo.claims WHERE payer = %s", ("Aetna",))
+    assert build_query(status="Denied", min_billed=1000)[1] == ("Denied", 1000)
+    print("query builder tests passed", build_query(payer="Cigna", status="Denied", min_billed=0))
+
+@T.q(A, "Long-running query timeouts", """
+Protect reports with a query timeout: connect with `timeout=5` (seconds per query in pymssql) and catch the timeout error for `WAITFOR DELAY '00:00:10'`.""",
+     run=False)
+def _():
+    import pymssql
+    conn = connect(timeout=5)
+    with conn.cursor() as cur:
+        try:
+            cur.execute("WAITFOR DELAY '00:00:10'; SELECT 1")
+        except pymssql.OperationalError:
+            print("query timed out")
+    conn.close()
+
+@T.q(A, "Comparing pymssql and pyodbc (offline)", """
+Print the DB-API differences between pymssql and pyodbc relevant when porting code: paramstyle (`%s` vs `?`), dict rows, and how to get column names.""")
+def _():
+    import pymssql
+    import pyodbc
+    print({"pymssql": pymssql.paramstyle, "pyodbc": pyodbc.paramstyle})
+    print("pymssql: cursor(as_dict=True) gives dicts; pyodbc: build dicts from cursor.description")
+    print("pyodbc drivers installed:", isinstance(pyodbc.drivers(), list))
+
+@T.q(A, "Data quality report", """
+Run several data-quality checks as T-SQL queries from a list and produce a report; flag the run as failed if any check exceeds its threshold.""", run=False)
+def _():
+    checks = [("overpaid claims", "SELECT COUNT(*) FROM dbo.claims WHERE paid > billed", 0),
+              ("encounters without claims", "SELECT COUNT(*) FROM dbo.encounters e WHERE NOT EXISTS "
+                                            "(SELECT 1 FROM dbo.claims c WHERE c.encounter_id = e.encounter_id)", 5),
+              ("patients missing contact", "SELECT COUNT(*) FROM dbo.patients WHERE phone IS NULL AND email IS NULL", 0)]
+    conn = connect()
+    failed = False
+    with conn.cursor() as cur:
+        for name, sql, limit in checks:
+            cur.execute(sql)
+            n = cur.fetchone()[0]
+            failed |= n > limit
+            print(f"{name:28} {n:>4} {'FAIL' if n > limit else 'ok'}")
+    conn.close()
+    print("run failed:", failed)
+
+@T.q(A, "Multiple result sets", """
+Execute a batch that returns two result sets (patients count, encounters count) and read both with `cur.nextset()`.""", run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("SELECT COUNT(*) FROM dbo.patients; SELECT COUNT(*) FROM dbo.encounters;")
+        print(cur.fetchone()[0])
+        cur.nextset()
+        print(cur.fetchone()[0])
+    conn.close()
+
+@T.q(A, "Row-level security idea", """
+Use `SESSION_CONTEXT` to tell SQL Server which clinic the app user belongs to (`EXEC sp_set_session_context 'clinic', 'TX'`), and a view filtering by it;
+query the view from Python.""", run=False)
+def _():
+    conn = connect()
+    with conn.cursor() as cur:
+        cur.execute("CREATE OR ALTER VIEW dbo.my_patients AS SELECT * FROM dbo.patients "
+                    "WHERE state = CAST(SESSION_CONTEXT(N'clinic') AS CHAR(2))")
+        conn.commit()
+        cur.execute("EXEC sp_set_session_context %s, %s", ("clinic", "TX"))
+        cur.execute("SELECT name FROM dbo.my_patients ORDER BY name")
+        print([r[0] for r in cur.fetchall()])
+    conn.close()
+
+@T.q(A, "Resilient connecting (offline)", """
+Cloud SQL Server can drop or refuse connections briefly (failovers). Write `connect_with_retry(connect_fn, attempts, base_delay, sleep)` that retries on
+`pymssql.OperationalError` with exponential backoff and jitter, and test it with a fake connect function that fails twice (inject a fake `sleep`).""")
+def _():
+    import random
+    import pymssql
+
+    def connect_with_retry(connect_fn, attempts=4, base_delay=0.5, sleep=None, rng=random.Random(0)):
+        waits = []
+        for i in range(attempts):
+            try:
+                return connect_fn(), waits
+            except pymssql.OperationalError:
+                if i == attempts - 1:
+                    raise
+                wait = base_delay * 2 ** i + rng.uniform(0, base_delay)
+                waits.append(round(wait, 2))
+                (sleep or (lambda s: None))(wait)
+
+    calls = []
+
+    def flaky_connect():
+        calls.append(1)
+        if len(calls) < 3:
+            raise pymssql.OperationalError("login timeout")
+        return "connection"
+
+    conn, waits = connect_with_retry(flaky_connect)
+    print(conn, len(calls), waits)
+
+@T.q(A, "Simulating with SQLite (offline)", """
+Prototype the claims-aging query logic with SQLite in memory (load CLAIMS and ENCOUNTERS), using CASE buckets like you'd write in T-SQL, and print the
+aging buckets as of 2024-04-30.""")
+def _():
+    import sqlite3
+    from amerimed import CLAIMS, ENCOUNTERS
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE encounters (encounter_id INT, date TEXT)")
+    con.execute("CREATE TABLE claims (claim_id TEXT, encounter_id INT, billed REAL, status TEXT)")
+    con.executemany("INSERT INTO encounters VALUES (:encounter_id, :date)", ENCOUNTERS)
+    con.executemany("INSERT INTO claims VALUES (:claim_id, :encounter_id, :billed, :status)", CLAIMS)
+    rows = con.execute("""
+        SELECT CASE WHEN age <= 30 THEN '0-30' WHEN age <= 60 THEN '31-60' WHEN age <= 90 THEN '61-90' ELSE '90+' END AS bucket,
+               ROUND(SUM(billed), 2)
+        FROM (SELECT c.billed, julianday('2024-04-30') - julianday(e.date) AS age
+              FROM claims c JOIN encounters e USING (encounter_id) WHERE c.status <> 'Paid')
+        GROUP BY bucket ORDER BY bucket""").fetchall()
+    print(rows)

@@ -8,6 +8,8 @@ For SQL, start with the [domain assignments and hard interview practice](domains
 
 Every SQL domain has all 132 subtopics, with 15 Beginner, 15 Intermediate and 15 Advanced questions per subtopic: 5,940 levelled questions per domain. Practice and interview handouts use identical canonical IDs and prompts.
 
+For Python, AmeriMed Healthcare has a Python tab (`domains/healthcare-amerimed/python.html`) with 57 topics × (15 Beginner + 15 Intermediate + 15 Advanced) = 2,565 questions on the AmeriMed data. Student questions are in `domains/healthcare-amerimed/python/questions` and instructor answers in `domains/healthcare-amerimed/python/solutions`. Any company that gets a `python/` folder gets the same tab when the site is rebuilt.
+
 The [earlier cross-subject draft](interview-practice-bank/catalog.md) remains available for other training subjects. Its SQL section is superseded by the domain assignments above.
 
 Rebuild the HTML pages with `python build_site.py`.

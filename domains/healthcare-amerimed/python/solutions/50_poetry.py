@@ -1,0 +1,579 @@
+import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
+from bank import Topic, B, I, A
+
+T = Topic("POET", "50 · Poetry (Dependency Management and Packaging)", "python-libraries/poetry",
+          "Subtopics: installing Poetry, creating projects (`poetry new`, `poetry init`), `pyproject.toml`, adding/removing "
+          "dependencies and dependency groups, the lock file, virtual environments managed by Poetry, running commands, "
+          "scripts/entry points, building and publishing, and version constraints. Command answers are shown as shell; "
+          "Python answers analyse `pyproject.toml`/`poetry.lock` files with `tomllib` and run for real.")
+
+PYPROJECT = """[project]
+name = "amerimed-billing"
+version = "0.3.0"
+description = "AmeriMed claims and billing tools"
+authors = [{ name = "AmeriMed Data Team", email = "data@amerimed.example" }]
+readme = "README.md"
+requires-python = ">=3.10,<4.0"
+dependencies = [
+    "requests (>=2.32,<3.0)",
+    "pandas (>=2.2,<3.0)",
+    "psycopg2-binary (>=2.9,<3.0)",
+]
+
+[project.scripts]
+amerimed-billing = "amerimed_billing.cli:main"
+
+[tool.poetry]
+packages = [{ include = "amerimed_billing", from = "src" }]
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^8.3"
+ruff = "^0.6"
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+"""
+
+
+def _write_pyproject(text=PYPROJECT):
+    with open("pyproject.toml", "w") as f:
+        f.write(text)
+    return "pyproject.toml"
+
+
+T.intro += "\n\nPython questions use this `pyproject.toml`:\n\n```toml\n" + PYPROJECT + "```"
+
+# ---------------- Beginner ----------------
+T.text(B, "Install Poetry", """
+Install Poetry with the recommended tool (`pipx`) and check the version.""", """
+python -m pip install --user pipx
+python -m pipx ensurepath
+pipx install poetry
+poetry --version""")
+
+T.text(B, "New project", """
+Create a new project `amerimed-billing` with a `src` layout and show the folder structure Poetry creates.""", """
+poetry new --src amerimed-billing
+# amerimed-billing/
+#   pyproject.toml
+#   README.md
+#   src/amerimed_billing/__init__.py
+#   tests/__init__.py""")
+
+T.text(B, "Init in an existing folder", """
+Turn an existing folder of scripts into a Poetry project interactively and non-interactively.""", """
+cd amerimed-billing
+poetry init                       # interactive questions
+poetry init --name amerimed-billing --no-interaction""")
+
+T.text(B, "Add dependencies", """
+Add `requests` and `pandas` as runtime dependencies, then `pytest` to the dev group.""", """
+poetry add requests pandas
+poetry add --group dev pytest""")
+
+T.text(B, "Install", """
+Install all dependencies from the lock file (creating the venv if needed), and install without dev dependencies for production.""", """
+poetry install
+poetry install --without dev     # production / CI images""")
+
+T.text(B, "Run commands", """
+Run a script and the test suite inside Poetry's environment without activating it.""", """
+poetry run python scripts/denied_claims.py
+poetry run pytest -q""")
+
+@T.q(B, "Read pyproject.toml", """
+Read `pyproject.toml` with `tomllib` (binary mode) and print the project name, version and Python requirement.""")
+def _():
+    import tomllib
+    with open(_write_pyproject(), "rb") as f:
+        data = tomllib.load(f)
+    p = data["project"]
+    print(p["name"], p["version"], p["requires-python"])
+
+@T.q(B, "List dependencies", """
+Print the runtime dependencies (`project.dependencies`) and the dev group dependencies from `pyproject.toml`.""")
+def _():
+    import tomllib
+    data = tomllib.load(open(_write_pyproject(), "rb"))
+    print(data["project"]["dependencies"])
+    print(data["tool"]["poetry"]["group"]["dev"]["dependencies"])
+
+T.text(B, "Remove a dependency", """
+Remove `psycopg2-binary` and check it is gone from `pyproject.toml` and the environment.""", """
+poetry remove psycopg2-binary
+poetry show psycopg2-binary    # error: package not found""")
+
+T.text(B, "Show packages", """
+List installed packages, show the dependency tree, and show details of `requests`.""", """
+poetry show
+poetry show --tree
+poetry show requests""")
+
+T.text(B, "The lock file", """
+Explain (in comments) what `poetry.lock` is for, whether to commit it, and the command that refreshes it after editing `pyproject.toml` by hand.""", """
+# poetry.lock pins the exact versions (and hashes) of every package, including transitive ones,
+# so every developer and server installs the same set.
+# Commit it for applications (services, scripts). Libraries usually commit it too for reproducible CI.
+poetry lock""")
+
+@T.q(B, "Entry points", """
+Print the console scripts declared under `[project.scripts]` and split the target into module and function.""")
+def _():
+    import tomllib
+    data = tomllib.load(open(_write_pyproject(), "rb"))
+    for name, target in data["project"]["scripts"].items():
+        module, func = target.split(":")
+        print(name, "->", module, func)
+
+T.text(B, "Environment info", """
+Show information about the virtual environment Poetry uses for this project and get the path of its Python.""", """
+poetry env info
+poetry env info --path
+poetry run python -c "import sys; print(sys.executable)\"""")
+
+T.text(B, "Version bump", """
+Bump the project version (patch, minor) with Poetry and show the new version.""", """
+poetry version patch     # 0.3.0 -> 0.3.1
+poetry version minor     # 0.3.1 -> 0.4.0
+poetry version --short""")
+
+@T.q(B, "Validate pyproject", """
+Write a small Python check that `pyproject.toml` has the required `[project]` keys (name, version, requires-python) and a `[build-system]` table.""")
+def _():
+    import tomllib
+    data = tomllib.load(open(_write_pyproject(), "rb"))
+    missing = [k for k in ("name", "version", "requires-python") if k not in data.get("project", {})]
+    print("missing:", missing, "| build-system:", "build-system" in data)
+
+# ---------------- Intermediate ----------------
+@T.q(I, "Version constraints", """
+Explain caret/tilde/range constraints by computing, for each constraint, whether sample versions satisfy it. Implement checks for `^2.2` (>=2.2,<3.0),
+`~2.2` (>=2.2,<2.3) and `>=2.32,<3.0` with tuple comparisons.""")
+def _():
+    def parse(v):
+        return tuple(int(x) for x in v.split("."))
+
+    def caret(base):
+        b = parse(base)
+        upper = (b[0] + 1, 0) if b[0] > 0 else (0, b[1] + 1)
+        return lambda v: b <= parse(v) < upper
+
+    def tilde(base):
+        b = parse(base)
+        return lambda v: b <= parse(v) < (b[0], b[1] + 1)
+
+    def between(lo, hi):
+        return lambda v: parse(lo) <= parse(v) < parse(hi)
+
+    checks = {"^2.2": caret("2.2"), "~2.2": tilde("2.2"), ">=2.32,<3.0": between("2.32", "3.0")}
+    for name, ok in checks.items():
+        print(name, {v: ok(v) for v in ("2.1.9", "2.2.0", "2.2.5", "2.3.0", "2.32.3", "3.0.0")})
+
+T.text(I, "Dependency groups", """
+Create a `docs` group (mkdocs) and a `test` group (pytest, pytest-cov), install only main + test in CI, and add an optional group that isn't installed by
+default.""", """
+poetry add --group docs mkdocs
+poetry add --group test pytest pytest-cov
+poetry install --only main,test          # CI
+# pyproject.toml
+# [tool.poetry.group.docs]
+# optional = true
+poetry install --with docs               # install the optional group explicitly""")
+
+@T.q(I, "Parsing poetry.lock", """
+Parse a small `poetry.lock` (TOML with `[[package]]` tables) and print each package name/version and which packages depend on `urllib3`.""")
+def _():
+    import tomllib
+    lock = """
+[[package]]
+name = "requests"
+version = "2.32.3"
+[package.dependencies]
+urllib3 = ">=1.21.1,<3"
+idna = ">=2.5,<4"
+
+[[package]]
+name = "urllib3"
+version = "2.2.3"
+
+[[package]]
+name = "idna"
+version = "3.10"
+
+[[package]]
+name = "botocore"
+version = "1.35.0"
+[package.dependencies]
+urllib3 = ">=1.25.4,<3"
+"""
+    data = tomllib.loads(lock)
+    print({p["name"]: p["version"] for p in data["package"]})
+    print(sorted(p["name"] for p in data["package"] if "urllib3" in p.get("dependencies", {})))
+
+T.text(I, "Exporting requirements", """
+Export a `requirements.txt` from the lock file (for tools that don't use Poetry), with and without hashes. (Needs the export plugin in Poetry 2.)""", """
+poetry self add poetry-plugin-export
+poetry export -f requirements.txt --output requirements.txt
+poetry export -f requirements.txt --without-hashes --only main -o requirements-prod.txt""")
+
+T.text(I, "In-project virtualenv", """
+Configure Poetry to create the venv inside the project folder (`.venv`) so IDEs find it, for this project only.""", """
+poetry config virtualenvs.in-project true --local   # writes poetry.toml in the project
+poetry env remove --all
+poetry install
+# the environment now lives in ./.venv""")
+
+T.text(I, "Using a specific Python", """
+Tell Poetry to use Python 3.12 for this project's environment and list the environments.""", """
+poetry env use 3.12          # or a full path to python.exe
+poetry env list""")
+
+@T.q(I, "Comparing pyproject and lock", """
+Check that every runtime dependency declared in `pyproject.toml` appears in the lock file (simulated lock as a dict); report missing ones (a sign you
+need `poetry lock`).""")
+def _():
+    import re
+    import tomllib
+    data = tomllib.load(open(_write_pyproject(), "rb"))
+    declared = {re.split(r"[ (<>=~^]", d, maxsplit=1)[0].lower() for d in data["project"]["dependencies"]}
+    locked = {"requests": "2.32.3", "pandas": "2.2.3", "numpy": "2.1.2"}
+    print(sorted(declared - locked.keys()))
+
+T.text(I, "Updating dependencies", """
+Update all dependencies within their constraints, update only `requests`, and preview updates without changing anything.""", """
+poetry update
+poetry update requests
+poetry update --dry-run
+poetry show --outdated""")
+
+@T.q(I, "Package source layout", """
+Create the `src/amerimed_billing/` package with `__init__.py` (exposing `__version__` read from `importlib.metadata` with a fallback) and `cli.py`
+(`main()`), then import and call it to verify the layout works.""")
+def _():
+    import sys
+    import importlib
+    import os
+    from pathlib import Path
+    Path("src/amerimed_billing").mkdir(parents=True)
+    Path("src/amerimed_billing/__init__.py").write_text(
+        "from importlib import metadata\ntry:\n    __version__ = metadata.version('amerimed-billing')\n"
+        "except metadata.PackageNotFoundError:\n    __version__ = '0.0.0+local'\n")
+    Path("src/amerimed_billing/cli.py").write_text("def main():\n    print('amerimed-billing ready')\n    return 0\n")
+    sys.path.insert(0, os.path.abspath("src"))
+    importlib.invalidate_caches()
+    import amerimed_billing
+    from amerimed_billing import cli
+    print(amerimed_billing.__version__, cli.main())
+
+T.text(I, "Build", """
+Build the source distribution and wheel and list the files produced.""", """
+poetry build
+ls dist/
+# amerimed_billing-0.3.0.tar.gz
+# amerimed_billing-0.3.0-py3-none-any.whl""")
+
+@T.q(I, "Inspecting a wheel", """
+A wheel is a zip file. Build a tiny wheel-like zip with `amerimed_billing/__init__.py` and a `*.dist-info/METADATA` file, then list its contents and
+read Name/Version from METADATA with `email.parser`.""")
+def _():
+    import zipfile
+    from email.parser import Parser
+    with zipfile.ZipFile("amerimed_billing-0.3.0-py3-none-any.whl", "w") as z:
+        z.writestr("amerimed_billing/__init__.py", "__version__ = '0.3.0'\n")
+        z.writestr("amerimed_billing-0.3.0.dist-info/METADATA", "Metadata-Version: 2.3\nName: amerimed-billing\nVersion: 0.3.0\n"
+                                                                  "Requires-Dist: requests (>=2.32,<3.0)\n")
+    with zipfile.ZipFile("amerimed_billing-0.3.0-py3-none-any.whl") as z:
+        print(z.namelist())
+        meta = Parser().parsestr(z.read("amerimed_billing-0.3.0.dist-info/METADATA").decode())
+    print(meta["Name"], meta["Version"], meta.get_all("Requires-Dist"))
+
+T.text(I, "Private repositories", """
+Add AmeriMed's private package repository as a source for one dependency, and configure credentials via environment variables (not in files).""", """
+poetry source add --priority=supplemental amerimed https://pypi.amerimed.example/simple/
+poetry add --source amerimed amerimed-common
+# credentials (CI secret variables)
+export POETRY_HTTP_BASIC_AMERIMED_USERNAME=ci-bot
+export POETRY_HTTP_BASIC_AMERIMED_PASSWORD=$AMERIMED_PYPI_TOKEN""")
+
+@T.q(I, "Bumping versions in code", """
+Implement `bump(version, part)` for semantic versions (`major`/`minor`/`patch`) like `poetry version`, and rewrite the version in pyproject.toml text.""")
+def _():
+    import re
+    import tomllib
+
+    def bump(version, part):
+        major, minor, patch = map(int, version.split("."))
+        if part == "major":
+            return f"{major + 1}.0.0"
+        if part == "minor":
+            return f"{major}.{minor + 1}.0"
+        return f"{major}.{minor}.{patch + 1}"
+
+    text = open(_write_pyproject()).read()
+    current = tomllib.loads(text)["project"]["version"]
+    new = bump(current, "minor")
+    text = re.sub(r'^version = "[^"]+"', f'version = "{new}"', text, count=1, flags=re.M)
+    print(current, "->", tomllib.loads(text)["project"]["version"], [bump("1.4.9", p) for p in ("major", "minor", "patch")])
+
+T.text(I, "Scripts", """
+Add a console script `amerimed-billing` pointing at `amerimed_billing.cli:main`, install the project, and run the command.""", """
+# pyproject.toml
+[project.scripts]
+amerimed-billing = "amerimed_billing.cli:main"
+
+poetry install
+poetry run amerimed-billing""")
+
+@T.q(I, "Optional extras", """
+Declare optional extras in `pyproject.toml` (`[project.optional-dependencies]`: `postgres = ["psycopg2-binary"]`, `aws = ["boto3"]`), parse them with
+tomllib and print the pip install commands users would run for each extra.""")
+def _():
+    import tomllib
+    text = PYPROJECT.replace("[project.scripts]", '[project.optional-dependencies]\npostgres = ["psycopg2-binary (>=2.9,<3.0)"]\n'
+                                                  'aws = ["boto3 (>=1.35,<2.0)"]\n\n[project.scripts]')
+    data = tomllib.loads(text)
+    for extra, deps in data["project"]["optional-dependencies"].items():
+        print(f'pip install "amerimed-billing[{extra}]"  ->', deps)
+
+# ---------------- Advanced ----------------
+T.text(A, "Version from git tags", """
+Use dynamic versioning so the package version comes from git tags (e.g. `v0.4.0`) instead of editing `pyproject.toml`, with the
+`poetry-dynamic-versioning` plugin.""", """
+poetry self add "poetry-dynamic-versioning[plugin]"
+
+# pyproject.toml
+[tool.poetry-dynamic-versioning]
+enable = true
+vcs = "git"
+style = "pep440"
+
+git tag v0.4.0
+poetry build        # produces amerimed_billing-0.4.0-...whl""")
+
+@T.q(A, "Checking requires-python", """
+Implement a check that the running Python satisfies `requires-python` (">=3.10,<4.0") by parsing the specifier list and comparing version tuples, and
+test it against several fake interpreter versions.""")
+def _():
+    import operator
+    import re
+    import tomllib
+    spec = tomllib.loads(PYPROJECT)["project"]["requires-python"]
+    ops = {">=": operator.ge, "<=": operator.le, ">": operator.gt, "<": operator.lt, "==": operator.eq, "!=": operator.ne}
+
+    def satisfies(version, spec):
+        v = tuple(int(x) for x in version.split("."))
+        for part in spec.split(","):
+            op, target = re.fullmatch(r"\s*(>=|<=|==|!=|>|<)\s*([\d.]+)\s*", part).groups()
+            t = tuple(int(x) for x in target.split("."))
+            if not ops[op](v[:len(t)], t):
+                return False
+        return True
+
+    print(spec, {v: satisfies(v, spec) for v in ("3.9.18", "3.10.0", "3.12.4", "4.0.0")})
+
+@T.q(A, "Dependency audit", """
+Given a lock file (TOML string) with package versions and a dictionary of vulnerable version ranges, report vulnerable locked packages. Implement
+version-range checks with tuples.""")
+def _():
+    import tomllib
+    lock = tomllib.loads('[[package]]\nname = "urllib3"\nversion = "1.26.5"\n\n[[package]]\nname = "requests"\nversion = "2.32.3"\n\n'
+                        '[[package]]\nname = "jinja2"\nversion = "3.1.2"\n')
+    advisories = {"urllib3": [("1.25.4", "1.26.17", "CVE-2023-43804")], "jinja2": [("0.0.0", "3.1.4", "CVE-2024-34064")]}
+
+    def v(s):
+        return tuple(int(x) for x in s.split("."))
+
+    for pkg in lock["package"]:
+        for lo, fixed, cve in advisories.get(pkg["name"], []):
+            if v(lo) <= v(pkg["version"]) < v(fixed):
+                print(pkg["name"], pkg["version"], cve, "-> upgrade to", fixed)
+
+T.text(A, "CI pipeline", """
+Write a GitHub Actions job that installs Poetry, caches the venv keyed by `poetry.lock`, installs dependencies without the root package for speed, and runs
+ruff + pytest.""", """
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pipx install poetry
+      - run: poetry config virtualenvs.in-project true
+      - uses: actions/cache@v4
+        with:
+          path: .venv
+          key: venv-${{ runner.os }}-${{ hashFiles('poetry.lock') }}
+      - run: poetry install --no-root --with dev
+      - run: poetry run ruff check .
+      - run: poetry run pytest -q""", lang="yaml")
+
+@T.q(A, "Lock freshness check", """
+Poetry stores a `content-hash` in `poetry.lock` computed from the relevant pyproject content. Implement a simplified freshness check: hash the sorted
+runtime + dev dependency declarations and compare with a stored hash; show it detects a newly added dependency.""")
+def _():
+    import hashlib
+    import json
+    import tomllib
+
+    def deps_hash(text):
+        data = tomllib.loads(text)
+        relevant = {"main": sorted(data["project"]["dependencies"]),
+                    "dev": data["tool"]["poetry"]["group"]["dev"]["dependencies"]}
+        return hashlib.sha256(json.dumps(relevant, sort_keys=True).encode()).hexdigest()[:12]
+
+    stored = deps_hash(PYPROJECT)
+    changed = PYPROJECT.replace('"psycopg2-binary (>=2.9,<3.0)",', '"psycopg2-binary (>=2.9,<3.0)",\n    "boto3 (>=1.35,<2.0)",')
+    print(deps_hash(PYPROJECT) == stored, deps_hash(changed) == stored)
+
+T.text(A, "Monorepo with path dependencies", """
+AmeriMed has `libs/amerimed-common` and `services/billing`. Make billing depend on the local library in editable (develop) mode with Poetry.""", """
+# services/billing/pyproject.toml
+[tool.poetry.dependencies]
+amerimed-common = { path = "../../libs/amerimed-common", develop = true }
+
+cd services/billing
+poetry lock
+poetry install
+# changes in libs/amerimed-common are visible immediately""", lang="toml")
+
+@T.q(A, "Resolving conflicts", """
+Simulate dependency resolution: given candidate versions per package and constraints from two dependents (`requests` needs `urllib3 >=1.21,<3`,
+`botocore` needs `urllib3 >=1.25.4,<2.1`), find the highest urllib3 version satisfying all constraints.""")
+def _():
+    candidates = ["1.26.18", "2.0.7", "2.1.0", "2.2.3"]
+    constraints = {"requests": ("1.21", "3"), "botocore": ("1.25.4", "2.1")}
+
+    def v(s):
+        return tuple(int(x) for x in s.split("."))
+
+    ok = [c for c in candidates if all(v(lo) <= v(c) < v(hi) for lo, hi in constraints.values())]
+    print(ok, "chosen:", max(ok, key=v))
+
+T.text(A, "Publishing", """
+Publish the package to a private repository and to TestPyPI using API tokens, building first.""", """
+poetry config repositories.amerimed https://pypi.amerimed.example/legacy/
+poetry config pypi-token.amerimed $AMERIMED_PYPI_TOKEN
+poetry publish --build -r amerimed
+
+poetry config repositories.testpypi https://test.pypi.org/legacy/
+poetry config pypi-token.testpypi $TEST_PYPI_TOKEN
+poetry publish -r testpypi""")
+
+@T.q(A, "Generating a pyproject", """
+Generate a `pyproject.toml` text programmatically from a Python dict (project metadata + dependencies + dev group) with a minimal TOML writer (strings,
+lists, nested tables), then parse it back with `tomllib` to verify it is valid.""")
+def _():
+    import tomllib
+
+    def to_toml(data):
+        lines = []
+
+        def value(v):
+            if isinstance(v, str):
+                return '"' + v.replace('"', '\\"') + '"'
+            if isinstance(v, list):
+                return "[" + ", ".join(value(x) for x in v) + "]"
+            return str(v).lower() if isinstance(v, bool) else str(v)
+
+        def table(prefix, d):
+            scalars = {k: v for k, v in d.items() if not isinstance(v, dict)}
+            if prefix:
+                lines.append(f"\n[{prefix}]")
+            lines.extend(f"{k} = {value(v)}" for k, v in scalars.items())
+            for k, v in d.items():
+                if isinstance(v, dict):
+                    table(f"{prefix}.{k}" if prefix else k, v)
+
+        table("", data)
+        return "\n".join(lines).strip() + "\n"
+
+    spec = {"project": {"name": "amerimed-reports", "version": "0.1.0", "requires-python": ">=3.11",
+                        "dependencies": ["pandas (>=2.2,<3.0)", "jinja2 (>=3.1.4,<4.0)"]},
+            "tool": {"poetry": {"group": {"dev": {"dependencies": {"pytest": "^8.3"}}}}},
+            "build-system": {"requires": ["poetry-core>=2.0.0,<3.0.0"], "build-backend": "poetry.core.masonry.api"}}
+    text = to_toml(spec)
+    print(tomllib.loads(text) == spec)
+    print(text.splitlines()[:4])
+
+T.text(A, "Dependency hygiene", """
+List the commands/checks you'd run before a release: show the tree to spot heavy transitive deps, check the lock is in sync, list outdated, and audit.""", """
+poetry show --tree --only main
+poetry check --lock            # pyproject and lock are consistent
+poetry show --outdated --only main
+poetry export -f requirements.txt --without-hashes | pip-audit -r /dev/stdin""")
+
+@T.q(A, "Migrating from requirements.txt", """
+Convert a `requirements.txt` with pinned and ranged requirements into PEP 621 `project.dependencies` strings (Poetry 2 style), skipping comments and
+`-r` includes; show the resulting list.""")
+def _():
+    import re
+    reqs = """# runtime
+requests==2.32.3
+pandas>=2.2,<3
+psycopg2-binary~=2.9
+-r other.txt
+boto3
+"""
+    deps = []
+    for line in reqs.splitlines():
+        line = line.strip()
+        if not line or line.startswith(("#", "-")):
+            continue
+        m = re.match(r"([A-Za-z0-9_.\-]+)\s*(.*)", line)
+        name, spec = m.group(1), m.group(2).replace(" ", "")
+        deps.append(f"{name} ({spec})" if spec else name)
+    print(deps)
+
+T.text(A, "Plugins and self management", """
+Show how to list Poetry's own plugins, add the export plugin, update Poetry itself, and check Poetry's configuration.""", """
+poetry self show plugins
+poetry self add poetry-plugin-export
+poetry self update
+poetry config --list""")
+
+@T.q(A, "Reproducibility check", """
+Two developers report different results. Compare their `poetry.lock` package lists (given as dicts) and the Python versions in use, then write a short
+diagnosis of what differs.""")
+def _():
+    dev_a = {"python": "3.12.4", "packages": {"pandas": "2.2.3", "numpy": "2.1.2", "requests": "2.32.3"}}
+    dev_b = {"python": "3.11.9", "packages": {"pandas": "2.2.3", "numpy": "1.26.4", "requests": "2.32.3"}}
+    issues = []
+    if dev_a["python"].rsplit(".", 1)[0] != dev_b["python"].rsplit(".", 1)[0]:
+        issues.append(f"different Python minor versions ({dev_a['python']} vs {dev_b['python']})")
+    for pkg in sorted(dev_a["packages"].keys() | dev_b["packages"].keys()):
+        a, b = dev_a["packages"].get(pkg), dev_b["packages"].get(pkg)
+        if a != b:
+            issues.append(f"{pkg}: {a} vs {b}")
+    print(issues, "-> run `poetry lock` once, commit poetry.lock, and pin requires-python")
+
+T.text(A, "Docker with Poetry", """
+Write a production Dockerfile that uses Poetry only in a build stage to export/install dependencies into a venv, and ships a slim runtime image without
+Poetry.""", """
+FROM python:3.12-slim AS build
+RUN pip install poetry poetry-plugin-export
+WORKDIR /src
+COPY pyproject.toml poetry.lock ./
+RUN poetry export -f requirements.txt --only main -o requirements.txt \\
+ && python -m venv /opt/venv && /opt/venv/bin/pip install -r requirements.txt
+COPY src ./src
+RUN /opt/venv/bin/pip install --no-deps .
+
+FROM python:3.12-slim
+COPY --from=build /opt/venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+CMD ["amerimed-billing"]""")
+
+@T.q(A, "Comparing tools", """
+Build a small comparison table (as printed rows) of pip+venv, Poetry and uv for: lock file, dependency groups, building packages, speed, and when you'd
+pick each for AmeriMed projects.""")
+def _():
+    rows = [("feature", "pip + venv", "Poetry", "uv"),
+            ("lock file", "pip-tools/freeze", "poetry.lock", "uv.lock"),
+            ("dependency groups", "multiple req files", "yes", "yes"),
+            ("build/publish", "build + twine", "built in", "built in"),
+            ("speed", "baseline", "moderate", "very fast"),
+            ("pick when", "simple scripts", "existing Poetry projects", "new projects, CI speed")]
+    for r in rows:
+        print(" | ".join(f"{c:<20}" for c in r))

@@ -1,0 +1,782 @@
+import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
+from bank import Topic, B, I, A
+
+T = Topic("ARG", "41 · argparse (Command-Line Interfaces)", "python-libraries/argparse",
+          "Subtopics: positional and optional arguments, types, defaults, choices, flags (store_true), nargs, help text, "
+          "mutually exclusive groups, subcommands, validation and testing CLIs.\n\n"
+          "Answers call `parser.parse_args([...])` with a list so they are testable; your script would call "
+          "`parser.parse_args()` to read `sys.argv`. argparse prints errors/help and raises `SystemExit`; answers catch it.")
+
+
+def _run(parser, argv):
+    """Parse argv; return the namespace, or the error text when argparse exits (helper used by the answers)."""
+    import contextlib
+    import io
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            return parser.parse_args(argv)
+    except SystemExit as e:
+        return f"exit {e.code}: " + (err.getvalue().strip().splitlines()[-1] if err.getvalue().strip() else "")
+
+
+# ---------------- Beginner ----------------
+@T.q(B, "Positional argument", """
+Create a parser with one positional argument `patient_id` (type int) and parse `["101"]`. Print the value and its type.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser(description="Look up a patient")
+    p.add_argument("patient_id", type=int)
+    args = p.parse_args(["101"])
+    print(args.patient_id, type(args.patient_id).__name__)
+
+@T.q(B, "Optional argument", """
+Add an optional `--ward` argument with default `"ER"` and parse `[]` and `["--ward", "ICU"]`.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser()
+    p.add_argument("--ward", default="ER")
+    print(p.parse_args([]).ward, p.parse_args(["--ward", "ICU"]).ward)
+
+@T.q(B, "Flags", """
+Add a `--verbose` flag (`action="store_true"`) and a short alias `-v`. Parse with and without it.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser()
+    p.add_argument("-v", "--verbose", action="store_true")
+    print(p.parse_args([]).verbose, p.parse_args(["-v"]).verbose)
+
+@T.q(B, "Choices", """
+Restrict `--status` to `Paid`, `Denied`, `Pending` with `choices`. Parse a valid and an invalid value (catch the exit).""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser(prog="claims")
+    p.add_argument("--status", choices=["Paid", "Denied", "Pending"])
+    print(_run(p, ["--status", "Denied"]).status)
+    print(_run(p, ["--status", "Lost"]))
+
+@T.q(B, "Type conversion", """
+Add `--min-charge` with `type=float`. Show that argparse converts `"1000"` to 1000.0 and rejects `"abc"`. Note the attribute name `min_charge`.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser(prog="report")
+    p.add_argument("--min-charge", type=float, default=0.0)
+    print(_run(p, ["--min-charge", "1000"]).min_charge)
+    print(_run(p, ["--min-charge", "abc"]))
+
+@T.q(B, "Required options", """
+Make `--date` a required option and show the error when it's missing.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser(prog="census")
+    p.add_argument("--date", required=True)
+    print(_run(p, []))
+
+@T.q(B, "Help text", """
+Write help strings for each argument and print the generated help with `format_help()`.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser(prog="census", description="Print the AmeriMed daily census")
+    p.add_argument("ward", help="ward name, e.g. ICU")
+    p.add_argument("--date", help="census date YYYY-MM-DD (default: today)")
+    print(p.format_help())
+
+@T.q(B, "nargs", """
+Accept one or more patient ids with `nargs="+"` and type int: parse `["101", "103", "105"]`.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser()
+    p.add_argument("patient_ids", nargs="+", type=int)
+    print(p.parse_args(["101", "103", "105"]).patient_ids)
+
+@T.q(B, "Optional positional", """
+Use `nargs="?"` with a default so a positional `ward` is optional. Parse `[]` and `["ICU"]`.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser()
+    p.add_argument("ward", nargs="?", default="ER")
+    print(p.parse_args([]).ward, p.parse_args(["ICU"]).ward)
+
+@T.q(B, "Using the arguments", """
+Write a CLI `find_patients` with `--state` and `--insurance` filters (both optional). Parse `["--state", "TX"]` and print matching names from
+PATIENTS.""")
+def _():
+    import argparse
+    from amerimed import PATIENTS
+    p = argparse.ArgumentParser()
+    p.add_argument("--state")
+    p.add_argument("--insurance")
+    args = p.parse_args(["--state", "TX"])
+    print([x["name"] for x in PATIENTS if args.state in (None, x["state"]) and args.insurance in (None, x["insurance"])])
+
+@T.q(B, "Count action", """
+Use `action="count"` for `-v` so `-vv` means verbosity 2. Parse `[]`, `["-v"]` and `["-vvv"]`.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser()
+    p.add_argument("-v", action="count", default=0)
+    print([p.parse_args(a).v for a in ([], ["-v"], ["-vvv"])])
+
+@T.q(B, "Append action", """
+Use `action="append"` so `--code I10 --code E11.9` collects a list of diagnosis codes.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser()
+    p.add_argument("--code", action="append", default=[])
+    print(p.parse_args(["--code", "I10", "--code", "E11.9"]).code)
+
+@T.q(B, "dest and metavar", """
+Use `dest="pid"` and `metavar="ID"` for an option `--patient` and show both in parsing and in the usage line.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser(prog="chart")
+    p.add_argument("--patient", dest="pid", metavar="ID", type=int)
+    print(p.parse_args(["--patient", "104"]).pid, p.format_usage().strip())
+
+@T.q(B, "Namespace to dict", """
+Convert the parsed arguments to a dict with `vars(args)`.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser()
+    p.add_argument("--ward", default="ER")
+    p.add_argument("--beds", type=int, default=20)
+    print(vars(p.parse_args(["--beds", "24"])))
+
+@T.q(B, "Version option", """
+Add `--version` with `action="version"`, and show it prints the version and exits.""")
+def _():
+    import argparse
+    import contextlib
+    import io
+    p = argparse.ArgumentParser(prog="amerimed-cli")
+    p.add_argument("--version", action="version", version="%(prog)s 1.2.0")
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            p.parse_args(["--version"])
+    except SystemExit as e:
+        print(out.getvalue().strip(), "| exit code", e.code)
+
+# ---------------- Intermediate ----------------
+@T.q(I, "Custom types", """
+Write a custom type function `iso_date(text)` that returns a `date` or raises `argparse.ArgumentTypeError`. Use it for `--from` and `--to` options
+(note `from` is a keyword: use `dest="start"`).""")
+def _():
+    import argparse
+    from datetime import date
+
+    def iso_date(text):
+        try:
+            return date.fromisoformat(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not a date: {text!r} (use YYYY-MM-DD)")
+
+    p = argparse.ArgumentParser(prog="report")
+    p.add_argument("--from", dest="start", type=iso_date)
+    p.add_argument("--to", dest="end", type=iso_date)
+    a = _run(p, ["--from", "2024-01-01", "--to", "2024-03-31"])
+    print(a.start, a.end, "|", _run(p, ["--from", "01/01/2024"]))
+
+@T.q(I, "Validation after parsing", """
+After parsing `--from` and `--to` dates, check `start <= end` and call `parser.error(...)` otherwise. Show the error.""")
+def _():
+    import argparse
+    from datetime import date
+    p = argparse.ArgumentParser(prog="report")
+    p.add_argument("--from", dest="start", type=date.fromisoformat, required=True)
+    p.add_argument("--to", dest="end", type=date.fromisoformat, required=True)
+
+    def parse(argv):
+        args = p.parse_args(argv)
+        if args.start > args.end:
+            p.error("--from must be on or before --to")
+        return args
+
+    import contextlib
+    import io
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            parse(["--from", "2024-03-31", "--to", "2024-01-01"])
+    except SystemExit:
+        print(err.getvalue().strip().splitlines()[-1])
+
+@T.q(I, "Mutually exclusive", """
+Add a mutually exclusive group so the user gives either `--patient ID` or `--all`, not both (and one is required).""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser(prog="export")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--patient", type=int)
+    g.add_argument("--all", action="store_true")
+    print(_run(p, ["--all"]), "|", _run(p, ["--patient", "101", "--all"]), "|", _run(p, []))
+
+@T.q(I, "Subcommands", """
+Build a CLI with subcommands `patients` (with `--state`) and `claims` (with `--status`) using `add_subparsers(dest="command", required=True)`.
+Parse examples for each.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser(prog="amerimed")
+    sub = p.add_subparsers(dest="command", required=True)
+    pp = sub.add_parser("patients", help="list patients")
+    pp.add_argument("--state")
+    pc = sub.add_parser("claims", help="list claims")
+    pc.add_argument("--status", choices=["Paid", "Denied", "Pending"])
+    print(vars(p.parse_args(["patients", "--state", "NY"])), vars(p.parse_args(["claims", "--status", "Denied"])))
+
+@T.q(I, "Dispatching subcommands", """
+Attach a handler function to each subparser with `set_defaults(func=...)` and call `args.func(args)` after parsing. Implement handlers that query
+PATIENTS and CLAIMS.""")
+def _():
+    import argparse
+    from amerimed import CLAIMS, PATIENTS
+
+    def cmd_patients(args):
+        return [p["name"] for p in PATIENTS if args.state in (None, p["state"])]
+
+    def cmd_claims(args):
+        return [c["claim_id"] for c in CLAIMS if args.status in (None, c["status"])]
+
+    p = argparse.ArgumentParser(prog="amerimed")
+    sub = p.add_subparsers(dest="command", required=True)
+    sp = sub.add_parser("patients")
+    sp.add_argument("--state")
+    sp.set_defaults(func=cmd_patients)
+    sc = sub.add_parser("claims")
+    sc.add_argument("--status")
+    sc.set_defaults(func=cmd_claims)
+    for argv in (["patients", "--state", "CA"], ["claims", "--status", "Denied"]):
+        args = p.parse_args(argv)
+        print(argv[0], args.func(args))
+
+@T.q(I, "File arguments", """
+Use `type=argparse.FileType("r")` for an input file argument (create the file first) and read it. Then show the modern alternative
+`type=pathlib.Path` and opening it yourself.""")
+def _():
+    import argparse
+    from pathlib import Path
+    Path("ids.txt").write_text("101\n104\n")
+    p = argparse.ArgumentParser()
+    p.add_argument("infile", type=argparse.FileType("r"))
+    args = p.parse_args(["ids.txt"])
+    print(args.infile.read().split())
+    args.infile.close()
+    p2 = argparse.ArgumentParser()
+    p2.add_argument("infile", type=Path)
+    print(p2.parse_args(["ids.txt"]).infile.read_text().split())
+
+@T.q(I, "Boolean options", """
+Support `--divert/--no-divert` with `argparse.BooleanOptionalAction` (default None meaning "use config"). Parse three cases.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser()
+    p.add_argument("--divert", action=argparse.BooleanOptionalAction, default=None)
+    print([p.parse_args(a).divert for a in ([], ["--divert"], ["--no-divert"])])
+
+@T.q(I, "Argument groups", """
+Organise help output with `add_argument_group`: a "filters" group and an "output" group. Print the help.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser(prog="claims-report")
+    filters = p.add_argument_group("filters")
+    filters.add_argument("--payer")
+    filters.add_argument("--status")
+    output = p.add_argument_group("output")
+    output.add_argument("--format", choices=["csv", "json"], default="csv")
+    print(p.format_help())
+
+@T.q(I, "Environment defaults", """
+Use environment variables as defaults: `--db-host` defaults to `os.environ.get("AMERIMED_DB_HOST", "localhost")`. Show default, env and CLI
+precedence.""")
+def _():
+    import argparse
+    import os
+
+    def build():
+        p = argparse.ArgumentParser()
+        p.add_argument("--db-host", default=os.environ.get("AMERIMED_DB_HOST", "localhost"))
+        return p
+
+    print(build().parse_args([]).db_host)
+    os.environ["AMERIMED_DB_HOST"] = "env-db"
+    print(build().parse_args([]).db_host, build().parse_args(["--db-host", "cli-db"]).db_host)
+    del os.environ["AMERIMED_DB_HOST"]
+
+@T.q(I, "parse_known_args", """
+Use `parse_known_args` to accept your own options and pass unknown ones through to another tool (e.g. extra `--sql-debug` flags).""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser()
+    p.add_argument("--ward")
+    args, rest = p.parse_known_args(["--ward", "ICU", "--sql-debug", "--timeout=5"])
+    print(args.ward, rest)
+
+@T.q(I, "Testing a CLI", """
+Write `main(argv=None) -> int` for a `copay` CLI (`charge`, `--rate` default 0.2) that prints the copay and returns 0, or returns 2 on invalid
+input. Call it with several argv lists.""")
+def _():
+    import argparse
+    import contextlib
+    import io
+
+    def main(argv=None):
+        p = argparse.ArgumentParser(prog="copay")
+        p.add_argument("charge", type=float)
+        p.add_argument("--rate", type=float, default=0.2)
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                args = p.parse_args(argv)
+        except SystemExit as e:
+            return e.code
+        print(round(args.charge * args.rate, 2))
+        return 0
+
+    print([main(["180"]), main(["5400", "--rate", "0.1"]), main(["lots"])])
+
+@T.q(I, "Fromfile arguments", """
+Let users put long argument lists in a file using `fromfile_prefix_chars="@"` (`@args.txt`). Create the file and parse it.""")
+def _():
+    import argparse
+    with open("args.txt", "w") as f:
+        f.write("--state\nTX\n--insurance\nAetna\n")
+    p = argparse.ArgumentParser(fromfile_prefix_chars="@")
+    p.add_argument("--state")
+    p.add_argument("--insurance")
+    print(vars(p.parse_args(["@args.txt"])))
+
+@T.q(I, "Custom actions", """
+Write a custom `argparse.Action` that splits a comma-separated value into a list of upper-case codes (`--codes i10,e11.9`).""")
+def _():
+    import argparse
+
+    class CsvList(argparse.Action):
+        def __call__(self, parser, namespace, values, option_string=None):
+            setattr(namespace, self.dest, [v.strip().upper() for v in values.split(",") if v.strip()])
+
+    p = argparse.ArgumentParser()
+    p.add_argument("--codes", action=CsvList, default=[])
+    print(p.parse_args(["--codes", "i10, e11.9,,r50.9"]).codes)
+
+@T.q(I, "Range-checked types", """
+Write a type factory `int_range(lo, hi)` returning a type function that validates the range. Use it for `--beds` (1-500) and `--pain` (0-10).""")
+def _():
+    import argparse
+
+    def int_range(lo, hi):
+        def check(text):
+            value = int(text)
+            if not lo <= value <= hi:
+                raise argparse.ArgumentTypeError(f"must be between {lo} and {hi}")
+            return value
+        return check
+
+    p = argparse.ArgumentParser(prog="x")
+    p.add_argument("--beds", type=int_range(1, 500))
+    p.add_argument("--pain", type=int_range(0, 10))
+    print(vars(_run(p, ["--beds", "20", "--pain", "7"])), "|", _run(p, ["--pain", "11"]))
+
+@T.q(I, "Help formatting", """
+Use `formatter_class=argparse.ArgumentDefaultsHelpFormatter` so defaults appear automatically in the help, and add an `epilog` with an example.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser(prog="census", formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+                                epilog="example: census ICU --days 7")
+    p.add_argument("ward", help="ward name")
+    p.add_argument("--days", type=int, default=1, help="number of days")
+    print(p.format_help())
+
+# ---------------- Advanced ----------------
+@T.q(A, "Complete CLI", """
+Build a complete `amerimed` CLI with subcommands: `patients list [--state] [--format csv|json]`, `patients show ID`, `claims summary [--by payer|status]`.
+Implement handlers, output CSV/JSON, return exit codes (0 ok, 1 not found), and run several commands.""")
+def _():
+    import sys
+    import argparse
+    import contextlib
+    import csv
+    import io
+    import json
+    from amerimed import CLAIMS, PATIENTS
+
+    def emit(rows, fmt):
+        if fmt == "json":
+            print(json.dumps(rows))
+        else:
+            w = csv.DictWriter(sys.stdout, fieldnames=list(rows[0]), lineterminator="\n")
+            w.writeheader()
+            w.writerows(rows)
+
+    def patients_list(a):
+        emit([{"id": p["patient_id"], "name": p["name"]} for p in PATIENTS if a.state in (None, p["state"])], a.format)
+        return 0
+
+    def patients_show(a):
+        p = next((x for x in PATIENTS if x["patient_id"] == a.id), None)
+        if p is None:
+            print(f"patient {a.id} not found")
+            return 1
+        print(json.dumps(p))
+        return 0
+
+    def claims_summary(a):
+        totals = {}
+        for c in CLAIMS:
+            totals[c[a.by]] = round(totals.get(c[a.by], 0) + c["billed"], 2)
+        print(json.dumps(totals))
+        return 0
+
+    def build():
+        p = argparse.ArgumentParser(prog="amerimed")
+        sub = p.add_subparsers(dest="area", required=True)
+        pat = sub.add_parser("patients").add_subparsers(dest="action", required=True)
+        pl = pat.add_parser("list")
+        pl.add_argument("--state")
+        pl.add_argument("--format", choices=["csv", "json"], default="csv")
+        pl.set_defaults(func=patients_list)
+        ps = pat.add_parser("show")
+        ps.add_argument("id", type=int)
+        ps.set_defaults(func=patients_show)
+        cl = sub.add_parser("claims").add_subparsers(dest="action", required=True)
+        cs = cl.add_parser("summary")
+        cs.add_argument("--by", choices=["payer", "status"], default="payer")
+        cs.set_defaults(func=claims_summary)
+        return p
+
+    def main(argv):
+        args = build().parse_args(argv)
+        return args.func(args)
+
+    for argv in (["patients", "list", "--state", "TX"], ["patients", "show", "999"], ["claims", "summary", "--by", "status"]):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(argv)
+        print(" ".join(argv), "->", code, out.getvalue().strip().replace("\n", " / "))
+
+@T.q(A, "Config file + CLI", """
+Combine a JSON config file with CLI args: `--config path` is parsed first with a minimal parser (`parse_known_args`), its values become defaults via
+`parser.set_defaults(**config)`, then the full parse lets CLI flags override. Demonstrate the precedence.""")
+def _():
+    import argparse
+    import json
+    json.dump({"ward": "ICU", "days": 7}, open("report.json", "w"))
+
+    def parse(argv):
+        pre = argparse.ArgumentParser(add_help=False)
+        pre.add_argument("--config")
+        known, rest = pre.parse_known_args(argv)
+        p = argparse.ArgumentParser(parents=[pre])
+        p.add_argument("--ward", default="ER")
+        p.add_argument("--days", type=int, default=1)
+        if known.config:
+            p.set_defaults(**json.load(open(known.config)))
+        return p.parse_args(argv)
+
+    print(vars(parse([])), vars(parse(["--config", "report.json"])), vars(parse(["--config", "report.json", "--days", "30"])))
+
+@T.q(A, "Parent parsers", """
+Share common options (`--verbose`, `--db-host`) across several subcommands with a parent parser (`add_help=False`, then `parents=[common]`). Show
+each subcommand accepts the common options.""")
+def _():
+    import argparse
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("-v", "--verbose", action="store_true")
+    common.add_argument("--db-host", default="localhost")
+    p = argparse.ArgumentParser(prog="amerimed")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for name in ("import", "export", "audit"):
+        sub.add_parser(name, parents=[common])
+    print(vars(p.parse_args(["import", "-v"])), vars(p.parse_args(["audit", "--db-host", "prod"])))
+
+@T.q(A, "Interactive fallback", """
+If a required value isn't given on the command line, prompt for it interactively (but only when stdin is a TTY; otherwise error). Simulate with a
+fake `isatty` and a fake input function.""")
+def _():
+    import argparse
+
+    def parse(argv, isatty, ask):
+        p = argparse.ArgumentParser(prog="discharge")
+        p.add_argument("--patient", type=int)
+        args = p.parse_args(argv)
+        if args.patient is None:
+            if not isatty():
+                return "error: --patient is required in non-interactive mode"
+            args.patient = int(ask("Patient id: "))
+        return args.patient
+
+    print(parse(["--patient", "101"], lambda: False, None), parse([], lambda: True, lambda prompt: "104"),
+          parse([], lambda: False, None))
+
+@T.q(A, "Dry-run and confirmation", """
+Implement a destructive command `purge-old-encounters --before DATE [--dry-run] [--yes]`: list what would be deleted; without `--yes` ask for
+confirmation (fake input); with `--dry-run` never delete. Run three scenarios on a copy of ENCOUNTERS.""")
+def _():
+    import argparse
+    import copy
+    from datetime import date
+    from amerimed import ENCOUNTERS
+
+    def run(argv, answer="n"):
+        p = argparse.ArgumentParser(prog="purge")
+        p.add_argument("--before", type=date.fromisoformat, required=True)
+        p.add_argument("--dry-run", action="store_true")
+        p.add_argument("--yes", action="store_true")
+        a = p.parse_args(argv)
+        data = copy.deepcopy(ENCOUNTERS)
+        doomed = [e["encounter_id"] for e in data if date.fromisoformat(e["date"]) < a.before and e["status"] == "Closed"]
+        if a.dry_run:
+            return f"would delete {doomed}"
+        if not a.yes and answer.lower() != "y":
+            return "cancelled"
+        data = [e for e in data if e["encounter_id"] not in doomed]
+        return f"deleted {len(doomed)}, {len(data)} left"
+
+    print(run(["--before", "2024-02-01", "--dry-run"]))
+    print(run(["--before", "2024-02-01"], answer="n"))
+    print(run(["--before", "2024-02-01", "--yes"]))
+
+@T.q(A, "Exit codes and errors", """
+Design consistent exit codes for a CLI (0 success, 1 not found, 2 usage error, 3 external failure) and a top-level `main` that maps exceptions to
+codes and prints user-friendly messages to stderr. Test each path.""")
+def _():
+    import sys
+    import argparse
+    import contextlib
+    import io
+
+    class NotFound(Exception):
+        pass
+
+    class ExternalFailure(Exception):
+        pass
+
+    def lookup(pid):
+        if pid == 999:
+            raise NotFound(f"patient {pid} not found")
+        if pid == 500:
+            raise ExternalFailure("EHR service unavailable")
+        return f"patient {pid}"
+
+    def main(argv):
+        p = argparse.ArgumentParser(prog="lookup")
+        p.add_argument("pid", type=int)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            try:
+                args = p.parse_args(argv)
+                print(lookup(args.pid))
+                return 0, ""
+            except SystemExit as e:
+                return e.code, "usage error"
+            except NotFound as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 1, err.getvalue().strip()
+            except ExternalFailure as e:
+                print(f"error: {e} (try again later)", file=sys.stderr)
+                return 3, err.getvalue().strip()
+
+    for argv in (["101"], ["999"], ["abc"], ["500"]):
+        print(argv, main(argv))
+
+@T.q(A, "Generating docs from the parser", """
+Walk a parser's actions (`parser._actions`) to generate Markdown documentation listing each option, its type, default, choices and help. (Private
+attribute: acceptable for tooling.)""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser(prog="claims-report")
+    p.add_argument("--payer", help="filter by payer")
+    p.add_argument("--status", choices=["Paid", "Denied", "Pending"], help="filter by status")
+    p.add_argument("--min", type=float, default=0.0, help="minimum billed amount")
+    print("| Option | Type | Default | Choices | Help |\n|---|---|---|---|---|")
+    for act in p._actions:
+        if isinstance(act, argparse._HelpAction):
+            continue
+        typ = getattr(act.type, "__name__", "str")
+        print(f"| {', '.join(act.option_strings)} | {typ} | {act.default} | {act.choices or ''} | {act.help} |")
+
+@T.q(A, "Plugin subcommands", """
+Discover subcommands from a registry populated by a decorator `@command("name", help=...)` where each command function also declares its arguments
+via a `configure(parser)` attribute. Build the parser dynamically and run two commands.""")
+def _():
+    import argparse
+    from amerimed import ENCOUNTERS, PROVIDERS
+    COMMANDS = {}
+
+    def command(name, help=""):
+        def deco(fn):
+            COMMANDS[name] = (fn, help)
+            return fn
+        return deco
+
+    @command("open-encounters", help="list open encounters")
+    def open_encounters(args):
+        return [e["encounter_id"] for e in ENCOUNTERS if e["status"] == "Open" and args.type in (None, e["type"])]
+
+    open_encounters.configure = lambda p: p.add_argument("--type")
+
+    @command("providers", help="list providers")
+    def providers(args):
+        return [p["name"] for p in PROVIDERS if args.specialty in (None, p["specialty"])]
+
+    providers.configure = lambda p: p.add_argument("--specialty")
+
+    parser = argparse.ArgumentParser(prog="amerimed")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    for name, (fn, help_text) in COMMANDS.items():
+        sp = sub.add_parser(name, help=help_text)
+        fn.configure(sp)
+        sp.set_defaults(func=fn)
+    for argv in (["open-encounters", "--type", "Outpatient"], ["providers", "--specialty", "Cardiology"]):
+        args = parser.parse_args(argv)
+        print(argv[0], args.func(args))
+
+@T.q(A, "Typed arguments with dataclass", """
+Generate an argparse parser automatically from a dataclass (`ReportOptions` with typed fields and defaults; `bool` fields become flags), parse
+argv into a dataclass instance.""")
+def _():
+    import argparse
+    from dataclasses import MISSING, dataclass, fields
+
+    @dataclass
+    class ReportOptions:
+        ward: str
+        days: int = 7
+        include_discharged: bool = False
+        min_charge: float = 0.0
+
+    def parser_for(cls):
+        p = argparse.ArgumentParser(prog=cls.__name__.lower())
+        for f in fields(cls):
+            flag = "--" + f.name.replace("_", "-")
+            if f.type is bool:
+                p.add_argument(flag, action="store_true")
+            elif f.default is MISSING:
+                p.add_argument(flag, type=f.type, required=True)
+            else:
+                p.add_argument(flag, type=f.type, default=f.default)
+        return p
+
+    def parse(cls, argv):
+        return cls(**vars(parser_for(cls).parse_args(argv)))
+
+    print(parse(ReportOptions, ["--ward", "ICU", "--include-discharged", "--min-charge", "500"]))
+
+@T.q(A, "Shell completion data", """
+Produce data a shell completion script could use: for a parser with subcommands, return a dict mapping each subcommand to its option strings, and a
+function `complete(words)` that suggests the next options for a partial command line.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser(prog="amerimed")
+    sub = p.add_subparsers(dest="cmd")
+    a = sub.add_parser("patients")
+    a.add_argument("--state")
+    a.add_argument("--insurance")
+    b = sub.add_parser("claims")
+    b.add_argument("--status")
+    tree = {name: [o for act in sp._actions for o in act.option_strings if o.startswith("--")]
+            for name, sp in sub.choices.items()}
+
+    def complete(words):
+        if not words:
+            return sorted(tree)
+        cmd, *rest = words
+        if cmd not in tree:
+            return [c for c in tree if c.startswith(cmd)]
+        prefix = rest[-1] if rest and rest[-1].startswith("-") else "--"
+        return [o for o in tree[cmd] if o.startswith(prefix) and o not in rest]
+
+    print(tree)
+    print(complete([]), complete(["pat"]), complete(["patients", "--st"]), complete(["claims"]))
+
+@T.q(A, "Batch mode", """
+Make a CLI that accepts patient ids either as arguments or from stdin (when no ids are given and `-` or nothing is passed), processes each, and
+prints a summary line. Test both modes with a fake stdin.""")
+def _():
+    import argparse
+    import io
+    from amerimed import PATIENTS
+    names = {p["patient_id"]: p["name"] for p in PATIENTS}
+
+    def main(argv, stdin):
+        p = argparse.ArgumentParser(prog="names")
+        p.add_argument("ids", nargs="*")
+        args = p.parse_args(argv)
+        raw = args.ids if args.ids and args.ids != ["-"] else stdin.read().split()
+        found = [names.get(int(i), "?") for i in raw]
+        return f"{len(found)} ids, {found.count('?')} unknown: {found}"
+
+    print(main(["101", "999"], io.StringIO("")))
+    print(main([], io.StringIO("103\n104\n")))
+
+@T.q(A, "Deprecating options", """
+Rename `--payer-name` to `--payer` while keeping the old flag working with a deprecation warning (custom Action that warns and stores to the new
+dest). Hide the old flag from help with `help=argparse.SUPPRESS`.""")
+def _():
+    import argparse
+    import warnings
+
+    class Deprecated(argparse.Action):
+        def __call__(self, parser, namespace, values, option_string=None):
+            warnings.warn(f"{option_string} is deprecated; use --payer", DeprecationWarning, stacklevel=2)
+            setattr(namespace, self.dest, values)
+
+    p = argparse.ArgumentParser(prog="claims")
+    p.add_argument("--payer")
+    p.add_argument("--payer-name", dest="payer", action=Deprecated, help=argparse.SUPPRESS)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        args = p.parse_args(["--payer-name", "Aetna"])
+    print(args.payer, w[0].message, "--payer-name" in p.format_help())
+
+@T.q(A, "Testing many cases", """
+Table-test a CLI parser: for a list of `(argv, expected_namespace_or_error)` cases, run them all and report pass/fail. Include defaults, type
+errors, choices and missing required arguments.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser(prog="census")
+    p.add_argument("ward", choices=["ICU", "ER", "Ward"])
+    p.add_argument("--days", type=int, default=1)
+    p.add_argument("--json", action="store_true")
+    cases = [(["ICU"], {"ward": "ICU", "days": 1, "json": False}), (["ER", "--days", "7", "--json"], {"ward": "ER", "days": 7, "json": True}),
+             (["Lab"], "error"), (["ICU", "--days", "x"], "error"), ([], "error")]
+    for argv, expected in cases:
+        result = _run(p, argv)
+        got = "error" if isinstance(result, str) else vars(result)
+        print("PASS" if got == expected else "FAIL", argv)
+
+@T.q(A, "Intermixed arguments", """
+Use `parse_intermixed_args` to allow options between positional values (`report ICU --days 7 ER Ward`) which plain `parse_args` can't handle with
+`nargs="*"`.""")
+def _():
+    import argparse
+    p = argparse.ArgumentParser(prog="report")
+    p.add_argument("wards", nargs="*")
+    p.add_argument("--days", type=int, default=1)
+    argv = ["ICU", "--days", "7", "ER", "Ward"]
+    print(_run(p, argv))
+    print(vars(p.parse_intermixed_args(argv)))
+
+@T.q(A, "Secrets on the command line", """
+Explain why passwords must not be passed as CLI arguments (visible in process lists/shell history). Implement `--password-file PATH` and
+`--password-env VAR` alternatives, rejecting a raw `--password`, and resolve the secret.""")
+def _():
+    import argparse
+    import os
+    from pathlib import Path
+    Path("pw.txt").write_text("s3cr3t\n")
+    os.environ["AMR_PW"] = "fromenv"
+
+    def resolve(argv):
+        p = argparse.ArgumentParser(prog="sync")
+        g = p.add_mutually_exclusive_group(required=True)
+        g.add_argument("--password-file", type=Path)
+        g.add_argument("--password-env")
+        p.add_argument("--password", help=argparse.SUPPRESS)
+        a = p.parse_args(argv)
+        if a.password:
+            return "rejected: never pass passwords on the command line"
+        secret = a.password_file.read_text().strip() if a.password_file else os.environ[a.password_env]
+        return f"ok ({len(secret)} chars)"
+
+    print(resolve(["--password-file", "pw.txt"]), resolve(["--password-env", "AMR_PW"]),
+          resolve(["--password-env", "AMR_PW", "--password", "x"]))
+    del os.environ["AMR_PW"]

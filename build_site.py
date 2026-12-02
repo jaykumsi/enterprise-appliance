@@ -7,6 +7,8 @@ Layout:
     domains/<company>/assignments.html     Assignments tab
     domains/<company>/control-tower.html   Control Tower tab (placeholder)
     domains/<company>/sql/                 the company's SQL data, questions and (private) solutions
+    domains/<company>/python.html          Python tab (only for companies with a python/ folder)
+    domains/<company>/python/              the company's Python questions and (private) solutions
 
 Styles, icons, company colours/logos and the footer come straight from render_hub.py, so the site and the
 online hub stay identical. Workbook URLs come from domain_workbooks/pages/links.json.
@@ -62,6 +64,11 @@ EXTRA_CSS = r'''
 .soon h2 { margin: 0 0 8px; font: 800 1.6rem var(--display); letter-spacing: -0.02em; }
 .soon p { max-width: 60ch; margin: 0 auto; }
 .stats.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.item-body a { color: var(--dc-use); text-decoration: none; }
+.item-body a:hover { text-decoration: underline; }
+.item-body a.py-q { color: inherit; }
+.h2 .i { width: 22px; height: 22px; color: var(--dc-use); vertical-align: -3px; }
+.wrap > .h2:not(:first-child) { margin-top: 34px; }
 @media (max-width: 860px) { .stats.three { grid-template-columns: minmax(0, 1fr); } .co-head .app-icon { width: 56px; height: 56px; } }
 '''
 
@@ -219,6 +226,21 @@ def shell(title, root, body, sub_brand, nav, style=''):
 '''
 
 
+PY_SECTIONS = [('Core language', 1, 14, 'i-file'), ('Modules and packages', 15, 16, 'i-layers'),
+               ('Object-oriented programming', 17, 20, 'i-grid'), ('Standard and data libraries', 21, 50, 'i-check'),
+               ('Databases and cloud', 51, 57, 'i-db')]
+
+
+def python_topics(slug):
+    """[(number, title, stem)] for a company's python/questions/NN_*.md files ([] if it has no Python bank)."""
+    q = DOMAINS / FOLDERS[slug] / 'python' / 'questions'
+    out = []
+    for p in sorted(q.glob('[0-9][0-9]_*.md')) if q.is_dir() else []:
+        title = p.read_text(encoding='utf-8').split('\n', 1)[0].lstrip('# ').strip()
+        out.append((int(p.stem[:2]), title.split(' · ', 1)[-1], p.stem))
+    return out
+
+
 def root_card(slug):
     c = cfg(slug)
     tables = [t['name'] for t in MODELS[slug]['tables']]
@@ -235,7 +257,7 @@ def root_card(slug):
           <div class="meta"><span>{i("i-db")}<code>{FOLDERS[slug]}</code></span><span>{len(tables)} tables</span></div>
           <div class="chips" aria-label="Tables">{chips}</div>
           <div class="card-foot">
-            <span class="count"><a href="{home}assignments.html">Assignments</a> &middot; <a href="{home}control-tower.html">Control Tower</a></span>
+            <span class="count"><a href="{home}assignments.html">Assignments</a>{f' &middot; <a href="{home}python.html">Python</a>' if python_topics(slug) else ''} &middot; <a href="{home}control-tower.html">Control Tower</a></span>
             <a class="btn" href="{home}index.html">Open{i("i-arrow")}</a>
           </div>
         </article>'''
@@ -321,10 +343,13 @@ def company_pages(slug):
     tables = [t['name'] for t in m['tables']]
     style = f' style="--dc:{c["color"]};--dl:{c["light"]}"'
     sub_brand = f'<a class="sub-brand" href="index.html">{e(c["short"])}<sup>{e(c["industry"].lower())}</sup></a>'
+    py = python_topics(slug)
 
     def nav(active):
-        tabs = [('index.html', 'Home', 'i-home', 'home'), ('assignments.html', 'Assignments', 'i-file', 'assignments'),
-                ('control-tower.html', 'Control Tower', 'i-bars', 'tower')]
+        tabs = [('index.html', 'Home', 'i-home', 'home'), ('assignments.html', 'Assignments', 'i-file', 'assignments')]
+        if py:
+            tabs.append(('python.html', 'Python', 'i-layers', 'python'))
+        tabs.append(('control-tower.html', 'Control Tower', 'i-bars', 'tower'))
         return ''.join(f'<a class="tb-btn{" plain" if k != active else ""}" href="{h}"{" aria-current=\"page\"" if k == active else ""}>'
                        f'{i(ic)}<span class="label">{lbl}</span></a>' for h, lbl, ic, k in tabs)
 
@@ -365,7 +390,9 @@ def company_pages(slug):
         <p class="sub">Quick links for {e(c["short"])}.</p>
         <ul class="list">
           {item("assignments.html", "i-file", GRADS[0], "Assignments", "Interactive workbook: 16 topics + interview challenges")}
-          {item(f"../../docs.html?f=domains/{folder}/sql/questions/README.md", "i-layers", GRADS[3], "Full question bank", "5,940 levelled questions in topic books")}
+          {item(f"../../docs.html?f=domains/{folder}/sql/questions/README.md", "i-layers", GRADS[3], "Full question bank", "5,940 levelled questions in topic books")}{
+              chr(10) + "          " + item("python.html", "i-check", GRADS[5], "Python assignments", f"{len(py)} topics, {len(py) * 45:,} levelled questions")
+              if py else ""}
           {item("control-tower.html", "i-bars", GRADS[2], "Control Tower", "Operational overview (coming soon)")}
           {item(f"../../docs.html?f=domains/{folder}/sql/questions/DOMAIN_GUIDE.md", "i-db", GRADS[1], "Table definitions", "Columns, keys and sample rows")}
           {item(f"../../docs.html?f=domains/{folder}/sql/questions/PRACTICE_DATA.md", "i-layers", GRADS[4], "Large practice dataset", "Realistic volumes for practice")}
@@ -377,6 +404,50 @@ def company_pages(slug):
 
     # Assignments: the interactive workbook, see workbook_page()
     workbook_page(slug)
+
+    # Python assignments (companies with a python/ folder)
+    if py:
+        docs = f'../../docs.html?f=domains/{folder}/python'
+        total = len(py) * 45
+        groups = []
+        for n, (label, lo, hi, ico) in enumerate(PY_SECTIONS):
+            rows = [t for t in py if lo <= t[0] <= hi]
+            if not rows:
+                continue
+            items = '\n          '.join(
+                f'<li class="item"><span class="ico num" style="--c:linear-gradient(135deg,{GRADS[n % len(GRADS)]})">{num:02d}</span>'
+                f'<div class="item-body"><b><a class="py-q" href="{docs}/questions/{stem}.md">{e(title)}</a></b>'
+                f'<span>15 Beginner &middot; 15 Intermediate &middot; 15 Advanced &middot; '
+                f'<a href="{docs}/solutions/{stem}.md">Answers</a></span></div></li>' for num, title, stem in rows)
+            groups.append(f'''      <h2 class="h2">{i(ico)} {e(label)}</h2>
+      <p class="sub">{len(rows)} topics, {len(rows) * 45:,} questions.</p>
+      <ul class="list">
+          {items}
+      </ul>''')
+        page = head(f'{e(c["company"])} &middot; Python assignments', 'Python assignments',
+                    f'{len(py)} topics from the Tinitiate Python course, each with 15 Beginner, 15 Intermediate and 15 Advanced questions '
+                    f'on {e(c["short"])} data. Solve them in order, then compare with the instructor answers.',
+                    f'<div class="actions"><a class="btn" href="{docs}/questions/README.md">All questions{i("i-arrow")}</a>'
+                    f'<a class="btn outline" href="{docs}/questions/DATA_GUIDE.md">Practice data</a>'
+                    f'<a class="btn outline" href="python/questions/amerimed.py" download>Download amerimed.py</a>'
+                    f'<a class="btn outline" href="{docs}/solutions/README.md">Instructor answers</a></div>') + f'''
+  <section class="section gutter">
+    <div class="wrap">
+      <div class="stats" style="margin-top:0">
+        <div class="stat"><strong>{len(py)}</strong><span>topics</span></div>
+        <div class="stat"><strong>{total:,}</strong><span>levelled questions</span></div>
+        <div class="stat"><strong>15 / 15 / 15</strong><span>Beginner / Intermediate / Advanced</span></div>
+        <div class="stat"><strong>Python 3.10+</strong><span>with amerimed.py practice data</span></div>
+      </div>
+    </div>
+  </section>
+  <section class="section gutter">
+    <div class="wrap">
+{chr(10).join(groups)}
+    </div>
+  </section>'''
+        (d / 'python.html').write_text(shell(f'{c["company"]} Python Assignments', '../../', page, sub_brand, nav('python'), style),
+                                       encoding='utf-8')
 
     # Control Tower (placeholder)
     tower = head(f'{e(c["company"])} &middot; Control Tower', 'Control Tower',
@@ -501,6 +572,8 @@ def workbook_header(slug):
     menu = f'<a href="../../index.html" style="--tn-dc:#f5d90a"><i></i>All companies<small>home</small></a><hr>' + ''.join(
         f'<a href="../{FOLDERS[s]}/assignments.html"{" aria-current=\"page\"" if s == slug else ""} style="--tn-dc:{cfg(s)["color"]}"><i></i>'
         f'{e(cfg(s)["company"])}<small>{e(cfg(s)["industry"])}</small></a>' for s in hub.ORDER)
+    py_tab = (f'\n        <a class="tn-btn tn-plain" href="python.html">{ti("i-layers")}<span class="tn-lbl">Python</span></a>'
+              if python_topics(slug) else '')
     return f'''<!--tn-header-->
   <header class="tn-bar gutter">
     <div class="tn-wrap">
@@ -510,7 +583,7 @@ def workbook_header(slug):
       <a class="tn-sub" href="index.html">{e(c["short"])}<sup>assignments</sup></a>
       <nav class="tn-acts" aria-label="Main">
         <a class="tn-btn tn-plain" href="index.html">{ti("i-home")}<span class="tn-lbl">Home</span></a>
-        <a class="tn-btn" href="assignments.html" aria-current="page">{ti("i-file")}<span class="tn-lbl">Assignments</span></a>
+        <a class="tn-btn" href="assignments.html" aria-current="page">{ti("i-file")}<span class="tn-lbl">Assignments</span></a>{py_tab}
         <a class="tn-btn tn-plain" href="control-tower.html">{ti("i-bars")}<span class="tn-lbl">Control Tower</span></a>
         <details class="tn-menu"><summary class="tn-btn">{ti("i-grid")}<span class="tn-lbl">Companies</span><svg class="i tn-caret" aria-hidden="true"><use href="#tn-i-down"/></svg></summary>
           <div class="tn-panel">{menu}</div></details>

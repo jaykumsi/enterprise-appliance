@@ -1,0 +1,1113 @@
+import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
+from bank import Topic, B, I, A
+
+T = Topic("DECO", "23 · Decorators", "python-libraries/decorators",
+          "Subtopics: callable functions, user-defined decorators, chaining decorators, decorators with parameters and "
+          "built-in class decorators (@staticmethod, @classmethod, @property).")
+
+# ---------------- Beginner ----------------
+@T.q(B, "User-defined decorator", """
+Write a decorator `announce` that prints `Starting <function name>` before calling the function. Decorate `def
+admit(pid)` and call it.""")
+def _():
+    def announce(fn):
+        def wrapper(*args, **kwargs):
+            print(f"Starting {fn.__name__}")
+            return fn(*args, **kwargs)
+        return wrapper
+
+    @announce
+    def admit(pid):
+        return f"patient {pid} admitted"
+
+    print(admit(101))
+
+@T.q(B, "User-defined decorator", """
+Show that `@announce` above `def f` is the same as `f = announce(f)` by applying it manually to a second function.""")
+def _():
+    def announce(fn):
+        def wrapper(*args, **kwargs):
+            print(f"Starting {fn.__name__}")
+            return fn(*args, **kwargs)
+        return wrapper
+
+    def discharge(pid):
+        return f"patient {pid} discharged"
+
+    discharge = announce(discharge)
+    print(discharge(101))
+
+@T.q(B, "User-defined decorator", """
+Write a decorator `upper_result` that upper-cases the string returned by the decorated function. Decorate a function that
+returns a ward name.""")
+def _():
+    def upper_result(fn):
+        def wrapper(*args, **kwargs):
+            return fn(*args, **kwargs).upper()
+        return wrapper
+
+    @upper_result
+    def ward_for(pid):
+        return "intensive care" if pid == 101 else "general ward"
+
+    print(ward_for(101), ward_for(102))
+
+@T.q(B, "functools.wraps", """
+Without `functools.wraps`, a decorated function loses its name and docstring. Show the problem, then fix it with `@wraps`.""")
+def _():
+    import functools
+
+    def plain(fn):
+        def wrapper(*a, **k):
+            return fn(*a, **k)
+        return wrapper
+
+    def proper(fn):
+        @functools.wraps(fn)
+        def wrapper(*a, **k):
+            return fn(*a, **k)
+        return wrapper
+
+    @plain
+    def copay(c):
+        """Patient share."""
+        return c * 0.2
+
+    @proper
+    def copay2(c):
+        """Patient share."""
+        return c * 0.2
+
+    print(copay.__name__, copay.__doc__, "|", copay2.__name__, copay2.__doc__)
+
+@T.q(B, "Decorating functions with arguments", """
+Write a decorator `log_args` that prints the positional and keyword arguments of any call. Decorate `bmi(kg, m)` and call it
+with keyword arguments.""")
+def _():
+    def log_args(fn):
+        def wrapper(*args, **kwargs):
+            print("args:", args, "kwargs:", kwargs)
+            return fn(*args, **kwargs)
+        return wrapper
+
+    @log_args
+    def bmi(kg, m):
+        return round(kg / m ** 2, 1)
+
+    print(bmi(82, m=1.78))
+
+@T.q(B, "Chaining decorators", """
+Chain two decorators `@bold` and `@italic` (that wrap a string in `**` and `_`). Show that the order matters.""")
+def _():
+    def bold(fn):
+        return lambda *a: f"**{fn(*a)}**"
+
+    def italic(fn):
+        return lambda *a: f"_{fn(*a)}_"
+
+    @bold
+    @italic
+    def title1():
+        return "AmeriMed"
+
+    @italic
+    @bold
+    def title2():
+        return "AmeriMed"
+
+    print(title1(), title2())
+
+@T.q(B, "Callable functions", """
+Functions are callable objects. Show `callable(fn)`, call a function stored in a list, and pass a function to another
+function.""")
+def _():
+    def greet(name):
+        return f"Hello {name}"
+
+    actions = [greet, str.upper]
+    print(callable(greet), actions[0]("Maria"), list(map(greet, ["James"])))
+
+@T.q(B, "Built-in class decorators", """
+Use `@staticmethod` on a `Units` class for `lb_to_kg(lb)` and call it from the class and from an instance.""")
+def _():
+    class Units:
+        @staticmethod
+        def lb_to_kg(lb):
+            return round(lb * 0.4536, 1)
+
+    print(Units.lb_to_kg(150), Units().lb_to_kg(200))
+
+@T.q(B, "Built-in class decorators", """
+Use `@classmethod` to write `Patient.from_row(row)` that builds a Patient from a PATIENTS dict.""")
+def _():
+    from amerimed import PATIENTS
+
+    class Patient:
+        def __init__(self, pid, name):
+            self.pid, self.name = pid, name
+
+        @classmethod
+        def from_row(cls, row):
+            return cls(row["patient_id"], row["name"])
+
+    p = Patient.from_row(PATIENTS[2])
+    print(p.pid, p.name)
+
+@T.q(B, "Built-in class decorators", """
+Use `@property` to expose a read-only `full_name` built from `first` and `last` attributes.""")
+def _():
+    class Patient:
+        def __init__(self, first, last):
+            self.first, self.last = first, last
+
+        @property
+        def full_name(self):
+            return f"{self.first} {self.last}"
+
+    p = Patient("Aisha", "Khan")
+    print(p.full_name)
+    try:
+        p.full_name = "x"
+    except AttributeError as e:
+        print("AttributeError:", e)
+
+@T.q(B, "Decorators with return values", """
+Write a decorator `round2` that rounds the numeric return value of a function to 2 decimals. Decorate a copay function.""")
+def _():
+    def round2(fn):
+        def wrapper(*args, **kwargs):
+            return round(fn(*args, **kwargs), 2)
+        return wrapper
+
+    @round2
+    def copay(charge):
+        return charge * 0.1875
+
+    print(copay(1250.5))
+
+@T.q(B, "User-defined decorator", """
+Write a decorator `count_calls` that stores the number of calls on `wrapper.calls`. Call the decorated function 3 times.""")
+def _():
+    def count_calls(fn):
+        def wrapper(*args, **kwargs):
+            wrapper.calls += 1
+            return fn(*args, **kwargs)
+        wrapper.calls = 0
+        return wrapper
+
+    @count_calls
+    def view_chart(pid):
+        return pid
+
+    for pid in (101, 102, 101):
+        view_chart(pid)
+    print(view_chart.calls)
+
+@T.q(B, "Decorators with parameters", """
+Write a decorator with a parameter `repeat(n)` that calls the function n times. Use it to print a reminder 3 times.""")
+def _():
+    def repeat(n):
+        def deco(fn):
+            def wrapper(*args, **kwargs):
+                for _ in range(n):
+                    fn(*args, **kwargs)
+            return wrapper
+        return deco
+
+    @repeat(3)
+    def remind(pid):
+        print(f"Reminder: patient {pid} medication due")
+
+    remind(106)
+
+@T.q(B, "Decorators with parameters", """
+Write `prefix(text)` that adds a prefix to the string a function returns. Decorate a function with `@prefix("[ICU] ")`.""")
+def _():
+    def prefix(text):
+        def deco(fn):
+            def wrapper(*a, **k):
+                return text + fn(*a, **k)
+            return wrapper
+        return deco
+
+    @prefix("[ICU] ")
+    def status(pid):
+        return f"patient {pid} stable"
+
+    print(status(101))
+
+@T.q(B, "User-defined decorator", """
+Write a decorator `not_none` that returns `"n/a"` instead of None from the decorated function. Use it on an email lookup.""")
+def _():
+    from amerimed import PATIENTS
+
+    def not_none(fn):
+        def wrapper(*a, **k):
+            result = fn(*a, **k)
+            return "n/a" if result is None else result
+        return wrapper
+
+    @not_none
+    def email_of(pid):
+        return next(p["email"] for p in PATIENTS if p["patient_id"] == pid)
+
+    print(email_of(101), email_of(104))
+
+# ---------------- Intermediate ----------------
+@T.q(I, "Timing decorator", """
+Write `@timer` that measures how long the function takes with `time.perf_counter` and stores it on `wrapper.last_seconds`.
+Decorate a function that sums a large range and confirm the time was recorded.""")
+def _():
+    import functools
+    import time
+
+    def timer(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            start = time.perf_counter()
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                wrapper.last_seconds = time.perf_counter() - start
+        wrapper.last_seconds = None
+        return wrapper
+
+    @timer
+    def crunch(n):
+        return sum(range(n))
+
+    print(crunch(1_000_000), crunch.last_seconds is not None and crunch.last_seconds >= 0)
+
+@T.q(I, "Access control decorator", """
+Write `@requires_role("doctor")` that checks a `user` dict passed as the first argument and raises `PermissionError` if the role
+is missing. Decorate `sign_note(user, pid)` and call it as a doctor and as a nurse.""")
+def _():
+    import functools
+
+    def requires_role(role):
+        def deco(fn):
+            @functools.wraps(fn)
+            def wrapper(user, *args, **kwargs):
+                if role not in user.get("roles", ()):
+                    raise PermissionError(f"{user['name']} needs role {role!r} for {fn.__name__}")
+                return fn(user, *args, **kwargs)
+            return wrapper
+        return deco
+
+    @requires_role("doctor")
+    def sign_note(user, pid):
+        return f"note for {pid} signed by {user['name']}"
+
+    print(sign_note({"name": "dr_reed", "roles": ["doctor"]}, 101))
+    try:
+        sign_note({"name": "nurse01", "roles": ["nurse"]}, 101)
+    except PermissionError as e:
+        print("PermissionError:", e)
+
+@T.q(I, "Caching decorator", """
+Write a `@memoize` decorator using a dict keyed by `args`, and compare it to `@functools.lru_cache` on a function that counts
+encounters for a provider (count real executions).""")
+def _():
+    import functools
+    from amerimed import ENCOUNTERS
+    runs = {"memo": 0, "lru": 0}
+
+    def memoize(fn):
+        cache = {}
+
+        @functools.wraps(fn)
+        def wrapper(*args):
+            if args not in cache:
+                cache[args] = fn(*args)
+            return cache[args]
+        return wrapper
+
+    @memoize
+    def visits_memo(pid):
+        runs["memo"] += 1
+        return sum(e["provider_id"] == pid for e in ENCOUNTERS)
+
+    @functools.lru_cache(maxsize=None)
+    def visits_lru(pid):
+        runs["lru"] += 1
+        return sum(e["provider_id"] == pid for e in ENCOUNTERS)
+
+    for pid in (1, 2, 1, 2, 3):
+        visits_memo(pid)
+        visits_lru(pid)
+    print(runs, visits_lru.cache_info().hits)
+
+@T.q(I, "Validation decorator", """
+Write `@validate_positive` that raises `ValueError` if any numeric argument is negative. Decorate `apply_payment(claim_id,
+amount)` and test with good and bad amounts.""")
+def _():
+    import functools
+
+    def validate_positive(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            for v in (*args, *kwargs.values()):
+                if isinstance(v, (int, float)) and v < 0:
+                    raise ValueError(f"{fn.__name__}: negative value {v}")
+            return fn(*args, **kwargs)
+        return wrapper
+
+    @validate_positive
+    def apply_payment(claim_id, amount):
+        return f"{claim_id}: paid {amount}"
+
+    print(apply_payment("C-5005", 500))
+    try:
+        apply_payment("C-5005", amount=-20)
+    except ValueError as e:
+        print(e)
+
+@T.q(I, "Retry decorator", """
+Write `@retry(times=3, exceptions=(ConnectionError,))` that retries the function. Test with a function failing twice (counter
+in a list).""")
+def _():
+    import functools
+
+    def retry(times=3, exceptions=(Exception,)):
+        def deco(fn):
+            @functools.wraps(fn)
+            def wrapper(*args, **kwargs):
+                for attempt in range(1, times + 1):
+                    try:
+                        return fn(*args, **kwargs)
+                    except exceptions as e:
+                        print(f"  attempt {attempt} failed: {e}")
+                        if attempt == times:
+                            raise
+            return wrapper
+        return deco
+
+    attempts = []
+
+    @retry(times=3, exceptions=(ConnectionError,))
+    def submit_claim(cid):
+        attempts.append(cid)
+        if len(attempts) < 3:
+            raise ConnectionError("payer timeout")
+        return f"{cid} accepted"
+
+    print(submit_claim("C-5005"))
+
+@T.q(I, "Chaining decorators", """
+Chain `@timer`-like `@log_calls` and `@validate_positive` on the same function and show the order in which their messages
+appear. Explain the order in a comment.""")
+def _():
+    import functools
+
+    def log_calls(fn):
+        @functools.wraps(fn)
+        def wrapper(*a, **k):
+            print("log_calls: before")
+            r = fn(*a, **k)
+            print("log_calls: after")
+            return r
+        return wrapper
+
+    def validate_positive(fn):
+        @functools.wraps(fn)
+        def wrapper(*a, **k):
+            print("validate_positive: checking")
+            if any(isinstance(x, (int, float)) and x < 0 for x in a):
+                raise ValueError("negative")
+            return fn(*a, **k)
+        return wrapper
+
+    @log_calls          # applied last -> runs first (outermost)
+    @validate_positive  # applied first -> wraps the real function
+    def charge(amount):
+        print("charge: running")
+        return amount
+
+    charge(180)
+
+@T.q(I, "Decorators with optional parameters", """
+Write a decorator `audit` that works both as `@audit` and `@audit(level="HIGH")` (detect whether the first argument is a
+function).""")
+def _():
+    import functools
+
+    def audit(fn=None, *, level="INFO"):
+        def deco(f):
+            @functools.wraps(f)
+            def wrapper(*a, **k):
+                print(f"[{level}] {f.__name__}{a}")
+                return f(*a, **k)
+            return wrapper
+        return deco(fn) if callable(fn) else deco
+
+    @audit
+    def view_chart(pid):
+        return pid
+
+    @audit(level="HIGH")
+    def delete_chart(pid):
+        return pid
+
+    view_chart(101)
+    delete_chart(102)
+
+@T.q(I, "Built-in class decorators", """
+Use `@property` with a setter and deleter for `Patient.weight_kg`: the setter rejects values outside 1-400, the deleter
+resets it to None. Demonstrate all three.""")
+def _():
+    class Patient:
+        def __init__(self):
+            self._weight = None
+
+        @property
+        def weight_kg(self):
+            return self._weight
+
+        @weight_kg.setter
+        def weight_kg(self, value):
+            if not 1 <= value <= 400:
+                raise ValueError("weight must be 1-400 kg")
+            self._weight = value
+
+        @weight_kg.deleter
+        def weight_kg(self):
+            self._weight = None
+
+    p = Patient()
+    p.weight_kg = 68.5
+    print(p.weight_kg)
+    try:
+        p.weight_kg = 900
+    except ValueError as e:
+        print(e)
+    del p.weight_kg
+    print(p.weight_kg)
+
+@T.q(I, "Class decorators", """
+Write a class decorator `@add_repr` that adds a `__repr__` showing all instance attributes. Apply it to a `Claim` class.""")
+def _():
+    def add_repr(cls):
+        def __repr__(self):
+            fields = ", ".join(f"{k}={v!r}" for k, v in vars(self).items())
+            return f"{cls.__name__}({fields})"
+        cls.__repr__ = __repr__
+        return cls
+
+    @add_repr
+    class Claim:
+        def __init__(self, claim_id, status):
+            self.claim_id, self.status = claim_id, status
+
+    print(Claim("C-5003", "Denied"))
+
+@T.q(I, "Registration decorator", """
+Write a `@report("name")` decorator that registers functions in a dict without wrapping them, then run every registered report
+on CLAIMS.""")
+def _():
+    from amerimed import CLAIMS
+    REPORTS = {}
+
+    def report(name):
+        def deco(fn):
+            REPORTS[name] = fn
+            return fn
+        return deco
+
+    @report("denied")
+    def denied(claims):
+        return [c["claim_id"] for c in claims if c["status"] == "Denied"]
+
+    @report("total_paid")
+    def total_paid(claims):
+        return sum(c["paid"] for c in claims)
+
+    for name, fn in REPORTS.items():
+        print(name, fn(CLAIMS))
+
+@T.q(I, "Decorating methods", """
+Write a decorator `@log_method` for methods that prints the class name and method name (use `self.__class__.__name__`). Apply it
+to `Ward.admit`.""")
+def _():
+    import functools
+
+    def log_method(fn):
+        @functools.wraps(fn)
+        def wrapper(self, *args, **kwargs):
+            print(f"{type(self).__name__}.{fn.__name__}{args}")
+            return fn(self, *args, **kwargs)
+        return wrapper
+
+    class Ward:
+        def __init__(self):
+            self.patients = []
+
+        @log_method
+        def admit(self, pid):
+            self.patients.append(pid)
+            return len(self.patients)
+
+    w = Ward()
+    print(w.admit(101), w.admit(102))
+
+@T.q(I, "Decorators with parameters", """
+Write `@range_check(low, high)` that checks the function's RETURN value and raises `ValueError` if it's out of range. Use it on
+a BMI calculator with 10-80.""")
+def _():
+    import functools
+
+    def range_check(low, high):
+        def deco(fn):
+            @functools.wraps(fn)
+            def wrapper(*a, **k):
+                result = fn(*a, **k)
+                if not low <= result <= high:
+                    raise ValueError(f"{fn.__name__} returned {result}, outside {low}-{high}")
+                return result
+            return wrapper
+        return deco
+
+    @range_check(10, 80)
+    def bmi(kg, m):
+        return round(kg / m ** 2, 1)
+
+    print(bmi(82, 1.78))
+    try:
+        bmi(82, 0.5)
+    except ValueError as e:
+        print(e)
+
+@T.q(I, "Callable classes as decorators", """
+Implement a decorator as a class (`__init__` takes the function, `__call__` runs it) that counts calls, and use
+`functools.update_wrapper` to keep metadata.""")
+def _():
+    import functools
+
+    class CountCalls:
+        def __init__(self, fn):
+            functools.update_wrapper(self, fn)
+            self.fn, self.calls = fn, 0
+
+        def __call__(self, *args, **kwargs):
+            self.calls += 1
+            return self.fn(*args, **kwargs)
+
+    @CountCalls
+    def lookup(pid):
+        """Look up a patient."""
+        return pid
+
+    lookup(101)
+    lookup(102)
+    print(lookup.calls, lookup.__name__, lookup.__doc__)
+
+@T.q(I, "Built-in class decorators", """
+Use `@functools.cached_property` for an expensive `Patient.encounter_count` computed from ENCOUNTERS and show it is computed
+only once.""")
+def _():
+    from functools import cached_property
+    from amerimed import ENCOUNTERS
+
+    class Patient:
+        computed = 0
+
+        def __init__(self, pid):
+            self.pid = pid
+
+        @cached_property
+        def encounter_count(self):
+            Patient.computed += 1
+            return sum(e["patient_id"] == self.pid for e in ENCOUNTERS)
+
+    p = Patient(101)
+    print(p.encounter_count, p.encounter_count, Patient.computed)
+
+@T.q(I, "Decorator stacking with built-ins", """
+Combine `@classmethod` with `@functools.lru_cache` to cache `Formulary.load()` (the classmethod must be the OUTER decorator).
+Show `load()` runs once.""")
+def _():
+    from functools import lru_cache
+    from amerimed import PRESCRIPTIONS
+    loads = []
+
+    class Formulary:
+        @classmethod
+        @lru_cache(maxsize=1)
+        def load(cls):
+            loads.append(1)
+            return frozenset(r["drug"] for r in PRESCRIPTIONS)
+
+    print(len(Formulary.load()), len(Formulary.load()), "loads:", len(loads))
+
+# ---------------- Advanced ----------------
+@T.q(A, "Decorators with state", """
+Write a `@rate_limited(max_calls, period, clock)` decorator that raises `RuntimeError` when a function is called more than
+`max_calls` times within `period` seconds (sliding window). Test with a fake clock.""")
+def _():
+    import functools
+    from collections import deque
+
+    def rate_limited(max_calls, period, clock):
+        def deco(fn):
+            calls = deque()
+
+            @functools.wraps(fn)
+            def wrapper(*a, **k):
+                now = clock()
+                while calls and now - calls[0] >= period:
+                    calls.popleft()
+                if len(calls) >= max_calls:
+                    raise RuntimeError(f"{fn.__name__} rate limit exceeded")
+                calls.append(now)
+                return fn(*a, **k)
+            return wrapper
+        return deco
+
+    t = [0]
+
+    @rate_limited(2, 10, lambda: t[0])
+    def query_payer(cid):
+        return f"status of {cid}"
+
+    for now in (0, 1, 2, 11):
+        t[0] = now
+        try:
+            print(now, query_payer("C-5005"))
+        except RuntimeError as e:
+            print(now, e)
+
+@T.q(A, "Type-checking decorator", """
+Write `@typechecked` that reads the function's type hints (`typing.get_type_hints`) and validates argument types at call time
+(support plain classes and `X | None`). Decorate `prescribe(drug: str, dose_mg: int, note: str | None = None)`.""")
+def _():
+    import functools
+    import inspect
+    import types
+    import typing
+
+    def typechecked(fn):
+        hints = typing.get_type_hints(fn)
+        sig = inspect.signature(fn)
+
+        def ok(value, hint):
+            if isinstance(hint, types.UnionType) or typing.get_origin(hint) is typing.Union:
+                return any(ok(value, h) for h in typing.get_args(hint))
+            return isinstance(value, hint)
+
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            bound = sig.bind(*args, **kwargs)
+            for name, value in bound.arguments.items():
+                if name in hints and not ok(value, hints[name]):
+                    raise TypeError(f"{name}={value!r} is not {hints[name]}")
+            return fn(*args, **kwargs)
+        return wrapper
+
+    @typechecked
+    def prescribe(drug: str, dose_mg: int, note: str | None = None):
+        return f"{drug} {dose_mg}mg {note or ''}".strip()
+
+    print(prescribe("Metformin", 500), "|", prescribe("Warfarin", 5, note="check INR"))
+    try:
+        prescribe("Warfarin", "5mg")
+    except TypeError as e:
+        print("TypeError:", e)
+
+@T.q(A, "Class decorators", """
+Write a class decorator `@singleton` that makes a class return the same instance every time (store instances in a closure
+dict). Show that two `AuditLog()` calls give the same object, and discuss in a comment why a module-level instance is often
+simpler.""")
+def _():
+    import functools
+
+    def singleton(cls):
+        instances = {}
+
+        @functools.wraps(cls)
+        def get(*args, **kwargs):
+            if cls not in instances:
+                instances[cls] = cls(*args, **kwargs)
+            return instances[cls]
+        return get
+
+    @singleton
+    class AuditLog:
+        def __init__(self):
+            self.events = []
+
+    a, b = AuditLog(), AuditLog()
+    a.events.append("login")
+    print(a is b, b.events)  # note: AuditLog is now a function, so isinstance(a, AuditLog) no longer works
+
+@T.q(A, "Decorators and async", """
+Write a decorator that works for both normal and `async` functions (use `inspect.iscoroutinefunction`) and logs the call. Run an
+async lab-fetch function with `asyncio.run` and a normal one.""")
+def _():
+    import asyncio
+    import functools
+    import inspect
+
+    def logged(fn):
+        if inspect.iscoroutinefunction(fn):
+            @functools.wraps(fn)
+            async def awrapper(*a, **k):
+                print(f"async call {fn.__name__}{a}")
+                return await fn(*a, **k)
+            return awrapper
+
+        @functools.wraps(fn)
+        def wrapper(*a, **k):
+            print(f"call {fn.__name__}{a}")
+            return fn(*a, **k)
+        return wrapper
+
+    @logged
+    async def fetch_lab(pid):
+        await asyncio.sleep(0)
+        return f"labs for {pid}"
+
+    @logged
+    def local_lookup(pid):
+        return f"chart {pid}"
+
+    print(asyncio.run(fetch_lab(101)), "|", local_lookup(101))
+
+@T.q(A, "Context-aware decorators", """
+Write a decorator `@transactional` for methods of an in-memory `Store` that snapshots `self.data` before the call and restores
+it if the method raises. Show a failed multi-step update being rolled back.""")
+def _():
+    import copy
+    import functools
+
+    def transactional(method):
+        @functools.wraps(method)
+        def wrapper(self, *a, **k):
+            snapshot = copy.deepcopy(self.data)
+            try:
+                return method(self, *a, **k)
+            except Exception:
+                self.data = snapshot
+                raise
+        return wrapper
+
+    class Store:
+        def __init__(self):
+            self.data = {"beds_free": 2, "admitted": []}
+
+        @transactional
+        def admit_many(self, pids):
+            for pid in pids:
+                if self.data["beds_free"] == 0:
+                    raise RuntimeError("no beds")
+                self.data["beds_free"] -= 1
+                self.data["admitted"].append(pid)
+
+    s = Store()
+    try:
+        s.admit_many([101, 102, 103])
+    except RuntimeError as e:
+        print(e, "->", s.data)
+    s.admit_many([101])
+    print(s.data)
+
+@T.q(A, "Decorators with parameters", """
+Write a `@cache_by(*arg_names)` decorator that caches results using only the named arguments as the key (ignoring others like a
+`verbose` flag), using `inspect.signature(...).bind`.""")
+def _():
+    import functools
+    import inspect
+
+    def cache_by(*names):
+        def deco(fn):
+            sig, cache = inspect.signature(fn), {}
+
+            @functools.wraps(fn)
+            def wrapper(*a, **k):
+                bound = sig.bind(*a, **k)
+                bound.apply_defaults()
+                key = tuple(bound.arguments[n] for n in names)
+                if key not in cache:
+                    cache[key] = fn(*a, **k)
+                return cache[key]
+            wrapper.cache = cache
+            return wrapper
+        return deco
+
+    runs = []
+
+    @cache_by("pid")
+    def summary(pid, verbose=False):
+        runs.append(pid)
+        return f"summary {pid}"
+
+    summary(101)
+    summary(101, verbose=True)
+    summary(pid=102)
+    print(runs, list(summary.cache))
+
+@T.q(A, "Descriptor-based decorators", """
+Explain why a class-based decorator breaks on methods (no `self` binding) and fix it by implementing `__get__` (descriptor
+protocol) so it works on both functions and methods.""")
+def _():
+    import functools
+    import types
+
+    class CountCalls:
+        def __init__(self, fn):
+            functools.update_wrapper(self, fn)
+            self.fn, self.calls = fn, 0
+
+        def __call__(self, *a, **k):
+            self.calls += 1
+            return self.fn(*a, **k)
+
+        def __get__(self, obj, objtype=None):
+            return self if obj is None else types.MethodType(self, obj)
+
+    class Ward:
+        def __init__(self, name):
+            self.name = name
+
+        @CountCalls
+        def census(self):
+            return f"{self.name} census"
+
+    w = Ward("ICU")
+    print(w.census(), w.census(), Ward.census.calls)
+
+@T.q(A, "Built-in class decorators", """
+Implement your own minimal `my_property` descriptor class (supporting getter and `.setter`) and use it like `@property` on a
+`Vital.systolic` with validation.""")
+def _():
+    class my_property:
+        def __init__(self, fget, fset=None):
+            self.fget, self.fset = fget, fset
+
+        def setter(self, fset):
+            return my_property(self.fget, fset)
+
+        def __get__(self, obj, objtype=None):
+            return self if obj is None else self.fget(obj)
+
+        def __set__(self, obj, value):
+            if self.fset is None:
+                raise AttributeError("read-only")
+            self.fset(obj, value)
+
+    class Vital:
+        @my_property
+        def systolic(self):
+            return self._s
+
+        @systolic.setter
+        def systolic(self, v):
+            if not 70 <= v <= 250:
+                raise ValueError("systolic out of range")
+            self._s = v
+
+    v = Vital()
+    v.systolic = 128
+    print(v.systolic)
+    try:
+        v.systolic = 400
+    except ValueError as e:
+        print(e)
+
+@T.q(A, "Dataclass decorator", """
+Use `@dataclass(order=True, frozen=True, slots=True)` for an `Appointment(time, patient_id)` and show the generated methods:
+ordering, immutability, hashing (use in a set) and `__slots__`.""")
+def _():
+    from dataclasses import FrozenInstanceError, dataclass
+
+    @dataclass(order=True, frozen=True, slots=True)
+    class Appointment:
+        time: str
+        patient_id: int
+
+    appts = [Appointment("10:30", 103), Appointment("09:00", 101), Appointment("09:00", 101)]
+    print(sorted(set(appts)), hasattr(Appointment, "__slots__"))
+    try:
+        appts[0].time = "11:00"
+    except FrozenInstanceError:
+        print("frozen: cannot change time")
+
+@T.q(A, "Decorator for generators", """
+Write a decorator `@primed` that advances a generator-based coroutine to its first `yield` automatically. Use it for a running
+average coroutine that receives heart rates via `send`.""")
+def _():
+    import functools
+    from amerimed import VITALS
+
+    def primed(gen_fn):
+        @functools.wraps(gen_fn)
+        def wrapper(*a, **k):
+            gen = gen_fn(*a, **k)
+            next(gen)
+            return gen
+        return wrapper
+
+    @primed
+    def averager():
+        total = count = 0
+        avg = None
+        while True:
+            value = yield avg
+            total, count = total + value, count + 1
+            avg = round(total / count, 1)
+
+    avg = averager()
+    print([avg.send(v["heart_rate"]) for v in VITALS if v["heart_rate"] is not None])
+
+@T.q(A, "Single dispatch", """
+Use `functools.singledispatchmethod` in a `Exporter` class to export a `dict` (one row), a `list` (many rows) and a `str`
+(already CSV) differently.""")
+def _():
+    from functools import singledispatchmethod
+    from amerimed import CLAIMS
+
+    class Exporter:
+        @singledispatchmethod
+        def export(self, data):
+            raise TypeError(f"cannot export {type(data).__name__}")
+
+        @export.register
+        def _(self, data: dict):
+            return ",".join(str(v) for v in data.values())
+
+        @export.register
+        def _(self, data: list):
+            return "\n".join(self.export(row) for row in data)
+
+        @export.register
+        def _(self, data: str):
+            return data
+
+    e = Exporter()
+    print(e.export(CLAIMS[0]))
+    print(e.export(CLAIMS[1:3]))
+    print(e.export("raw,csv"))
+
+@T.q(A, "Decorators and testing", """
+Show how to bypass a decorator in tests: with `functools.wraps`, the original function is available as `__wrapped__`. Call a
+`@requires_role`-protected function directly through `__wrapped__`, and use `inspect.unwrap` on a doubly-decorated function.""")
+def _():
+    import functools
+    import inspect
+
+    def requires_admin(fn):
+        @functools.wraps(fn)
+        def wrapper(user, *a):
+            if user != "admin":
+                raise PermissionError("admin only")
+            return fn(user, *a)
+        return wrapper
+
+    def logged(fn):
+        @functools.wraps(fn)
+        def wrapper(*a):
+            return fn(*a)
+        return wrapper
+
+    @logged
+    @requires_admin
+    def purge_chart(user, pid):
+        return f"purged {pid}"
+
+    print(inspect.unwrap(purge_chart)("tester", 101))
+    try:
+        purge_chart("tester", 101)
+    except PermissionError as e:
+        print("decorated:", e)
+
+@T.q(A, "Parametrized class decorator", """
+Write a class decorator factory `@validate_fields(**rules)` that wraps the class's `__init__` to validate attributes after
+construction (rules are predicates per attribute). Apply to a `Prescription` class.""")
+def _():
+    import functools
+
+    def validate_fields(**rules):
+        def deco(cls):
+            original = cls.__init__
+
+            @functools.wraps(original)
+            def __init__(self, *a, **k):
+                original(self, *a, **k)
+                for field, rule in rules.items():
+                    if not rule(getattr(self, field)):
+                        raise ValueError(f"{cls.__name__}.{field}={getattr(self, field)!r} is invalid")
+            cls.__init__ = __init__
+            return cls
+        return deco
+
+    @validate_fields(dose_mg=lambda d: 0 < d <= 1000, days=lambda d: 1 <= d <= 90)
+    class Prescription:
+        def __init__(self, drug, dose_mg, days):
+            self.drug, self.dose_mg, self.days = drug, dose_mg, days
+
+    print(vars(Prescription("Metformin", 500, 90)))
+    try:
+        Prescription("Warfarin", 5, 365)
+    except ValueError as e:
+        print(e)
+
+@T.q(A, "Decorator ordering pitfalls", """
+Show the pitfall of putting `@staticmethod` under another decorator in older styles vs above it: decorate a static method with
+`@log_calls` correctly (staticmethod outermost) and show it works from the class and an instance.""")
+def _():
+    import functools
+
+    def log_calls(fn):
+        @functools.wraps(fn)
+        def wrapper(*a):
+            print("calling", fn.__name__, a)
+            return fn(*a)
+        return wrapper
+
+    class Units:
+        @staticmethod
+        @log_calls
+        def f_to_c(f):
+            return round((f - 32) * 5 / 9, 1)
+
+    print(Units.f_to_c(98.6), Units().f_to_c(101.3))
+
+@T.q(A, "Observability decorator", """
+Build a `@traced` decorator that records structured spans `{name, args, ok, error}` into a list (like a tracing library), and
+nests correctly when traced functions call each other (track a parent span id with a stack).""")
+def _():
+    import functools
+    import itertools
+    SPANS, STACK, IDS = [], [], itertools.count(1)
+
+    def traced(fn):
+        @functools.wraps(fn)
+        def wrapper(*a, **k):
+            span = {"id": next(IDS), "parent": STACK[-1] if STACK else None, "name": fn.__name__, "ok": True}
+            STACK.append(span["id"])
+            try:
+                return fn(*a, **k)
+            except Exception as e:
+                span.update(ok=False, error=type(e).__name__)
+                raise
+            finally:
+                STACK.pop()
+                SPANS.append(span)
+        return wrapper
+
+    @traced
+    def load_patient(pid):
+        if pid == 999:
+            raise KeyError(pid)
+        return pid
+
+    @traced
+    def discharge(pid):
+        load_patient(pid)
+        return "ok"
+
+    discharge(101)
+    try:
+        discharge(999)
+    except KeyError:
+        pass
+    for s in SPANS:
+        print(s)

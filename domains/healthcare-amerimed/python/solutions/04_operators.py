@@ -1,0 +1,497 @@
+import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
+from bank import Topic, B, I, A
+
+T = Topic("OPS", "04 · Python Operators", "python-core-language/python-operators",
+          "Subtopics: arithmetic, comparison, assignment, logical, bitwise, identity and membership operators.")
+
+# ---------------- Beginner ----------------
+@T.q(B, "Arithmetic operators", """
+A visit costs 180.00 and the payer covers 80%. Compute and print the payer share and the patient share.""")
+def _():
+    charge = 180.00
+    payer = charge * 0.8
+    print(payer, charge - payer)
+
+@T.q(B, "Arithmetic operators", """
+A pharmacy has 95 tablets and each patient needs 30. Use `//` and `%` to print how many full 30-day supplies can be filled
+and how many tablets are left.""")
+def _():
+    print(95 // 30, 95 % 30)
+
+@T.q(B, "Arithmetic operators", """
+Compute BMI = weight / height² for 82 kg and 1.78 m using the `**` operator. Print it rounded to 1 decimal.""")
+def _():
+    print(round(82 / 1.78 ** 2, 1))
+
+@T.q(B, "Comparison operators", """
+`systolic = 152`. Print whether it is `>= 140`, `== 120` and `!= 152`.""")
+def _():
+    systolic = 152
+    print(systolic >= 140, systolic == 120, systolic != 152)
+
+@T.q(B, "Comparison operators", """
+Use a chained comparison to check if a temperature `98.9` is in the normal range 97.0 to 99.5 (inclusive).""")
+def _():
+    temp = 98.9
+    print(97.0 <= temp <= 99.5)
+
+@T.q(B, "Assignment operators", """
+Start with `beds_free = 20`. Apply `-= 3` (admissions), `+= 1` (discharge), `*= 2` (new wing opens) and `//= 3`.
+Print the value after each step.""")
+def _():
+    beds_free = 20
+    for op, n in (("-=", 3), ("+=", 1), ("*=", 2), ("//=", 3)):
+        if op == "-=":
+            beds_free -= n
+        elif op == "+=":
+            beds_free += n
+        elif op == "*=":
+            beds_free *= n
+        else:
+            beds_free //= n
+        print(op, n, "->", beds_free)
+
+@T.q(B, "Logical operators", """
+`is_insured = True`, `has_referral = False`. A specialist visit is covered when the patient is insured AND has a referral.
+Print whether it is covered, and whether the patient has at least one of the two.""")
+def _():
+    is_insured, has_referral = True, False
+    print(is_insured and has_referral, is_insured or has_referral)
+
+@T.q(B, "Logical operators", """
+Use `not` to print `True` when a patient has no email. Check `PATIENTS[3]["email"]`.""")
+def _():
+    from amerimed import PATIENTS
+    print(not PATIENTS[3]["email"])
+
+@T.q(B, "Membership operators", """
+Check whether `"Medicare"` is in the list `["Medicare", "Medicaid"]` and whether `"Aetna"` is not in it.""")
+def _():
+    public = ["Medicare", "Medicaid"]
+    print("Medicare" in public, "Aetna" not in public)
+
+@T.q(B, "Membership operators", """
+Check whether the substring `"@example.com"` is in `"jcarter@example.com"`, and whether the key `"email"` is in `PATIENTS[0]`.""")
+def _():
+    from amerimed import PATIENTS
+    print("@example.com" in "jcarter@example.com", "email" in PATIENTS[0])
+
+@T.q(B, "Identity operators", """
+Use `is` and `is not` to test the encounter charges of encounters 1001 and 1010 for None.""")
+def _():
+    from amerimed import ENCOUNTERS
+    print(ENCOUNTERS[0]["charge"] is None, ENCOUNTERS[9]["charge"] is not None)
+
+@T.q(B, "Arithmetic operators", """
+Print the result of `7 / 2`, `7 // 2`, `-7 // 2` and `-7 % 2`, and note how floor division rounds negative numbers.""")
+def _():
+    print(7 / 2, 7 // 2, -7 // 2, -7 % 2)  # // rounds toward negative infinity
+
+@T.q(B, "Comparison operators", """
+Compare the strings `"Aetna" < "Cigna"` and `"apple" < "Banana"` and explain the second result in a comment.""")
+def _():
+    print("Aetna" < "Cigna", "apple" < "Banana")  # uppercase letters sort before lowercase (code points)
+
+@T.q(B, "Bitwise operators", """
+Print `5 & 3`, `5 | 3`, `5 ^ 3`, `~5`, `5 << 1` and `5 >> 1`, and print 5 and 3 in binary with `bin()`.""")
+def _():
+    print(bin(5), bin(3))
+    print(5 & 3, 5 | 3, 5 ^ 3, ~5, 5 << 1, 5 >> 1)
+
+@T.q(B, "Arithmetic operators", """
+Compute the total days of medication supplied across all `PRESCRIPTIONS` and the average days per prescription.""")
+def _():
+    from amerimed import PRESCRIPTIONS
+    total = sum(rx["days"] for rx in PRESCRIPTIONS)
+    print(total, total / len(PRESCRIPTIONS))
+
+# ---------------- Intermediate ----------------
+@T.q(I, "Logical operators", """
+Short-circuiting: write `has_high_bp(v)` that returns True when `v` is not None and `v["systolic"] >= 140`. Show that
+`None and ...` does not raise. Test with `VITALS[1]`, `VITALS[0]` and `None`.""")
+def _():
+    from amerimed import VITALS
+
+    def has_high_bp(v):
+        return v is not None and v["systolic"] >= 140
+
+    print(has_high_bp(VITALS[1]), has_high_bp(VITALS[0]), has_high_bp(None))
+
+@T.q(I, "Logical operators", """
+`and`/`or` return one of their operands, not just True/False. Print the results of `"" or "unknown"`, `"TX" or "unknown"`,
+`0 and 5`, `3 and 5`, then use `or` to default each patient's phone to `"no phone"`.""")
+def _():
+    from amerimed import PATIENTS
+    print(repr("" or "unknown"), "TX" or "unknown", 0 and 5, 3 and 5)
+    print([p["phone"] or "no phone" for p in PATIENTS])
+
+@T.q(I, "Comparison operators", """
+Find the encounters whose charge is between 500 and 3000 (inclusive) using a chained comparison. Skip None charges.""")
+def _():
+    from amerimed import ENCOUNTERS
+    print([e["encounter_id"] for e in ENCOUNTERS if e["charge"] is not None and 500 <= e["charge"] <= 3000])
+
+@T.q(I, "Bitwise operators", """
+Store patient flags as bits: `ALLERGY=1, FALL_RISK=2, DNR=4, VIP=8`. Set ALLERGY and DNR for a patient with `|`, check
+for DNR with `&`, toggle VIP with `^` and clear ALLERGY with `& ~`. Print the flags in binary after each step.""")
+def _():
+    ALLERGY, FALL_RISK, DNR, VIP = 1, 2, 4, 8
+    flags = ALLERGY | DNR
+    print(f"{flags:04b}", "DNR?", bool(flags & DNR))
+    flags ^= VIP
+    print(f"{flags:04b}")
+    flags &= ~ALLERGY
+    print(f"{flags:04b}", "FALL_RISK?", bool(flags & FALL_RISK))
+
+@T.q(I, "Identity operators", """
+Explain `==` vs `is` with lists: `a = [101, 102]`, `b = [101, 102]`, `c = a`. Print `a == b`, `a is b`, `a is c`.""")
+def _():
+    a, b = [101, 102], [101, 102]
+    c = a
+    print(a == b, a is b, a is c)
+
+@T.q(I, "Membership operators", """
+Membership speed: build a list and a set of 100,000 patient ids and time `99_999 in ...` for both with `timeit` (1,000
+runs). Print which is faster and explain why in a comment.""")
+def _():
+    import timeit
+    ids_list = list(range(100_000))
+    ids_set = set(ids_list)
+    t_list = timeit.timeit(lambda: 99_999 in ids_list, number=1000)
+    t_set = timeit.timeit(lambda: 99_999 in ids_set, number=1000)
+    print("set faster:", t_set < t_list)  # set uses hashing (O(1)); list scans every element (O(n))
+
+@T.q(I, "Assignment operators", """
+Use augmented assignment on collections: start `queue = ["101"]`, do `queue += ["102", "103"]`, `queue *= 2` and for a
+string `log = "start"`, `log += ";triage"`. Print results.""")
+def _():
+    queue = ["101"]
+    queue += ["102", "103"]
+    queue *= 2
+    log = "start"
+    log += ";triage"
+    print(queue, log)
+
+@T.q(I, "Arithmetic operators", """
+For each claim compute the adjustment `billed - paid` and the collection rate `paid / billed * 100`. Print
+`claim_id adjustment rate%`.""")
+def _():
+    from amerimed import CLAIMS
+    for c in CLAIMS:
+        print(c["claim_id"], c["billed"] - c["paid"], f"{c['paid'] / c['billed'] * 100:.1f}%")
+
+@T.q(I, "Comparison operators", """
+Compare tuples: sort `VITALS` by `(systolic, diastolic)` descending using tuple comparison and print the top 3 readings.""")
+def _():
+    from amerimed import VITALS
+    top = sorted(VITALS, key=lambda v: (v["systolic"], v["diastolic"]), reverse=True)[:3]
+    print([(v["patient_id"], v["systolic"], v["diastolic"]) for v in top])
+
+@T.q(I, "Logical operators", """
+Select patients who are (from TX or FL) and (insured by Medicare or Aetna) and not missing a phone. Print their names.""")
+def _():
+    from amerimed import PATIENTS
+    print([p["name"] for p in PATIENTS
+           if p["state"] in ("TX", "FL") and p["insurance"] in ("Medicare", "Aetna") and p["phone"] is not None])
+
+@T.q(I, "Membership operators", """
+Using `DIAGNOSES`, print the encounter ids that have a hypertension code (`"I10"`) and check if `(1004, "E11.9")` is in the list.""")
+def _():
+    from amerimed import DIAGNOSES
+    print([eid for eid, code in DIAGNOSES if code == "I10"])
+    print((1004, "E11.9") in DIAGNOSES)
+
+@T.q(I, "Arithmetic operators", """
+Operator precedence: predict then print `2 + 3 * 4 ** 2 / 8 - 1` and the same with parentheses `((2 + 3) * 4) ** 2 / (8 - 1)`.""")
+def _():
+    print(2 + 3 * 4 ** 2 / 8 - 1, ((2 + 3) * 4) ** 2 / (8 - 1))
+
+@T.q(I, "Bitwise operators", """
+Check whether an int is even with `n & 1` and multiply by 8 with `<< 3`. Apply both to every patient id.""")
+def _():
+    from amerimed import PATIENTS
+    for p in PATIENTS:
+        n = p["patient_id"]
+        print(n, "even" if n & 1 == 0 else "odd", n << 3)
+
+@T.q(I, "Assignment operators", """
+Use the walrus operator in a `while` loop to pop encounters from a queue list until it is empty, printing each id.""")
+def _():
+    from amerimed import ENCOUNTERS
+    queue = [e["encounter_id"] for e in ENCOUNTERS[:4]]
+    while queue and (eid := queue.pop(0)):
+        print("processing", eid)
+
+@T.q(I, "Comparison operators", """
+Find the patient with the highest total charges using `max` with a key, and the oldest patient by comparing ISO date strings
+(`"1948-05-08" < "1959-11-02"`). Explain in a comment why ISO strings compare correctly.""")
+def _():
+    from amerimed import ENCOUNTERS, PATIENTS
+    totals = {}
+    for e in ENCOUNTERS:
+        totals[e["patient_id"]] = totals.get(e["patient_id"], 0) + (e["charge"] or 0)
+    print(max(totals, key=totals.get), min(PATIENTS, key=lambda p: p["dob"])["name"])
+    # YYYY-MM-DD strings sort lexicographically in the same order as the dates
+
+# ---------------- Advanced ----------------
+@T.q(A, "Arithmetic operators", """
+Implement operator overloading: class `Money` with `__add__`, `__sub__`, `__mul__` (by a number), `__eq__` and `__lt__`,
+storing cents as int. Total all paid claims with `sum(..., Money(0))`, and compare two amounts.""")
+def _():
+    from functools import total_ordering
+    from amerimed import CLAIMS
+
+    @total_ordering
+    class Money:
+        def __init__(self, amount=0):
+            self.cents = round(amount * 100)
+
+        @classmethod
+        def _c(cls, cents):
+            m = cls()
+            m.cents = cents
+            return m
+
+        def __add__(self, o):
+            return Money._c(self.cents + o.cents)
+
+        def __sub__(self, o):
+            return Money._c(self.cents - o.cents)
+
+        def __mul__(self, k):
+            return Money._c(round(self.cents * k))
+
+        def __eq__(self, o):
+            return self.cents == o.cents
+
+        def __lt__(self, o):
+            return self.cents < o.cents
+
+        def __repr__(self):
+            return f"${self.cents / 100:,.2f}"
+
+    paid = sum((Money(c["paid"]) for c in CLAIMS), Money(0))
+    print(paid, paid * 0.1, Money(180) < Money(320), Money(0.1) + Money(0.2) == Money(0.3))
+
+@T.q(A, "Bitwise operators", """
+Use `enum.Flag` for patient alerts (`ALLERGY`, `FALL_RISK`, `DNR`, `ISOLATION`). Combine flags with `|`, test with `in`,
+remove with `& ~`, and print the members of a combined value.""")
+def _():
+    from enum import Flag, auto
+
+    class Alert(Flag):
+        ALLERGY = auto()
+        FALL_RISK = auto()
+        DNR = auto()
+        ISOLATION = auto()
+
+    a = Alert.ALLERGY | Alert.DNR | Alert.ISOLATION
+    print(Alert.DNR in a, Alert.FALL_RISK in a)
+    a &= ~Alert.DNR
+    print([m.name for m in a], a.value)
+
+@T.q(A, "Comparison operators", """
+Make a `Patient` class sortable by (last name, first name) using `functools.total_ordering` with `__eq__` and `__lt__`.
+Sort `PATIENTS` as `Patient` objects and print the names.""")
+def _():
+    from functools import total_ordering
+    from amerimed import PATIENTS
+
+    @total_ordering
+    class Patient:
+        def __init__(self, name):
+            self.first, self.last = name.split(" ", 1)
+
+        def _key(self):
+            return (self.last, self.first)
+
+        def __eq__(self, other):
+            return self._key() == other._key()
+
+        def __lt__(self, other):
+            return self._key() < other._key()
+
+    print([f"{p.last}, {p.first}" for p in sorted(Patient(x["name"]) for x in PATIENTS)])
+
+@T.q(A, "Membership operators", """
+Implement `__contains__` on a `Ward` class so `patient_id in ward` works, and an `__iter__` fallback demo: show that a
+class with only `__iter__` also supports `in`. Use patients 101, 103, 105.""")
+def _():
+    class Ward:
+        def __init__(self, ids):
+            self._ids = set(ids)
+
+        def __contains__(self, pid):
+            print("  (__contains__ called)")
+            return pid in self._ids
+
+    class IterWard:
+        def __init__(self, ids):
+            self._ids = list(ids)
+
+        def __iter__(self):
+            return iter(self._ids)
+
+    print(103 in Ward([101, 103, 105]))
+    print(104 in IterWard([101, 103, 105]))
+
+@T.q(A, "Logical operators", """
+Write `rule_engine(patient, vitals)` that returns a triage level using combined logical rules:
+`"RED"` when systolic >= 160 or (temp >= 101 and heart_rate > 100); `"YELLOW"` when systolic >= 140 or temp >= 100.4;
+otherwise `"GREEN"`. Handle None heart rate. Apply it to every row in `VITALS`.""")
+def _():
+    from amerimed import VITALS
+
+    def rule_engine(v):
+        hr = v["heart_rate"] or 0
+        if v["systolic"] >= 160 or (v["temp_f"] >= 101 and hr > 100):
+            return "RED"
+        if v["systolic"] >= 140 or v["temp_f"] >= 100.4:
+            return "YELLOW"
+        return "GREEN"
+
+    for v in VITALS:
+        print(v["patient_id"], v["date"], rule_engine(v))
+
+@T.q(A, "Arithmetic operators", """
+Use the `operator` module (`operator.add`, `mul`, `itemgetter`, `attrgetter`) with `functools.reduce` to compute the
+total billed and the product of `(1 - denial_rate)` factors `[0.95, 0.9, 0.98]`.""")
+def _():
+    import operator
+    from functools import reduce
+    from amerimed import CLAIMS
+    billed = reduce(operator.add, map(operator.itemgetter("billed"), CLAIMS))
+    survival = reduce(operator.mul, [0.95, 0.9, 0.98])
+    print(billed, round(survival, 4))
+
+@T.q(A, "Identity operators", """
+Explain why `x == None` should be `x is None`: create a class whose `__eq__` always returns True and show that `obj == None`
+is True but `obj is None` is False.""")
+def _():
+    class Weird:
+        def __eq__(self, other):
+            return True
+
+    obj = Weird()
+    print(obj == None, obj is None)  # noqa: E711
+
+@T.q(A, "Assignment operators", """
+Implement `__iadd__` on a `Census` class so that `census += patient_id` adds to an internal set and returns self. Show that
+the object id stays the same, unlike `+=` on a tuple which creates a new object.""")
+def _():
+    class Census:
+        def __init__(self):
+            self.ids = set()
+
+        def __iadd__(self, pid):
+            self.ids.add(pid)
+            return self
+
+    c = Census()
+    before = id(c)
+    c += 101
+    c += 102
+    print(sorted(c.ids), id(c) == before)
+    t = (101,)
+    tid = id(t)
+    t += (102,)
+    print(t, id(t) == tid)
+
+@T.q(A, "Bitwise operators", """
+Pack a blood-pressure reading into one int: systolic in the high 8 bits and diastolic in the low 8 bits
+(`(sys << 8) | dia`). Write `pack` and `unpack` and round-trip every `VITALS` reading.""")
+def _():
+    from amerimed import VITALS
+
+    def pack(s, d):
+        return (s << 8) | d
+
+    def unpack(n):
+        return n >> 8, n & 0xFF
+
+    for v in VITALS:
+        n = pack(v["systolic"], v["diastolic"])
+        assert unpack(n) == (v["systolic"], v["diastolic"])
+        print(n, unpack(n))
+
+@T.q(A, "Comparison operators", """
+Floats can't be compared with `==`. Find vitals whose temperature equals 98.6 within a tolerance of 0.05 using
+`math.isclose(abs_tol=...)`, and show why `0.1 * 3 == 0.3` fails.""")
+def _():
+    import math
+    from amerimed import VITALS
+    print(0.1 * 3 == 0.3, math.isclose(0.1 * 3, 0.3))
+    print([v["patient_id"] for v in VITALS if math.isclose(v["temp_f"], 98.6, abs_tol=0.05)])
+
+@T.q(A, "Membership operators", """
+Write a function that validates a list of ICD-10 codes against `ICD10_CODES` and returns `(valid, unknown)` sets using set
+operators `&` and `-`. Test with `["I10", "E11.9", "Z99.9", "R50.9", "XX"]`.""")
+def _():
+    from amerimed import ICD10_CODES
+
+    def validate(codes):
+        codes = set(codes)
+        return codes & ICD10_CODES.keys(), codes - ICD10_CODES.keys()
+
+    valid, unknown = validate(["I10", "E11.9", "Z99.9", "R50.9", "XX"])
+    print(sorted(valid), sorted(unknown))
+
+@T.q(A, "Logical operators", """
+Build a tiny filter language: a list of `(field, op, value)` rules combined with AND, where op is one of
+`== != < <= > >= in`. Use the `operator` module to apply them to `ENCOUNTERS`. Find Closed encounters with charge > 1000
+of type in ("Emergency", "Inpatient").""")
+def _():
+    import operator as op
+    from amerimed import ENCOUNTERS
+    OPS = {"==": op.eq, "!=": op.ne, "<": op.lt, "<=": op.le, ">": op.gt, ">=": op.ge,
+           "in": lambda a, b: a in b}
+    rules = [("status", "==", "Closed"), ("charge", ">", 1000), ("type", "in", ("Emergency", "Inpatient"))]
+
+    def matches(row):
+        return all(row[f] is not None and OPS[o](row[f], v) for f, o, v in rules)
+
+    print([e["encounter_id"] for e in ENCOUNTERS if matches(e)])
+
+@T.q(A, "Arithmetic operators", """
+Implement `__truediv__` and `__floordiv__` for a `Dose` class (milligrams) so `Dose(1000) / Dose(250)` returns 4.0 and
+`Dose(1000) // 3` returns a `Dose`. Add `__rmul__` so `3 * Dose(500)` works.""")
+def _():
+    class Dose:
+        def __init__(self, mg):
+            self.mg = mg
+
+        def __truediv__(self, other):
+            return self.mg / other.mg if isinstance(other, Dose) else Dose(self.mg / other)
+
+        def __floordiv__(self, k):
+            return Dose(self.mg // k)
+
+        def __mul__(self, k):
+            return Dose(self.mg * k)
+
+        __rmul__ = __mul__
+
+        def __repr__(self):
+            return f"Dose({self.mg} mg)"
+
+    print(Dose(1000) / Dose(250), Dose(1000) // 3, 3 * Dose(500))
+
+@T.q(A, "Comparison operators", """
+Use `sorted` with a multi-key tuple to rank claims: Denied first, then Pending, then Paid; within a status by billed
+amount descending. Print the order.""")
+def _():
+    from amerimed import CLAIMS
+    rank = {"Denied": 0, "Pending": 1, "Paid": 2}
+    for c in sorted(CLAIMS, key=lambda c: (rank[c["status"]], -c["billed"])):
+        print(c["claim_id"], c["status"], c["billed"])
+
+@T.q(A, "Assignment operators", """
+Show a subtle `+=` bug with tuples holding lists: `t = ([],)`; run `t[0] += [1]` inside try/except, print the exception
+AND the tuple afterwards, and explain in a comment why the list was changed even though an error was raised.""")
+def _():
+    t = ([],)
+    try:
+        t[0] += [101]
+    except TypeError as e:
+        print("TypeError:", e)
+    print(t)  # list.__iadd__ mutates in place first; only the item re-assignment into the tuple fails

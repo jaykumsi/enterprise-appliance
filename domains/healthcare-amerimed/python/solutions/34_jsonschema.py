@@ -1,0 +1,708 @@
+import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
+from bank import Topic, B, I, A
+
+PATIENT_SCHEMA = {
+    "type": "object",
+    "required": ["patient_id", "name", "dob", "state"],
+    "properties": {
+        "patient_id": {"type": "integer", "minimum": 1},
+        "name": {"type": "string", "minLength": 3},
+        "dob": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+        "state": {"type": "string", "enum": ["TX", "NY", "IL", "CA", "FL"]},
+        "email": {"type": ["string", "null"]},
+    },
+}
+
+
+def _schema_text():
+    import json
+    return "PATIENT_SCHEMA = " + json.dumps(PATIENT_SCHEMA, indent=4)
+
+
+T = Topic("JSCH", "34 · JSON Schema Validation (jsonschema)", "python-libraries/jsonschema",
+          "Subtopics: writing JSON Schemas (types, required, properties, enums, patterns, ranges, arrays, nested objects), "
+          "`jsonschema.validate`, validator classes and `iter_errors`, formats, `$ref`/`$defs` and custom validation.\n\n"
+          "Some questions refer to **PATIENT_SCHEMA**; copy it into your answer:\n\n```python\n" + _schema_text() + "\n```",
+          requires=["jsonschema"])
+
+# ---------------- Beginner ----------------
+@T.q(B, "validate", """
+Write a schema requiring an object with an integer `patient_id` and a string `name`. Validate `PATIENTS[0]` with `jsonschema.validate`
+(no exception means valid).""")
+def _():
+    import jsonschema
+    from amerimed import PATIENTS
+    schema = {"type": "object", "required": ["patient_id", "name"],
+              "properties": {"patient_id": {"type": "integer"}, "name": {"type": "string"}}}
+    jsonschema.validate(PATIENTS[0], schema)
+    print("valid")
+
+@T.q(B, "ValidationError", """
+Validate `{"patient_id": "101", "name": "Maria"}` against the same schema and catch `jsonschema.ValidationError`; print `e.message`.""")
+def _():
+    import jsonschema
+    schema = {"type": "object", "required": ["patient_id", "name"],
+              "properties": {"patient_id": {"type": "integer"}, "name": {"type": "string"}}}
+    try:
+        jsonschema.validate({"patient_id": "101", "name": "Maria"}, schema)
+    except jsonschema.ValidationError as e:
+        print(e.message)
+
+@T.q(B, "required", """
+Show the error for a missing required field: validate `{"name": "Maria"}`.""")
+def _():
+    import jsonschema
+    schema = {"type": "object", "required": ["patient_id", "name"]}
+    try:
+        jsonschema.validate({"name": "Maria"}, schema)
+    except jsonschema.ValidationError as e:
+        print(e.message)
+
+@T.q(B, "enum", """
+Use `enum` to allow only claim statuses Paid, Denied, Pending. Validate all CLAIMS and one claim with status `"Lost"`.""")
+def _():
+    import jsonschema
+    from amerimed import CLAIMS
+    schema = {"type": "object", "properties": {"status": {"enum": ["Paid", "Denied", "Pending"]}}}
+    for c in CLAIMS + [{**CLAIMS[0], "status": "Lost"}]:
+        try:
+            jsonschema.validate(c, schema)
+        except jsonschema.ValidationError as e:
+            print(c["claim_id"], e.message)
+    print("checked", len(CLAIMS) + 1)
+
+@T.q(B, "Numeric ranges", """
+Use `minimum`/`maximum` for systolic (70-250) and `exclusiveMinimum: 0` for billed. Validate a vitals object with systolic 300.""")
+def _():
+    import jsonschema
+    schema = {"type": "object", "properties": {"systolic": {"type": "integer", "minimum": 70, "maximum": 250},
+                                               "billed": {"type": "number", "exclusiveMinimum": 0}}}
+    try:
+        jsonschema.validate({"systolic": 300, "billed": 10}, schema)
+    except jsonschema.ValidationError as e:
+        print(e.message)
+
+@T.q(B, "String constraints", """
+Use `pattern` for claim ids (`^C-\\d{4}$`) and `minLength`/`maxLength` for state codes (exactly 2). Validate a bad claim id `"X-1"`.""")
+def _():
+    import jsonschema
+    schema = {"type": "object", "properties": {"claim_id": {"type": "string", "pattern": r"^C-\d{4}$"},
+                                               "state": {"type": "string", "minLength": 2, "maxLength": 2}}}
+    try:
+        jsonschema.validate({"claim_id": "X-1", "state": "TX"}, schema)
+    except jsonschema.ValidationError as e:
+        print(e.message)
+
+@T.q(B, "Nullable fields", """
+Allow `email` to be a string or null with `"type": ["string", "null"]`. Validate every patient in PATIENTS against PATIENT_SCHEMA style
+rules (copy the schema into your answer).""")
+def _():
+    import jsonschema
+    from amerimed import PATIENTS
+    schema = {"type": "object", "properties": {"email": {"type": ["string", "null"]}}}
+    for p in PATIENTS:
+        jsonschema.validate(p, schema)
+    print("all", len(PATIENTS), "patients valid")
+
+@T.q(B, "Arrays", """
+Write a schema for an array of drug names (strings, at least 1 item, unique). Validate `["Metformin", "Lisinopril"]` and
+`["Metformin", "Metformin"]`.""")
+def _():
+    import jsonschema
+    schema = {"type": "array", "items": {"type": "string"}, "minItems": 1, "uniqueItems": True}
+    for data in (["Metformin", "Lisinopril"], ["Metformin", "Metformin"]):
+        try:
+            jsonschema.validate(data, schema)
+            print(data, "valid")
+        except jsonschema.ValidationError as e:
+            print(data, e.message)
+
+@T.q(B, "Nested objects", """
+Validate a nested patient with an `address` object that requires `city` and a 5-digit `zip`. Use a bad zip `"787"`.""")
+def _():
+    import jsonschema
+    schema = {"type": "object", "properties": {"address": {"type": "object", "required": ["city", "zip"],
+                                                           "properties": {"zip": {"type": "string", "pattern": r"^\d{5}$"}}}}}
+    try:
+        jsonschema.validate({"address": {"city": "Austin", "zip": "787"}}, schema)
+    except jsonschema.ValidationError as e:
+        print(list(e.path), e.message)
+
+@T.q(B, "additionalProperties", """
+Use `"additionalProperties": false` so unknown fields are rejected. Validate a vitals object with a typo field `"sytolic"`.""")
+def _():
+    import jsonschema
+    schema = {"type": "object", "properties": {"systolic": {"type": "integer"}, "diastolic": {"type": "integer"}},
+              "additionalProperties": False}
+    try:
+        jsonschema.validate({"sytolic": 128, "diastolic": 82}, schema)
+    except jsonschema.ValidationError as e:
+        print(e.message)
+
+@T.q(B, "Validator class", """
+Create a `Draft202012Validator(schema)` and use `is_valid()` to check several claims without exceptions.""")
+def _():
+    from jsonschema import Draft202012Validator
+    from amerimed import CLAIMS
+    v = Draft202012Validator({"type": "object", "properties": {"paid": {"type": "number", "minimum": 0}}})
+    print([v.is_valid(c) for c in CLAIMS[:3]], v.is_valid({"paid": -1}))
+
+@T.q(B, "Schema check", """
+Check that a schema itself is valid with `Draft202012Validator.check_schema`, and catch `SchemaError` for `{"type": "integr"}`.""")
+def _():
+    from jsonschema import Draft202012Validator, SchemaError
+    Draft202012Validator.check_schema({"type": "integer"})
+    try:
+        Draft202012Validator.check_schema({"type": "integr"})
+    except SchemaError as e:
+        print("SchemaError:", e.message[:60])
+
+@T.q(B, "Validating JSON text", """
+Load a JSON string with `json.loads`, then validate it with jsonschema. Show both steps' errors: invalid JSON vs invalid data.""")
+def _():
+    import json
+    import jsonschema
+    schema = {"type": "object", "required": ["patient_id"]}
+    for text in ('{"patient_id": 101}', '{"patient_id": 101', '{"name": "x"}'):
+        try:
+            jsonschema.validate(json.loads(text), schema)
+            print("valid")
+        except json.JSONDecodeError:
+            print("not JSON")
+        except jsonschema.ValidationError as e:
+            print("invalid:", e.message)
+
+@T.q(B, "const and default", """
+Use `const` to require `"resourceType": "Patient"` and show that `default` is only documentation (jsonschema does not fill defaults).""")
+def _():
+    import jsonschema
+    schema = {"type": "object", "properties": {"resourceType": {"const": "Patient"},
+                                               "active": {"type": "boolean", "default": True}}}
+    doc = {"resourceType": "Patient"}
+    jsonschema.validate(doc, schema)
+    print("active" in doc)
+    try:
+        jsonschema.validate({"resourceType": "Encounter"}, schema)
+    except jsonschema.ValidationError as e:
+        print(e.message)
+
+@T.q(B, "Validate a list", """
+Validate every encounter in ENCOUNTERS against a schema where `charge` is a number or null and `type` is an enum. Count valid rows.""")
+def _():
+    from jsonschema import Draft202012Validator
+    from amerimed import ENCOUNTERS
+    v = Draft202012Validator({"type": "object", "properties": {"charge": {"type": ["number", "null"]},
+                                                               "type": {"enum": ["Outpatient", "Inpatient", "Emergency"]}}})
+    print(sum(v.is_valid(e) for e in ENCOUNTERS), len(ENCOUNTERS))
+
+# ---------------- Intermediate ----------------
+@T.q(I, "iter_errors", """
+Collect ALL errors for an invalid patient (not just the first) with `iter_errors`, printing the JSON path and message of each.""")
+def _():
+    from jsonschema import Draft202012Validator
+    schema = {
+        "type": "object", "required": ["patient_id", "name", "dob", "state"],
+        "properties": {"patient_id": {"type": "integer", "minimum": 1}, "name": {"type": "string", "minLength": 3},
+                       "dob": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+                       "state": {"enum": ["TX", "NY", "IL", "CA", "FL"]}}}
+    bad = {"patient_id": 0, "name": "Al", "dob": "03/12/1984"}
+    for err in sorted(Draft202012Validator(schema).iter_errors(bad), key=lambda e: list(e.path)):
+        print(err.json_path, "-", err.message)
+
+@T.q(I, "$defs and $ref", """
+Define reusable `$defs` for `money` (number >= 0, multipleOf 0.01) and `claimId`, and reference them with `$ref` in a claim schema.
+Validate CLAIMS.""")
+def _():
+    from jsonschema import Draft202012Validator
+    from amerimed import CLAIMS
+    schema = {"$defs": {"money": {"type": "number", "minimum": 0, "multipleOf": 0.01},
+                        "claimId": {"type": "string", "pattern": r"^C-\d{4}$"}},
+              "type": "object", "required": ["claim_id", "billed", "paid"],
+              "properties": {"claim_id": {"$ref": "#/$defs/claimId"}, "billed": {"$ref": "#/$defs/money"},
+                             "paid": {"$ref": "#/$defs/money"}}}
+    v = Draft202012Validator(schema)
+    print(all(v.is_valid(c) for c in CLAIMS), v.is_valid({"claim_id": "C-1", "billed": 10.005, "paid": 0}))
+
+@T.q(I, "Arrays of objects", """
+Validate a whole patient document with an `encounters` array whose items must have `encounter_id` (int) and `type` (enum). Show the
+path of an error inside the array.""")
+def _():
+    from jsonschema import Draft202012Validator
+    schema = {"type": "object", "properties": {"encounters": {"type": "array", "items": {
+        "type": "object", "required": ["encounter_id", "type"],
+        "properties": {"encounter_id": {"type": "integer"}, "type": {"enum": ["Outpatient", "Inpatient", "Emergency"]}}}}}}
+    doc = {"encounters": [{"encounter_id": 1001, "type": "Outpatient"}, {"encounter_id": "1002", "type": "Telehealth"}]}
+    for e in Draft202012Validator(schema).iter_errors(doc):
+        print(list(e.absolute_path), e.message)
+
+@T.q(I, "Conditional schemas", """
+Use `if`/`then` so that when `status` is `"Denied"`, a `denial_reason` string is required. Validate a denied claim with and without
+the reason.""")
+def _():
+    from jsonschema import Draft202012Validator
+    schema = {"type": "object",
+              "if": {"properties": {"status": {"const": "Denied"}}},
+              "then": {"required": ["denial_reason"], "properties": {"denial_reason": {"type": "string", "minLength": 3}}}}
+    v = Draft202012Validator(schema)
+    print(v.is_valid({"status": "Denied", "denial_reason": "not covered"}), v.is_valid({"status": "Denied"}),
+          v.is_valid({"status": "Paid"}))
+
+@T.q(I, "Formats", """
+Use `format: "date"` and `format: "email"` with `FormatChecker()` (formats are NOT checked unless you pass a format checker). Validate
+good and bad values.""")
+def _():
+    from jsonschema import Draft202012Validator, FormatChecker
+    schema = {"type": "object", "properties": {"dob": {"type": "string", "format": "date"},
+                                               "email": {"type": "string", "format": "email"}}}
+    without = Draft202012Validator(schema)
+    with_fmt = Draft202012Validator(schema, format_checker=FormatChecker())
+    bad = {"dob": "1984-02-30", "email": "not-an-email"}
+    print(without.is_valid(bad), sorted(e.message for e in with_fmt.iter_errors(bad)))
+
+@T.q(I, "oneOf / anyOf", """
+Model a payment that is either a card payment (`method: card`, `last4`) or an insurance payment (`method: insurance`, `payer`) with
+`oneOf`. Validate examples including one that matches neither.""")
+def _():
+    from jsonschema import Draft202012Validator
+    schema = {"oneOf": [
+        {"type": "object", "required": ["method", "last4"],
+         "properties": {"method": {"const": "card"}, "last4": {"type": "string", "pattern": r"^\d{4}$"}}},
+        {"type": "object", "required": ["method", "payer"],
+         "properties": {"method": {"const": "insurance"}, "payer": {"type": "string"}}}]}
+    v = Draft202012Validator(schema)
+    for p in ({"method": "card", "last4": "4242"}, {"method": "insurance", "payer": "Aetna"}, {"method": "cash"}):
+        print(p, v.is_valid(p))
+
+@T.q(I, "Error reporting", """
+Turn jsonschema errors into a friendly list of `{"field": "address.zip", "problem": "..."}` dicts for an API response.""")
+def _():
+    import json
+    from jsonschema import Draft202012Validator
+    schema = {"type": "object", "required": ["name"],
+              "properties": {"name": {"type": "string"}, "address": {"type": "object", "properties": {
+                  "zip": {"type": "string", "pattern": r"^\d{5}$"}}}}}
+    bad = {"address": {"zip": "78"}}
+    errors = [{"field": ".".join(map(str, e.absolute_path)) or "(root)", "problem": e.message}
+              for e in Draft202012Validator(schema).iter_errors(bad)]
+    print(json.dumps({"errors": errors}, indent=1))
+
+@T.q(I, "Schema from file", """
+Store PATIENT_SCHEMA (copy it into the answer) in `patient.schema.json`, load it, and validate a batch of patients from a JSON file.""")
+def _():
+    import json
+    from jsonschema import Draft202012Validator
+    from amerimed import PATIENTS
+    schema = {"type": "object", "required": ["patient_id", "name", "dob", "state"],
+              "properties": {"patient_id": {"type": "integer"}, "state": {"enum": ["TX", "NY", "IL", "CA", "FL"]}}}
+    json.dump(schema, open("patient.schema.json", "w"), indent=2)
+    json.dump(PATIENTS + [{"patient_id": 999, "name": "Bad", "dob": "2000-01-01", "state": "ZZ"}], open("batch.json", "w"))
+    v = Draft202012Validator(json.load(open("patient.schema.json")))
+    print([p["patient_id"] for p in json.load(open("batch.json")) if not v.is_valid(p)])
+
+@T.q(I, "Dependent fields", """
+Use `dependentRequired` so that if `insurance_id` is present then `insurance` must be too, and `dependentSchemas` so that when `discharge_date`
+exists the `status` must be `"Closed"`.""")
+def _():
+    from jsonschema import Draft202012Validator
+    schema = {"type": "object", "dependentRequired": {"insurance_id": ["insurance"]},
+              "dependentSchemas": {"discharge_date": {"properties": {"status": {"const": "Closed"}}, "required": ["status"]}}}
+    v = Draft202012Validator(schema)
+    print(v.is_valid({"insurance_id": "A1"}), v.is_valid({"insurance_id": "A1", "insurance": "Aetna"}),
+          v.is_valid({"discharge_date": "2024-01-10", "status": "Open"}))
+
+@T.q(I, "patternProperties", """
+Validate a lab results object where keys are test codes matching `^[A-Z0-9]{2,6}$` and values are numbers, using `patternProperties`
+and `additionalProperties: false`.""")
+def _():
+    from jsonschema import Draft202012Validator
+    schema = {"type": "object", "patternProperties": {"^[A-Z0-9]{2,6}$": {"type": "number"}}, "additionalProperties": False}
+    v = Draft202012Validator(schema)
+    print(v.is_valid({"GLU": 105, "A1C": 6.1}), v.is_valid({"glucose": 105}), v.is_valid({"GLU": "high"}))
+
+@T.q(I, "Best match", """
+When several branches of `anyOf` fail, use `jsonschema.exceptions.best_match` to report the most relevant error.""")
+def _():
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import best_match
+    schema = {"anyOf": [{"type": "object", "required": ["patient_id"]}, {"type": "object", "required": ["mrn"]}],
+              "properties": {"patient_id": {"type": "integer"}}}
+    err = best_match(Draft202012Validator(schema).iter_errors({"patient_id": "abc"}))
+    print(err.message)
+
+@T.q(I, "Validating API payloads", """
+Write `create_encounter(payload)` that validates a JSON payload against an encounter schema and returns `(201, record)` or `(422,
+errors)`. Test with a good and a bad payload.""")
+def _():
+    from jsonschema import Draft202012Validator
+    schema = {"type": "object", "required": ["patient_id", "provider_id", "date", "type"], "additionalProperties": False,
+              "properties": {"patient_id": {"type": "integer"}, "provider_id": {"type": "integer"},
+                             "date": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+                             "type": {"enum": ["Outpatient", "Inpatient", "Emergency"]}}}
+    validator = Draft202012Validator(schema)
+
+    def create_encounter(payload):
+        errors = [e.message for e in validator.iter_errors(payload)]
+        return (422, errors) if errors else (201, {"encounter_id": 1011, **payload})
+
+    print(create_encounter({"patient_id": 101, "provider_id": 2, "date": "2024-04-01", "type": "Outpatient"}))
+    print(create_encounter({"patient_id": 101, "date": "April 1", "type": "Visit", "notes": "x"}))
+
+@T.q(I, "Array constraints", """
+Use `contains` with `minContains` to require that a care team array includes at least one item with `role: "physician"`, and `maxItems` 5.""")
+def _():
+    from jsonschema import Draft202012Validator
+    schema = {"type": "array", "maxItems": 5, "contains": {"properties": {"role": {"const": "physician"}}, "required": ["role"]},
+              "minContains": 1}
+    v = Draft202012Validator(schema)
+    print(v.is_valid([{"role": "nurse"}, {"role": "physician"}]), v.is_valid([{"role": "nurse"}]))
+
+@T.q(I, "Draft versions", """
+Use `jsonschema.validators.validator_for(schema)` to pick the right validator class from a schema's `$schema` URI (Draft 7 vs 2020-12)
+and print the class names.""")
+def _():
+    from jsonschema.validators import validator_for
+    for uri in ("http://json-schema.org/draft-07/schema#", "https://json-schema.org/draft/2020-12/schema"):
+        print(validator_for({"$schema": uri}).__name__)
+
+@T.q(I, "Validating CSV rows", """
+Convert CSV rows (strings) to typed dicts and validate them with a schema, reporting row numbers with errors. Use CLAIMS written to CSV
+plus one bad row.""")
+def _():
+    import csv
+    from jsonschema import Draft202012Validator
+    from amerimed import CLAIMS
+    with open("claims.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(CLAIMS[0]))
+        w.writeheader()
+        w.writerows(CLAIMS + [{**CLAIMS[0], "claim_id": "BAD", "billed": "-3"}])
+    v = Draft202012Validator({"type": "object", "properties": {"claim_id": {"pattern": r"^C-\d{4}$"},
+                                                               "billed": {"type": "number", "minimum": 0}}})
+    with open("claims.csv", newline="") as f:
+        for n, row in enumerate(csv.DictReader(f), 2):
+            row = {**row, "billed": float(row["billed"]), "paid": float(row["paid"])}
+            for e in v.iter_errors(row):
+                print(n, e.json_path, e.message)
+
+# ---------------- Advanced ----------------
+@T.q(A, "Custom format checker", """
+Register custom formats on a `FormatChecker`: `"icd10"` (must exist in ICD10_CODES) and `"npi"` (10 digits passing the Luhn check with
+prefix 80840). Validate a diagnosis payload.""")
+def _():
+    from jsonschema import Draft202012Validator, FormatChecker
+    from amerimed import ICD10_CODES
+    checker = FormatChecker()
+
+    @checker.checks("icd10")
+    def is_icd10(value):
+        return value in ICD10_CODES
+
+    @checker.checks("npi")
+    def is_npi(value):
+        digits = "80840" + value
+        if not (len(value) == 10 and value.isdigit()):
+            return False
+        total = 0
+        for i, d in enumerate(reversed(digits)):
+            n = int(d) * (2 if i % 2 else 1)
+            total += n - 9 if n > 9 else n
+        return total % 10 == 0
+
+    schema = {"type": "object", "properties": {"code": {"type": "string", "format": "icd10"},
+                                               "npi": {"type": "string", "format": "npi"}}}
+    v = Draft202012Validator(schema, format_checker=checker)
+    print(v.is_valid({"code": "I10", "npi": "1234567893"}), [e.message for e in v.iter_errors({"code": "Z99", "npi": "1234567890"})])
+
+@T.q(A, "Custom keyword", """
+Extend a validator with a custom keyword `"maxDecimals": 2` using `jsonschema.validators.extend`, so money values with more than 2
+decimals fail.""")
+def _():
+    from decimal import Decimal
+    from jsonschema import Draft202012Validator, ValidationError
+    from jsonschema.validators import extend
+
+    def max_decimals(validator, limit, instance, schema):
+        if isinstance(instance, (int, float)) and -Decimal(str(instance)).as_tuple().exponent > limit:
+            yield ValidationError(f"{instance} has more than {limit} decimals")
+
+    MoneyValidator = extend(Draft202012Validator, {"maxDecimals": max_decimals})
+    v = MoneyValidator({"type": "object", "properties": {"paid": {"type": "number", "maxDecimals": 2}}})
+    print(v.is_valid({"paid": 144.0}), [e.message for e in v.iter_errors({"paid": 144.001})])
+
+@T.q(A, "Cross-field rules", """
+JSON Schema can't easily compare two fields (paid <= billed). Combine schema validation with a Python rule layer: validate structure first,
+then run business rules only if the structure is valid. Return combined errors for several claims.""")
+def _():
+    from jsonschema import Draft202012Validator
+    from amerimed import CLAIMS
+    structure = Draft202012Validator({"type": "object", "required": ["claim_id", "billed", "paid"],
+                                      "properties": {"billed": {"type": "number"}, "paid": {"type": "number"}}})
+    rules = [(lambda c: c["paid"] <= c["billed"], "paid exceeds billed"),
+             (lambda c: c.get("status") != "Paid" or c["paid"] > 0, "Paid claim with zero payment")]
+
+    def validate(c):
+        errors = [e.message for e in structure.iter_errors(c)]
+        if not errors:
+            errors = [msg for rule, msg in rules if not rule(c)]
+        return errors
+
+    for c in CLAIMS[:2] + [{**CLAIMS[0], "paid": 999}, {**CLAIMS[1], "paid": 0}, {"claim_id": "X", "billed": "ten"}]:
+        print(c.get("claim_id"), validate(c))
+
+@T.q(A, "Schema registry with $id", """
+Build a small schema registry with `referencing.Registry` where `patient.json` references `address.json` by `$id`. Validate a patient with
+a nested address.""")
+def _():
+    from jsonschema import Draft202012Validator
+    from referencing import Registry, Resource
+    address = {"$schema": "https://json-schema.org/draft/2020-12/schema",
+               "$id": "https://amerimed.example/address.json", "type": "object", "required": ["zip"],
+               "properties": {"zip": {"type": "string", "pattern": r"^\d{5}$"}}}
+    patient = {"$id": "https://amerimed.example/patient.json", "type": "object",
+               "properties": {"address": {"$ref": "address.json"}}}
+    registry = Registry().with_resource(address["$id"], Resource.from_contents(address))
+    v = Draft202012Validator(patient, registry=registry)
+    print(v.is_valid({"address": {"zip": "78701"}}), v.is_valid({"address": {"zip": "7"}}))
+
+@T.q(A, "Generating schemas", """
+Generate a JSON Schema automatically from sample records (infer types, nullability from None values, required = keys present in all
+samples). Generate one for PATIENTS and validate all patients against it.""")
+def _():
+    import json
+    from jsonschema import Draft202012Validator
+    from amerimed import PATIENTS
+    type_name = {str: "string", int: "integer", float: "number", bool: "boolean", type(None): "null"}
+
+    def infer(samples):
+        props, keys = {}, set(samples[0])
+        for s in samples:
+            keys &= set(s)
+            for k, v in s.items():
+                props.setdefault(k, set()).add(type_name[type(v)])
+        return {"type": "object", "required": sorted(keys),
+                "properties": {k: {"type": sorted(t) if len(t) > 1 else t.pop()} for k, t in props.items()}}
+
+    schema = infer(PATIENTS)
+    print(json.dumps(schema["properties"]["email"]), schema["required"][:3])
+    print(all(Draft202012Validator(schema).is_valid(p) for p in PATIENTS))
+
+@T.q(A, "Performance", """
+Validate 20,000 records with a compiled validator object vs calling `jsonschema.validate` each time (which re-checks the schema). Print
+whether reusing the validator was faster.""")
+def _():
+    import timeit
+    import jsonschema
+    from jsonschema import Draft202012Validator
+    from amerimed import CLAIMS
+    schema = {"type": "object", "properties": {"billed": {"type": "number", "minimum": 0}, "status": {"enum": ["Paid", "Denied", "Pending"]}}}
+    rows = [CLAIMS[i % len(CLAIMS)] for i in range(20_000)]
+    v = Draft202012Validator(schema)
+    t_reuse = timeit.timeit(lambda: [v.is_valid(r) for r in rows], number=1)
+    t_each = timeit.timeit(lambda: [jsonschema.validate(r, schema) for r in rows[:2000]], number=1) * 10
+    print("reusing validator faster:", t_reuse < t_each)
+
+@T.q(A, "Versioned schemas", """
+Support multiple API versions: payloads carry `"schema_version"`; pick the matching schema from a dict (v1 requires `name`, v2 requires
+`first`/`last`), validate, and reject unknown versions.""")
+def _():
+    from jsonschema import Draft202012Validator
+    schemas = {1: {"type": "object", "required": ["name"]}, 2: {"type": "object", "required": ["first", "last"]}}
+
+    def validate(payload):
+        version = payload.get("schema_version")
+        if version not in schemas:
+            return [f"unsupported schema_version {version!r}"]
+        return [e.message for e in Draft202012Validator(schemas[version]).iter_errors(payload)]
+
+    for p in ({"schema_version": 1, "name": "Maria"}, {"schema_version": 2, "first": "Maria"}, {"schema_version": 9}):
+        print(p, validate(p))
+
+@T.q(A, "Schema for FHIR-like resource", """
+Write a schema for a simplified FHIR `Patient` (resourceType const, `id` string, `name` array of `{family, given[]}` with minItems 1,
+`gender` enum, `birthDate` date format, optional `telecom` array of `{system: phone|email, value}`). Validate a good and a bad resource.""")
+def _():
+    from jsonschema import Draft202012Validator, FormatChecker
+    schema = {"type": "object", "required": ["resourceType", "id", "name"],
+              "properties": {"resourceType": {"const": "Patient"}, "id": {"type": "string"},
+                             "name": {"type": "array", "minItems": 1, "items": {
+                                 "type": "object", "required": ["family"],
+                                 "properties": {"family": {"type": "string"}, "given": {"type": "array", "items": {"type": "string"}}}}},
+                             "gender": {"enum": ["male", "female", "other", "unknown"]},
+                             "birthDate": {"type": "string", "format": "date"},
+                             "telecom": {"type": "array", "items": {"type": "object", "required": ["system", "value"],
+                                                                    "properties": {"system": {"enum": ["phone", "email"]}}}}}}
+    v = Draft202012Validator(schema, format_checker=FormatChecker())
+    good = {"resourceType": "Patient", "id": "101", "name": [{"family": "Lopez", "given": ["Maria"]}], "gender": "female",
+            "birthDate": "1984-03-12", "telecom": [{"system": "phone", "value": "512-555-0101"}]}
+    bad = {"resourceType": "Patient", "id": 101, "name": [], "gender": "F", "birthDate": "1984-13-01", "telecom": [{"system": "fax"}]}
+    print(v.is_valid(good), sorted(e.json_path for e in v.iter_errors(bad)))
+
+@T.q(A, "Data contracts in pipelines", """
+Use JSON Schema as a data contract between pipeline stages: stage 1 produces records, a decorator `@produces(schema)` validates every
+output record and raises with the record index on violation. Show a stage that breaks the contract.""")
+def _():
+    import functools
+    from jsonschema import Draft202012Validator
+    from amerimed import ENCOUNTERS
+
+    def produces(schema):
+        v = Draft202012Validator(schema)
+
+        def deco(fn):
+            @functools.wraps(fn)
+            def wrapper(*a, **k):
+                out = fn(*a, **k)
+                for i, rec in enumerate(out):
+                    errs = list(v.iter_errors(rec))
+                    if errs:
+                        raise ValueError(f"{fn.__name__} broke contract at record {i}: {errs[0].message}")
+                return out
+            return wrapper
+        return deco
+
+    contract = {"type": "object", "required": ["encounter_id", "charge"], "properties": {"charge": {"type": "number"}}}
+
+    @produces(contract)
+    def billable(encounters):
+        return [{"encounter_id": e["encounter_id"], "charge": e["charge"]} for e in encounters]
+
+    try:
+        billable(ENCOUNTERS)
+    except ValueError as e:
+        print(e)
+    print(len(billable([e for e in ENCOUNTERS if e["charge"] is not None])))
+
+@T.q(A, "Testing schemas", """
+Write a table of test cases `(document, should_be_valid)` for PATIENT_SCHEMA (copy it) and run them, reporting any case where the schema
+behaves unexpectedly — a "unit test" for the schema itself.""")
+def _():
+    from jsonschema import Draft202012Validator
+    schema = {"type": "object", "required": ["patient_id", "name", "dob", "state"],
+              "properties": {"patient_id": {"type": "integer", "minimum": 1}, "name": {"type": "string", "minLength": 3},
+                             "dob": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+                             "state": {"enum": ["TX", "NY", "IL", "CA", "FL"]}}}
+    base = {"patient_id": 1, "name": "Ann Lee", "dob": "2000-01-01", "state": "TX"}
+    cases = [(base, True), ({**base, "patient_id": 0}, False), ({**base, "name": "Al"}, False),
+             ({**base, "dob": "2000-1-1"}, False), ({**base, "state": "tx"}, False), ({**base, "extra": 1}, True),
+             ({**base, "patient_id": True}, False)]
+    v = Draft202012Validator(schema)
+    failures = [(doc, expected) for doc, expected in cases if v.is_valid(doc) != expected]
+    print(f"{len(cases) - len(failures)}/{len(cases)} cases behave as expected", failures)
+
+@T.q(A, "Partial updates", """
+Validate PATCH payloads: all fields optional but each must still follow its rules, and at least one field must be present
+(`minProperties: 1`). Derive the PATCH schema from PATIENT_SCHEMA automatically by removing `required`.""")
+def _():
+    import copy
+    from jsonschema import Draft202012Validator
+    full = {"type": "object", "required": ["patient_id", "name", "state"], "additionalProperties": False,
+            "properties": {"patient_id": {"type": "integer"}, "name": {"type": "string", "minLength": 3},
+                           "state": {"enum": ["TX", "NY", "IL", "CA", "FL"]}, "email": {"type": ["string", "null"]}}}
+    patch = copy.deepcopy(full)
+    patch.pop("required")
+    patch["minProperties"] = 1
+    patch["properties"].pop("patient_id")
+    v = Draft202012Validator(patch)
+    for p in ({"email": "a@b.com"}, {}, {"state": "ZZ"}, {"patient_id": 5}):
+        print(p, [e.message for e in v.iter_errors(p)])
+
+@T.q(A, "Localised messages", """
+Map jsonschema error `validator` keywords (`required`, `enum`, `pattern`, `minimum`, `type`) to friendly Spanish/English messages for a
+patient portal, using `error.validator` and `error.validator_value`.""")
+def _():
+    from jsonschema import Draft202012Validator
+    messages = {
+        "en": {"required": "Please fill in {field}", "enum": "{field} must be one of {allowed}", "type": "{field} has the wrong type",
+               "pattern": "{field} has the wrong format", "minimum": "{field} must be at least {allowed}"},
+        "es": {"required": "Por favor complete {field}", "enum": "{field} debe ser uno de {allowed}", "type": "{field} tiene tipo incorrecto",
+               "pattern": "{field} tiene formato incorrecto", "minimum": "{field} debe ser al menos {allowed}"},
+    }
+    schema = {"type": "object", "required": ["name"], "properties": {"state": {"enum": ["TX", "NY"]},
+                                                                     "age": {"type": "integer", "minimum": 0}}}
+    errs = list(Draft202012Validator(schema).iter_errors({"state": "ZZ", "age": -1}))
+    for lang in ("en", "es"):
+        out = []
+        for e in errs:
+            field = e.path[-1] if e.path else e.validator_value[0]
+            out.append(messages[lang][e.validator].format(field=field, allowed=e.validator_value))
+        print(lang, sorted(out))
+
+@T.q(A, "Bulk validation report", """
+Validate a large batch (5,000 generated encounter payloads with ~3% errors) and produce a report: error counts per JSON path + keyword
+and the first example row for each.""")
+def _():
+    import random
+    from collections import Counter
+    from jsonschema import Draft202012Validator
+    random.seed(8)
+    schema = {"type": "object", "required": ["patient_id", "type", "charge"],
+              "properties": {"patient_id": {"type": "integer"}, "type": {"enum": ["Outpatient", "Inpatient", "Emergency"]},
+                             "charge": {"type": "number", "minimum": 0}}}
+    rows = []
+    for i in range(5000):
+        r = {"patient_id": 100 + i % 8, "type": random.choice(["Outpatient", "Inpatient", "Emergency"]), "charge": random.uniform(10, 9000)}
+        roll = random.random()
+        if roll < 0.01:
+            r["type"] = "Telehealth"
+        elif roll < 0.02:
+            r["charge"] = -1
+        elif roll < 0.03:
+            del r["patient_id"]
+        rows.append(r)
+    v = Draft202012Validator(schema)
+    counts, first = Counter(), {}
+    for i, r in enumerate(rows):
+        for e in v.iter_errors(r):
+            key = (e.json_path, e.validator)
+            counts[key] += 1
+            first.setdefault(key, i)
+    for key, n in counts.most_common():
+        print(key, n, "first at row", first[key])
+
+@T.q(A, "Default filling", """
+jsonschema does not insert `default` values. Extend the validator so that validating a document also fills in missing properties that have
+a `default` (the documented "extending validators" recipe), then validate an encounter payload missing `status` and `priority`.""")
+def _():
+    from jsonschema import Draft202012Validator, validators
+
+    def extend_with_default(validator_class):
+        validate_properties = validator_class.VALIDATORS["properties"]
+
+        def set_defaults(validator, properties, instance, schema):
+            for prop, sub in properties.items():
+                if isinstance(instance, dict) and "default" in sub:
+                    instance.setdefault(prop, sub["default"])
+            yield from validate_properties(validator, properties, instance, schema)
+
+        return validators.extend(validator_class, {"properties": set_defaults})
+
+    schema = {"type": "object", "required": ["patient_id"],
+              "properties": {"patient_id": {"type": "integer"}, "status": {"enum": ["Open", "Closed"], "default": "Open"},
+                             "priority": {"type": "integer", "minimum": 1, "maximum": 5, "default": 3}}}
+    payload = {"patient_id": 101}
+    extend_with_default(Draft202012Validator)(schema).validate(payload)
+    print(payload)
+
+@T.q(A, "Schema evolution check", """
+Detect breaking changes between two schema versions: a field newly required, a removed property, a narrowed enum or a changed type is
+breaking; a new optional property is not. Compare v1 and v2 of a claim schema.""")
+def _():
+    v1 = {"required": ["claim_id", "billed"], "properties": {"claim_id": {"type": "string"}, "billed": {"type": "number"},
+                                                             "status": {"enum": ["Paid", "Denied", "Pending"]}}}
+    v2 = {"required": ["claim_id", "billed", "payer"], "properties": {"claim_id": {"type": "string"}, "billed": {"type": "string"},
+                                                                      "status": {"enum": ["Paid", "Denied"]},
+                                                                      "payer": {"type": "string"}, "notes": {"type": "string"}}}
+
+    def breaking(old, new):
+        issues = [f"newly required: {f}" for f in set(new["required"]) - set(old["required"])]
+        for name, spec in old["properties"].items():
+            if name not in new["properties"]:
+                issues.append(f"removed: {name}")
+                continue
+            ns = new["properties"][name]
+            if spec.get("type") != ns.get("type"):
+                issues.append(f"type changed: {name}")
+            if "enum" in spec and set(ns.get("enum", spec["enum"])) < set(spec["enum"]):
+                issues.append(f"enum narrowed: {name}")
+        return sorted(issues)
+
+    print(breaking(v1, v2))
