@@ -6,6 +6,7 @@ Layout:
     domains/<company>/index.html           company home page
     domains/<company>/assignments.html     Assignments tab
     domains/<company>/control-tower.html   Control Tower tab (placeholder)
+    domains/<company>/domain.html          Domain guide tab: domain-and-architecture.md (written by domain_guides.py)
     domains/<company>/sql/                 the company's SQL data, questions and (private) solutions
     domains/<company>/python.html          Python tab (only for companies with a python/ folder)
     domains/<company>/python/              the company's Python questions and (private) solutions
@@ -17,6 +18,7 @@ Usage: python build_site.py
 """
 import html
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -31,6 +33,7 @@ from render_pages import logo                 # noqa: E402
 from translate import MODELS                  # noqa: E402
 from wb_domains import DOMAINS as WB_DOMAINS  # noqa: E402
 from company_paths import FOLDERS             # noqa: E402
+import domain_guides                          # noqa: E402  (writes domains/<company>/domain-and-architecture.md)
 
 LINKS = json.loads((WB / 'pages' / 'links.json').read_text(encoding='utf-8'))
 e = html.escape
@@ -69,6 +72,8 @@ EXTRA_CSS = r'''
 .item-body a.py-q { color: inherit; }
 .h2 .i { width: 22px; height: 22px; color: var(--dc-use); vertical-align: -3px; }
 .wrap > .h2:not(:first-child) { margin-top: 34px; }
+/* header that doesn't fit: site.js hides tab labels one at a time (Companies first, Domain guide last) */
+.toolbar .nolabel .label { display: none; }
 @media (max-width: 860px) { .stats.three { grid-template-columns: minmax(0, 1fr); } .co-head .app-icon { width: 56px; height: 56px; } }
 '''
 
@@ -81,6 +86,17 @@ JS = r'''(function () {
     r.dataset.theme = light ? "dark" : "light";
     try { localStorage.setItem("tinitiate-theme", r.dataset.theme); } catch (e) {}
   });
+  const acts = $(".tb-actions");
+  if (acts) {
+    const order = ["Companies", "Home", "Control Tower", "AWS Control Tower", "Python", "Assignments", "Domain guide"];
+    const btns = [...acts.querySelectorAll(".tb-btn")].filter(b => b.querySelector(".label") && b.getAttribute("aria-current") !== "page")
+      .sort((a, b) => order.indexOf(a.textContent.trim()) - order.indexOf(b.textContent.trim()));
+    const fit = () => {
+      btns.forEach(b => b.classList.remove("nolabel"));
+      for (const b of btns) { if (acts.scrollWidth <= acts.clientWidth + 1) break; b.classList.add("nolabel"); }
+    };
+    addEventListener("resize", fit); if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit); fit();
+  }
   const menu = $(".menu");
   if (menu) {
     document.addEventListener("click", e => { if (menu.open && !menu.contains(e.target)) menu.open = false; });
@@ -228,17 +244,66 @@ def shell(title, root, body, sub_brand, nav, style=''):
 
 PY_SECTIONS = [('Core language', 1, 14, 'i-file'), ('Modules and packages', 15, 16, 'i-layers'),
                ('Object-oriented programming', 17, 20, 'i-grid'), ('Standard and data libraries', 21, 50, 'i-check'),
-               ('Databases and cloud', 51, 57, 'i-db')]
+               ('Databases and cloud', 51, 57, 'i-db'), ('Capstone projects', 58, 99, 'i-bars')]
+PY_LEVELS = (('B', 'Beginner'), ('I', 'Intermediate'), ('A', 'Advanced'), ('E', 'Expert'))
+GUIDE = domain_guides.FILE   # per-company domain & architecture guide, shown on the Domain guide tab (domain.html)
 
 
 def python_topics(slug):
-    """[(number, title, stem)] for a company's python/questions/NN_*.md files ([] if it has no Python bank)."""
+    """[(number, title, stem, counts)] for a company's python/questions/NN_*.md files ([] if it has no Python bank).
+    counts maps level letter (B/I/A/E) to the number of questions, read from the `### CODE-B01` headings."""
     q = DOMAINS / FOLDERS[slug] / 'python' / 'questions'
     out = []
     for p in sorted(q.glob('[0-9][0-9]_*.md')) if q.is_dir() else []:
-        title = p.read_text(encoding='utf-8').split('\n', 1)[0].lstrip('# ').strip()
-        out.append((int(p.stem[:2]), title.split(' · ', 1)[-1], p.stem))
+        text = p.read_text(encoding='utf-8')
+        title = text.split('\n', 1)[0].lstrip('# ').strip()
+        counts = {k: len(re.findall(rf'^### [A-Z0-9]+-{k}\d+ ', text, re.M)) for k, _ in PY_LEVELS}
+        out.append((int(p.stem[:2]), title.split(' · ', 1)[-1], p.stem, counts))
     return out
+
+
+def py_count_text(counts):
+    """'15 Beginner · 15 Intermediate · 15 Advanced · 5 Expert' (levels with no questions are left out)."""
+    return ' &middot; '.join(f'{counts[k]} {name}' for k, name in PY_LEVELS if counts.get(k))
+
+
+GUIDE_SECTIONS = [  # (heading in domain-and-architecture.md, icon, description) for the home page's Domain guide section
+    ('1. The business in one page', 'i-building', 'What the company does, the flow of the business, who uses the data'),
+    ('2. {industry} words you must know', 'i-file', 'The industry terms interviewers use, mapped to our tables'),
+    ('3. The data model', 'i-db', 'Tables, grain, keys, rules and the SQL Server → Postgres translation'),
+    ('4. The architecture', 'i-layers', 'Source, batch and streaming ingestion, S3, RDS, DynamoDB, DocumentDB'),
+    ('5. How data moves from source to target', 'i-arrow', 'Initial and delta loads, CDC to Kafka / SQS / Kinesis, the data lake'),
+    ('6. How the reports work', 'i-bars', 'Business report SQL and the platform reports, step by step'),
+    ('7. Data quality and reliability', 'i-check', 'Ordering, duplicates, dead-letter queues, idempotent loads, compliance'),
+    ('8. Interview kit', 'i-user', 'A 60-second pitch, whiteboard order and model answers'),
+    ('9. Hands-on checklist', 'i-grid', 'Do it once on the AWS Control Tower page, then talk from experience'),
+]
+
+
+def domain_section(guide, industry=''):
+    """Home page section: the Domain guide's chapters, each linking into domain.html."""
+    rows = []
+    for n, (head, ico, sub) in enumerate(GUIDE_SECTIONS):
+        head = head.format(industry=industry)
+        anchor = re.sub(r'[^\w\- ]+', '', head.lower()).replace(' ', '-')
+        rows.append(item(f'{guide}#{anchor}', ico, GRADS[n % len(GRADS)], e(head.split('. ', 1)[1]), sub))
+    half = (len(rows) + 1) // 2
+    return f'''
+  <section class="section gutter" id="domain-guide">
+    <div class="wrap">
+      <h2 class="h2">{i("i-building")} Domain guide</h2>
+      <p class="sub">Everything you need to explain this company in an interview: the business, the architecture, how data
+        moves from source to target and how the reports work. <a href="{guide}">Read the whole guide</a>.</p>
+    </div>
+    <div class="wrap two">
+      <ul class="list">
+          {(chr(10) + "          ").join(rows[:half])}
+      </ul>
+      <ul class="list">
+          {(chr(10) + "          ").join(rows[half:])}
+      </ul>
+    </div>
+  </section>'''
 
 
 def root_card(slug):
@@ -257,7 +322,7 @@ def root_card(slug):
           <div class="meta"><span>{i("i-db")}<code>{FOLDERS[slug]}</code></span><span>{len(tables)} tables</span></div>
           <div class="chips" aria-label="Tables">{chips}</div>
           <div class="card-foot">
-            <span class="count"><a href="{home}assignments.html">Assignments</a>{f' &middot; <a href="{home}python.html">Python</a>' if python_topics(slug) else ''} &middot; <a href="{home}control-tower.html">Control Tower</a></span>
+            <span class="count">{f'<a href="{home}domain.html">Domain</a> &middot; ' if (DOMAINS / FOLDERS[slug] / GUIDE).is_file() else ''}<a href="{home}assignments.html">Assignments</a>{f' &middot; <a href="{home}python.html">Python</a>' if python_topics(slug) else ''} &middot; <a href="{home}control-tower.html">Control Tower</a></span>
             <a class="btn" href="{home}index.html">Open{i("i-arrow")}</a>
           </div>
         </article>'''
@@ -313,6 +378,7 @@ def build_root():
         <p class="sub">Every company follows the same layout, so switching industries never means relearning it.</p>
         <ul class="list">
           {item(None, "i-home", GRADS[0], "Company home", "Business focus, core tables and quick links.")}
+          {item(None, "i-building", GRADS[5], "Domain guide", "The business, architecture, source-to-target data flow, reports and interview prep.")}
           {item(None, "i-file", GRADS[1], "Assignments", "16 SQL topic books, interview practice and the online workbook.")}
           {item(None, "i-bars", GRADS[2], "Control Tower", "Operational overview for the company. Coming soon.")}
           {item(None, "i-db", GRADS[4], "Company data", "Each company folder has an <code>sql</code> subfolder with its setup scripts.")}
@@ -344,13 +410,17 @@ def company_pages(slug):
     style = f' style="--dc:{c["color"]};--dl:{c["light"]}"'
     sub_brand = f'<a class="sub-brand" href="index.html">{e(c["short"])}<sup>{e(c["industry"].lower())}</sup></a>'
     py = python_topics(slug)
+    guide = 'domain.html' if (d / GUIDE).is_file() else None   # Domain guide tab
 
     def nav(active):
-        tabs = [('index.html', 'Home', 'i-home', 'home'), ('assignments.html', 'Assignments', 'i-file', 'assignments')]
+        tabs = [('index.html', 'Home', 'i-home', 'home')]
+        if guide:
+            tabs.append(('domain.html', 'Domain guide', 'i-building', 'domain'))
+        tabs.append(('assignments.html', 'Assignments', 'i-file', 'assignments'))
         if py:
             tabs.append(('python.html', 'Python', 'i-layers', 'python'))
         tabs.append(('control-tower.html', 'Control Tower', 'i-bars', 'tower'))
-        return ''.join(f'<a class="tb-btn{" plain" if k != active else ""}" href="{h}"{" aria-current=\"page\"" if k == active else ""}>'
+        return ''.join(f'<a class="tb-btn{" plain" if k != active else ""}" href="{h}" title="{lbl}"{" aria-current=\"page\"" if k == active else ""}>'
                        f'{i(ic)}<span class="label">{lbl}</span></a>' for h, lbl, ic, k in tabs)
 
     def head(eyebrow, title, text, actions=''):
@@ -367,7 +437,8 @@ def company_pages(slug):
     # Home
     home = head(f'{e(c["industry"])} &middot; Company home', e(c['company']), e(c['tagline']) + '.',
                 f'<div class="actions"><a class="btn" href="assignments.html">Assignments{i("i-arrow")}</a>'
-                f'<a class="btn outline" href="control-tower.html">Control Tower</a></div>') + f'''
+                + (f'<a class="btn outline" href="{guide}">Domain guide</a>' if guide else '')
+                + f'<a class="btn outline" href="control-tower.html">Control Tower</a></div>') + f'''
   <section class="section gutter">
     <div class="wrap">
       <div class="stats" style="margin-top:0">
@@ -388,10 +459,13 @@ def company_pages(slug):
       <div>
         <h2 class="h2">Get started</h2>
         <p class="sub">Quick links for {e(c["short"])}.</p>
-        <ul class="list">
+        <ul class="list">{
+              chr(10) + "          " + item(guide, "i-building", GRADS[2], "Domain guide",
+                                          "Business, data flow from source to target, reports and interview prep")
+              if guide else ""}
           {item("assignments.html", "i-file", GRADS[0], "Assignments", "Interactive workbook: 16 topics + interview challenges")}
           {item(f"../../docs.html?f=domains/{folder}/sql/questions/README.md", "i-layers", GRADS[3], "Full question bank", "5,940 levelled questions in topic books")}{
-              chr(10) + "          " + item("python.html", "i-check", GRADS[5], "Python assignments", f"{len(py)} topics, {len(py) * 45:,} levelled questions")
+              chr(10) + "          " + item("python.html", "i-check", GRADS[5], "Python assignments", f"{sum(1 for t in py if t[0] < 58)} topics + capstones, {sum(sum(t[3].values()) for t in py):,} questions")
               if py else ""}
           {item("control-tower.html", "i-bars", GRADS[2], "Control Tower", "Operational overview (coming soon)")}
           {item(f"../../docs.html?f=domains/{folder}/sql/questions/DOMAIN_GUIDE.md", "i-db", GRADS[1], "Table definitions", "Columns, keys and sample rows")}
@@ -399,7 +473,7 @@ def company_pages(slug):
         </ul>
       </div>
     </div>
-  </section>'''
+  </section>''' + (domain_section(guide, c['industry']) if guide else '')
     (d / 'index.html').write_text(shell(c['company'], '../../', home, sub_brand, nav('home'), style), encoding='utf-8')
 
     # Assignments: the interactive workbook, see workbook_page()
@@ -408,7 +482,8 @@ def company_pages(slug):
     # Python assignments (companies with a python/ folder)
     if py:
         docs = f'../../docs.html?f=domains/{folder}/python'
-        total = len(py) * 45
+        total = sum(sum(t[3].values()) for t in py)
+        n_topics = sum(1 for t in py if t[0] < 58)
         groups = []
         for n, (label, lo, hi, ico) in enumerate(PY_SECTIONS):
             rows = [t for t in py if lo <= t[0] <= hi]
@@ -417,15 +492,16 @@ def company_pages(slug):
             items = '\n          '.join(
                 f'<li class="item"><span class="ico num" style="--c:linear-gradient(135deg,{GRADS[n % len(GRADS)]})">{num:02d}</span>'
                 f'<div class="item-body"><b><a class="py-q" href="{docs}/questions/{stem}.md">{e(title)}</a></b>'
-                f'<span>15 Beginner &middot; 15 Intermediate &middot; 15 Advanced &middot; '
-                f'<a href="{docs}/solutions/{stem}.md">Answers</a></span></div></li>' for num, title, stem in rows)
+                f'<span>{py_count_text(counts)} &middot; '
+                f'<a href="{docs}/solutions/{stem}.md">Answers</a></span></div></li>' for num, title, stem, counts in rows)
             groups.append(f'''      <h2 class="h2">{i(ico)} {e(label)}</h2>
-      <p class="sub">{len(rows)} topics, {len(rows) * 45:,} questions.</p>
+      <p class="sub">{len(rows)} {"projects" if lo >= 58 else "topics"}, {sum(sum(t[3].values()) for t in rows):,} questions.</p>
       <ul class="list">
           {items}
       </ul>''')
         page = head(f'{e(c["company"])} &middot; Python assignments', 'Python assignments',
-                    f'{len(py)} topics from the Tinitiate Python course, each with 15 Beginner, 15 Intermediate and 15 Advanced questions '
+                    f'{n_topics} topics from the Tinitiate Python course, each with 15 Beginner, 15 Intermediate, 15 Advanced and 5 Expert '
+                    f'questions (job-ready challenges with acceptance checks), plus capstone projects, '
                     f'on {e(c["short"])} data. Solve them in order, then compare with the instructor answers.',
                     f'<div class="actions"><a class="btn" href="{docs}/questions/README.md">All questions{i("i-arrow")}</a>'
                     f'<a class="btn outline" href="{docs}/questions/DATA_GUIDE.md">Practice data</a>'
@@ -434,10 +510,10 @@ def company_pages(slug):
   <section class="section gutter">
     <div class="wrap">
       <div class="stats" style="margin-top:0">
-        <div class="stat"><strong>{len(py)}</strong><span>topics</span></div>
+        <div class="stat"><strong>{n_topics}</strong><span>topics + capstones</span></div>
         <div class="stat"><strong>{total:,}</strong><span>levelled questions</span></div>
-        <div class="stat"><strong>15 / 15 / 15</strong><span>Beginner / Intermediate / Advanced</span></div>
-        <div class="stat"><strong>Python 3.10+</strong><span>with amerimed.py practice data</span></div>
+        <div class="stat"><strong>15 / 15 / 15 / 5</strong><span>Beginner / Intermediate / Advanced / Expert</span></div>
+        <div class="stat"><strong>Python 3.11+</strong><span>with amerimed.py practice data</span></div>
       </div>
     </div>
   </section>
@@ -448,6 +524,31 @@ def company_pages(slug):
   </section>'''
         (d / 'python.html').write_text(shell(f'{c["company"]} Python Assignments', '../../', page, sub_brand, nav('python'), style),
                                        encoding='utf-8')
+
+    # Domain guide: domain-and-architecture.md, embedded and rendered in the page (works without a web server)
+    if guide:
+        md = (d / GUIDE).read_text(encoding='utf-8').replace('</', '<\\/')
+        md_body = md.split('\n**Contents**', 1)[0].split('\n', 1)[1]          # links line + intro, shown in the hero
+        intro = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', md_body.strip().split('\n\n')[-1])
+        intro = re.sub(r'[*_`]', '', intro)
+        page = head(f'{e(c["company"])} &middot; Domain guide', 'Domain guide', e(intro),
+                    f'<div class="actions"><a class="btn" href="#guide">Read the guide{i("i-arrow")}</a>'
+                    f'<a class="btn outline" href="../../docs.html?f=domains/{folder}/{GUIDE}">Open as document</a>'
+                    f'<a class="btn outline" href="control-tower.html">Control Tower</a></div>') + f'''
+  <section class="section gutter" id="guide">
+    <div class="wrap dg-layout">
+      <nav class="panel dg-toc" aria-label="On this page"><b>On this page</b><ol id="dg-toc"></ol></nav>
+      <article class="panel doc" id="doc"><p class="doc-status">Loading…</p></article>
+    </div>
+  </section>
+  <script type="text/markdown" id="dg-md">{md}</script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+  <script>window.DG_BASE = "domains/{folder}/";</script>
+  <script src="../../assets/domain-guide.js"></script>'''
+        (d / 'domain.html').write_text(shell(f'{c["company"]} Domain Guide', '../../', page, sub_brand, nav('domain'), style),
+                                       encoding='utf-8')
+    elif (d / 'domain.html').exists():
+        (d / 'domain.html').unlink()
 
     # Control Tower (placeholder)
     tower = head(f'{e(c["company"])} &middot; Control Tower', 'Control Tower',
@@ -538,6 +639,73 @@ DOCS_JS = r"""(function () {
 """
 
 
+DOMAIN_CSS = r"""
+.dg-layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 18px; align-items: start; }
+.dg-toc { position: sticky; top: 84px; padding: 16px 18px; max-height: calc(100vh - 110px); overflow: auto; }
+.dg-toc b { display: block; font: 700 .72rem var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); margin-bottom: 8px; }
+.dg-toc ol { margin: 0; padding-left: 18px; }
+.dg-toc li { margin: 6px 0; color: var(--dim); }
+.dg-toc a { color: var(--ink); text-decoration: none; font-size: .9rem; }
+.dg-toc a:hover, .dg-toc a.on { color: var(--dc-use); }
+.doc pre code { white-space: pre; }
+/* text diagrams: a system monospace font with box-drawing glyphs, so the boxes line up */
+.doc pre code.language-text { font: 500 .74rem/1.45 ui-monospace, "Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace; }
+.doc td:first-child code { white-space: nowrap; }
+.dg-layout .doc th, .dg-layout .doc td { min-width: 7.5em; }
+.doc input[type="checkbox"] { margin-right: 8px; accent-color: var(--dc-use, var(--primary)); }
+.doc li:has(> input[type="checkbox"]) { list-style: none; margin-left: -20px; }
+@media (max-width: 960px) { .dg-layout { grid-template-columns: minmax(0, 1fr); } .dg-toc { position: static; max-height: none; } }
+"""
+
+DOMAIN_JS = r"""(function () {
+  // Domain guide tab: render the embedded Markdown, give headings ids, link .md files to the docs viewer, build the contents.
+  const out = document.getElementById("doc"), src = document.getElementById("dg-md");
+  if (!out || !src || !window.marked) { if (out) out.innerHTML = '<p class="doc-status">Could not load the Markdown renderer. Check your internet connection.</p>'; return; }
+  const md = src.textContent.split("<" + "\\/").join("</");
+  out.innerHTML = marked.parse(md, { gfm: true });
+  const first = out.querySelector("h1"); if (first) first.remove();
+  const firstP = out.querySelector("p");
+  if (firstP && firstP.querySelectorAll("a").length > 1) {
+    firstP.classList.add("doc-crumb");
+    const intro = firstP.nextElementSibling;                  // the intro is already shown in the hero
+    if (intro && intro.tagName === "P") intro.remove();
+  }
+  out.querySelectorAll("hr").forEach(hr => hr.remove());      // h2 already draws a divider
+  const seen = {};
+  out.querySelectorAll("h1,h2,h3,h4,h5,h6").forEach(h => {
+    let id = h.textContent.trim().toLowerCase().replace(/[^\w\- ]+/g, "").replace(/ /g, "-");
+    if (seen[id] !== undefined) { seen[id]++; id += "-" + seen[id]; } else seen[id] = 0;
+    h.id = id;
+  });
+  const base = new URL(window.DG_BASE || "", new URL("../../", location.href));
+  const root = new URL("../../", location.href);
+  out.querySelectorAll("a[href]").forEach(a => {
+    const href = a.getAttribute("href");
+    if (/^#/.test(href)) return;
+    if (/^https?:/i.test(href)) { a.target = "_blank"; a.rel = "noopener"; return; }
+    const u = new URL(href, base);
+    const rel = decodeURIComponent(u.pathname.slice(root.pathname.length));
+    if (/\.md$/i.test(rel)) a.href = root.href + "docs.html?f=" + encodeURIComponent(rel).replace(/%2F/g, "/") + u.hash;
+  });
+  // contents: the h2 sections (skip the guide's own Contents list)
+  const toc = document.getElementById("dg-toc");
+  const contents = [...out.querySelectorAll("p > strong")].find(s => s.textContent === "Contents");
+  if (contents) { const p = contents.parentElement, ol = p.nextElementSibling; if (ol && ol.tagName === "OL") ol.remove(); p.remove(); }
+  const h2s = [...out.querySelectorAll("h2")];
+  toc.innerHTML = h2s.map(h => '<li><a href="#' + h.id + '"></a></li>').join("");
+  toc.querySelectorAll("a").forEach((a, i) => a.textContent = h2s[i].textContent.replace(/^\d+\.\s*/, ""));
+  const links = [...toc.querySelectorAll("a")];
+  const spy = () => {
+    let cur = 0;
+    h2s.forEach((h, i) => { if (h.getBoundingClientRect().top < 120) cur = i; });
+    links.forEach((a, i) => a.classList.toggle("on", i === cur));
+  };
+  addEventListener("scroll", spy, { passive: true }); spy();
+  if (location.hash) { const t = document.getElementById(decodeURIComponent(location.hash.slice(1))); if (t) t.scrollIntoView(); }
+})();
+"""
+
+
 def build_docs():
     """docs.html?f=<path>.md renders any Markdown file in the repository with the site's look."""
     nav = f'<a class="tb-btn plain" href="index.html">{i("i-home")}<span class="label">All companies</span></a>'
@@ -555,6 +723,7 @@ def build_docs():
 
 
 WB_NAV_CSS = '''<style>
+.tn-bar .tn-nolabel .tn-lbl, .tn-bar .tn-nolabel .kbd { display: none; }
 .tn-btn[aria-current="page"] { background: #f1f1f3; color: #1f2023; border-color: #f1f1f3; }
 .tn-btn[aria-current="page"]:hover { background: #fff; }
 .tn-panel a[aria-current="page"] { background: #2b2c31; }
@@ -572,7 +741,9 @@ def workbook_header(slug):
     menu = f'<a href="../../index.html" style="--tn-dc:#f5d90a"><i></i>All companies<small>home</small></a><hr>' + ''.join(
         f'<a href="../{FOLDERS[s]}/assignments.html"{" aria-current=\"page\"" if s == slug else ""} style="--tn-dc:{cfg(s)["color"]}"><i></i>'
         f'{e(cfg(s)["company"])}<small>{e(cfg(s)["industry"])}</small></a>' for s in hub.ORDER)
-    py_tab = (f'\n        <a class="tn-btn tn-plain" href="python.html">{ti("i-layers")}<span class="tn-lbl">Python</span></a>'
+    dom_tab = (f'\n        <a class="tn-btn tn-plain" href="domain.html" title="Domain guide">{ti("i-building")}<span class="tn-lbl">Domain guide</span></a>'
+               if (DOMAINS / FOLDERS[slug] / GUIDE).is_file() else '')
+    py_tab = (f'\n        <a class="tn-btn tn-plain" href="python.html" title="Python">{ti("i-layers")}<span class="tn-lbl">Python</span></a>'
               if python_topics(slug) else '')
     return f'''<!--tn-header-->
   <header class="tn-bar gutter">
@@ -582,9 +753,9 @@ def workbook_header(slug):
         <span class="tn-word">TINITI{lam}TE<span class="tn-gap"></span>{lam}I</span></a>
       <a class="tn-sub" href="index.html">{e(c["short"])}<sup>assignments</sup></a>
       <nav class="tn-acts" aria-label="Main">
-        <a class="tn-btn tn-plain" href="index.html">{ti("i-home")}<span class="tn-lbl">Home</span></a>
+        <a class="tn-btn tn-plain" href="index.html" title="Home">{ti("i-home")}<span class="tn-lbl">Home</span></a>{dom_tab}
         <a class="tn-btn" href="assignments.html" aria-current="page">{ti("i-file")}<span class="tn-lbl">Assignments</span></a>{py_tab}
-        <a class="tn-btn tn-plain" href="control-tower.html">{ti("i-bars")}<span class="tn-lbl">Control Tower</span></a>
+        <a class="tn-btn tn-plain" href="control-tower.html" title="Control Tower">{ti("i-bars")}<span class="tn-lbl">Control Tower</span></a>
         <details class="tn-menu"><summary class="tn-btn">{ti("i-grid")}<span class="tn-lbl">Companies</span><svg class="i tn-caret" aria-hidden="true"><use href="#tn-i-down"/></svg></summary>
           <div class="tn-panel">{menu}</div></details>
         <a class="tn-btn tn-wide" href="#curriculum">{ti("i-layers")}Topics</a>
@@ -593,6 +764,19 @@ def workbook_header(slug):
       </nav>
     </div>
   </header>
+<script>(function () {{
+  var acts = document.querySelector(".tn-bar .tn-acts");
+  if (!acts) return;
+  var order = ["Search", "Companies", "Home", "Control Tower", "AWS Control Tower", "Python", "Domain guide"];
+  var btns = [].slice.call(acts.querySelectorAll(".tn-btn")).filter(function (b) {{
+    return b.querySelector(".tn-lbl") && b.getAttribute("aria-current") !== "page" && order.indexOf(b.querySelector(".tn-lbl").textContent.trim()) >= 0; }})
+    .sort(function (a, b) {{ return order.indexOf(a.querySelector(".tn-lbl").textContent.trim()) - order.indexOf(b.querySelector(".tn-lbl").textContent.trim()); }});
+  function fit() {{
+    btns.forEach(function (b) {{ b.classList.remove("tn-nolabel"); }});
+    for (var i = 0; i < btns.length && acts.scrollWidth > acts.clientWidth + 1; i++) btns[i].classList.add("tn-nolabel");
+  }}
+  addEventListener("resize", fit); if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit); fit();
+}})();</script>
 <!--/tn-header-->'''
 
 
@@ -620,8 +804,10 @@ def build():
     assets = REPO / 'assets'
     assets.mkdir(exist_ok=True)
     css = hub.CSS.strip().removeprefix('<style>').removesuffix('</style>')
-    (assets / 'site.css').write_text(css.strip() + '\n' + EXTRA_CSS + DOCS_CSS, encoding='utf-8')
+    (assets / 'site.css').write_text(css.strip() + '\n' + EXTRA_CSS + DOCS_CSS + DOMAIN_CSS, encoding='utf-8')
     (assets / 'site.js').write_text(JS, encoding='utf-8')
+    (assets / 'domain-guide.js').write_text(DOMAIN_JS, encoding='utf-8')
+    domain_guides.build()
     build_root()
     build_docs()
     for slug in hub.ORDER:

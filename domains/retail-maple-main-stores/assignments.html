@@ -411,6 +411,7 @@ a.cval:hover { text-decoration: underline; }
 }
 </style>
 <style>
+.tn-bar .tn-nolabel .tn-lbl, .tn-bar .tn-nolabel .kbd { display: none; }
 .tn-btn[aria-current="page"] { background: #f1f1f3; color: #1f2023; border-color: #f1f1f3; }
 .tn-btn[aria-current="page"]:hover { background: #fff; }
 .tn-panel a[aria-current="page"] { background: #2b2c31; }
@@ -552,9 +553,10 @@ a.cval:hover { text-decoration: underline; }
         <span class="tn-word">TINITI<svg class="tn-lam" viewBox="0 0 20 20" aria-hidden="true"><path d="M1.6 20 10 1.5 18.4 20" fill="none" stroke="currentColor" stroke-width="3.6"/></svg>TE<span class="tn-gap"></span><svg class="tn-lam" viewBox="0 0 20 20" aria-hidden="true"><path d="M1.6 20 10 1.5 18.4 20" fill="none" stroke="currentColor" stroke-width="3.6"/></svg>I</span></a>
       <a class="tn-sub" href="index.html">Maple &amp; Main<sup>assignments</sup></a>
       <nav class="tn-acts" aria-label="Main">
-        <a class="tn-btn tn-plain" href="index.html"><svg class="i" aria-hidden="true"><use href="#tn-i-home"/></svg><span class="tn-lbl">Home</span></a>
+        <a class="tn-btn tn-plain" href="index.html" title="Home"><svg class="i" aria-hidden="true"><use href="#tn-i-home"/></svg><span class="tn-lbl">Home</span></a>
+        <a class="tn-btn tn-plain" href="domain.html" title="Domain guide"><svg class="i" aria-hidden="true"><use href="#tn-i-building"/></svg><span class="tn-lbl">Domain guide</span></a>
         <a class="tn-btn" href="assignments.html" aria-current="page"><svg class="i" aria-hidden="true"><use href="#tn-i-file"/></svg><span class="tn-lbl">Assignments</span></a>
-        <a class="tn-btn tn-plain" href="control-tower.html"><svg class="i" aria-hidden="true"><use href="#tn-i-bars"/></svg><span class="tn-lbl">Control Tower</span></a>
+        <a class="tn-btn tn-plain" href="control-tower.html" title="Control Tower"><svg class="i" aria-hidden="true"><use href="#tn-i-bars"/></svg><span class="tn-lbl">Control Tower</span></a>
         <details class="tn-menu"><summary class="tn-btn"><svg class="i" aria-hidden="true"><use href="#tn-i-grid"/></svg><span class="tn-lbl">Companies</span><svg class="i tn-caret" aria-hidden="true"><use href="#tn-i-down"/></svg></summary>
           <div class="tn-panel"><a href="../../index.html" style="--tn-dc:#f5d90a"><i></i>All companies<small>home</small></a><hr><a href="../healthcare-amerimed/assignments.html" style="--tn-dc:#2dd4bf"><i></i>AmeriMed Healthcare<small>Healthcare</small></a><a href="../bank-harborstone/assignments.html" style="--tn-dc:#3b82f6"><i></i>Harborstone Bank<small>Banking</small></a><a href="../brokerage-ridgeline/assignments.html" style="--tn-dc:#8b5cf6"><i></i>Ridgeline Securities<small>Brokerage</small></a><a href="../pharma-novacrest/assignments.html" style="--tn-dc:#ec4899"><i></i>Novacrest Pharmaceuticals<small>Pharma</small></a><a href="../oil-permian-ridge/assignments.html" style="--tn-dc:#f59e0b"><i></i>Permian Ridge Energy<small>Oil &amp; Gas</small></a><a href="../ecommerce-everyday-bazaar/assignments.html" style="--tn-dc:#6366f1"><i></i>Everyday Bazaar<small>E-commerce</small></a><a href="../retail-maple-main-stores/assignments.html" aria-current="page" style="--tn-dc:#ef4444"><i></i>Maple &amp; Main Stores<small>Retail</small></a><a href="../retail-supply-chain-maple-main/assignments.html" style="--tn-dc:#10b981"><i></i>Maple &amp; Main Supply Chain<small>Retail Supply Chain</small></a><a href="../retail-logistics-maple-main/assignments.html" style="--tn-dc:#06b6d4"><i></i>Maple &amp; Main Distribution<small>Retail Logistics</small></a></div></details>
         <a class="tn-btn tn-wide" href="#curriculum"><svg class="i" aria-hidden="true"><use href="#tn-i-layers"/></svg>Topics</a>
@@ -563,6 +565,19 @@ a.cval:hover { text-decoration: underline; }
       </nav>
     </div>
   </header>
+<script>(function () {
+  var acts = document.querySelector(".tn-bar .tn-acts");
+  if (!acts) return;
+  var order = ["Search", "Companies", "Home", "Control Tower", "AWS Control Tower", "Python", "Domain guide"];
+  var btns = [].slice.call(acts.querySelectorAll(".tn-btn")).filter(function (b) {
+    return b.querySelector(".tn-lbl") && b.getAttribute("aria-current") !== "page" && order.indexOf(b.querySelector(".tn-lbl").textContent.trim()) >= 0; })
+    .sort(function (a, b) { return order.indexOf(a.querySelector(".tn-lbl").textContent.trim()) - order.indexOf(b.querySelector(".tn-lbl").textContent.trim()); });
+  function fit() {
+    btns.forEach(function (b) { b.classList.remove("tn-nolabel"); });
+    for (var i = 0; i < btns.length && acts.scrollWidth > acts.clientWidth + 1; i++) btns[i].classList.add("tn-nolabel");
+  }
+  addEventListener("resize", fit); if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit); fit();
+})();</script>
 <!--/tn-header-->
 
   <section class="hero gutter" id="top">

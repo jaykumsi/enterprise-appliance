@@ -7,6 +7,17 @@
     r.dataset.theme = light ? "dark" : "light";
     try { localStorage.setItem("tinitiate-theme", r.dataset.theme); } catch (e) {}
   });
+  const acts = $(".tb-actions");
+  if (acts) {
+    const order = ["Companies", "Home", "Control Tower", "AWS Control Tower", "Python", "Assignments", "Domain guide"];
+    const btns = [...acts.querySelectorAll(".tb-btn")].filter(b => b.querySelector(".label") && b.getAttribute("aria-current") !== "page")
+      .sort((a, b) => order.indexOf(a.textContent.trim()) - order.indexOf(b.textContent.trim()));
+    const fit = () => {
+      btns.forEach(b => b.classList.remove("nolabel"));
+      for (const b of btns) { if (acts.scrollWidth <= acts.clientWidth + 1) break; b.classList.add("nolabel"); }
+    };
+    addEventListener("resize", fit); if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit); fit();
+  }
   const menu = $(".menu");
   if (menu) {
     document.addEventListener("click", e => { if (menu.open && !menu.contains(e.target)) menu.open = false; });
