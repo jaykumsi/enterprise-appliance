@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 T = Topic("XML", "35 · XML Processing", "python-libraries/xml",
           "Subtopics: creating and writing XML (ElementTree), reading XML with DOM (`xml.dom.minidom`) and with SAX "
@@ -685,3 +685,316 @@ def _():
             el.set("count", str(int(el.get("count")) + 1))
             el.set("total", f"{float(el.get('total')) + float(row['billed']):.2f}")
     print([(p.get("name"), p.get("count"), p.get("total")) for p in root])
+
+
+# ---------------- Expert ----------------
+@T.q(E, "XPath-style searching with namespaces", """
+Real healthcare XML (HL7 CDA, FHIR XML) uses **namespaces**. Parse the document below with ElementTree and, using a
+namespace map, return: the patient's name, every observation as `(code, value, unit)`, and only the observations
+with `interpretation="H"`. **Trap:** `root.find("patient")` returns `None` because the tag is really
+`{urn:hl7-org:v3}patient`.
+
+```python
+DOC = '''<ClinicalDocument xmlns="urn:hl7-org:v3" xmlns:am="https://amerimed.example/ext">
+  <patient><name><given>Aisha</given><family>Khan</family></name></patient>
+  <component>
+    <observation code="8867-4" interpretation="H"><value unit="bpm">104</value></observation>
+    <observation code="8310-5" interpretation="H"><value unit="degF">101.3</value></observation>
+    <observation code="8480-6"><value unit="mmHg">118</value><am:note>seated</am:note></observation>
+  </component>
+</ClinicalDocument>'''
+```
+
+Acceptance checks:
+
+```python
+import xml.etree.ElementTree as ET
+r = read_cda(DOC)
+assert r["name"] == "Aisha Khan"
+assert r["obs"] == [("8867-4", 104.0, "bpm"), ("8310-5", 101.3, "degF"), ("8480-6", 118.0, "mmHg")]
+assert r["high"] == ["8867-4", "8310-5"] and r["notes"] == ["seated"]
+assert ET.fromstring(DOC).find("patient") is None
+```""")
+def _():
+    import xml.etree.ElementTree as ET
+
+    DOC = '''<ClinicalDocument xmlns="urn:hl7-org:v3" xmlns:am="https://amerimed.example/ext">
+  <patient><name><given>Aisha</given><family>Khan</family></name></patient>
+  <component>
+    <observation code="8867-4" interpretation="H"><value unit="bpm">104</value></observation>
+    <observation code="8310-5" interpretation="H"><value unit="degF">101.3</value></observation>
+    <observation code="8480-6"><value unit="mmHg">118</value><am:note>seated</am:note></observation>
+  </component>
+</ClinicalDocument>'''
+
+    NS = {"v3": "urn:hl7-org:v3", "am": "https://amerimed.example/ext"}
+
+    def read_cda(text):
+        root = ET.fromstring(text)
+        name = root.find("v3:patient/v3:name", NS)
+        obs = [(o.get("code"), float(o.find("v3:value", NS).text), o.find("v3:value", NS).get("unit"))
+               for o in root.iterfind(".//v3:observation", NS)]
+        high = [o.get("code") for o in root.iterfind(".//v3:observation[@interpretation='H']", NS)]
+        notes = [n.text for n in root.iterfind(".//am:note", NS)]
+        full = f"{name.findtext('v3:given', namespaces=NS)} {name.findtext('v3:family', namespaces=NS)}"
+        return {"name": full, "obs": obs, "high": high, "notes": notes}
+
+    r = read_cda(DOC)
+    print(r)
+    assert r["name"] == "Aisha Khan"
+    assert r["obs"] == [("8867-4", 104.0, "bpm"), ("8310-5", 101.3, "degF"), ("8480-6", 118.0, "mmHg")]
+    assert r["high"] == ["8867-4", "8310-5"] and r["notes"] == ["seated"]
+    assert ET.fromstring(DOC).find("patient") is None
+
+
+@T.q(E, "Reading XML with SAX (streaming a large file)", """
+A nightly claims feed is a 50,000-claim XML file. Write a `xml.sax.ContentHandler` that streams it and computes, per
+payer, the claim count and total paid **without building a tree**, collecting text across multiple `characters()`
+calls (SAX may split text). Also count claims whose `<paid>` is missing. Then do the same with
+`ElementTree.iterparse`, calling `elem.clear()` to keep memory flat, and prove both give the same totals.
+
+`make_feed(path, n)` writes `<claims>` with one `<claim id="C-i"><payer>...</payer><paid>...</paid></claim>` per
+line for `i` in `range(n)`: payer is `["Medicare", "Aetna", "Cigna"][i % 3]`, paid is `i % 100`, and every claim
+with `i % 1000 == 0` has no `<paid>` element.
+
+Acceptance checks:
+
+```python
+make_feed("feed.xml", 50_000)
+a, b = with_sax("feed.xml"), with_iterparse("feed.xml")
+assert a == b
+assert a["Medicare"] == {"claims": 16667, "paid": 825033.0} and a["missing_paid"] == 50
+```""")
+def _():
+    import xml.sax
+    import xml.etree.ElementTree as ET
+
+    PAYERS = ["Medicare", "Aetna", "Cigna"]
+
+    def make_feed(path, n):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("<claims>\n")
+            for i in range(n):
+                paid = "" if i % 1000 == 0 else f"<paid>{i % 100}</paid>"
+                f.write(f'<claim id="C-{i}"><payer>{PAYERS[i % 3]}</payer>{paid}</claim>\n')
+            f.write("</claims>\n")
+
+    class ClaimHandler(xml.sax.ContentHandler):
+        def __init__(self):
+            super().__init__()
+            self.totals, self.missing = {}, 0
+            self.text, self.payer, self.paid = [], None, None
+
+        def startElement(self, name, attrs):
+            self.text = []
+            if name == "claim":
+                self.payer, self.paid = None, None
+
+        def characters(self, content):
+            self.text.append(content)  # may be called several times for one text node
+
+        def endElement(self, name):
+            value = "".join(self.text).strip()
+            if name == "payer":
+                self.payer = value
+            elif name == "paid":
+                self.paid = float(value)
+            elif name == "claim":
+                t = self.totals.setdefault(self.payer, {"claims": 0, "paid": 0.0})
+                t["claims"] += 1
+                if self.paid is None:
+                    self.missing += 1
+                else:
+                    t["paid"] += self.paid
+
+    def with_sax(path):
+        h = ClaimHandler()
+        xml.sax.parse(path, h)
+        return {**h.totals, "missing_paid": h.missing}
+
+    def with_iterparse(path):
+        totals, missing = {}, 0
+        for event, elem in ET.iterparse(path, events=("end",)):
+            if elem.tag == "claim":
+                payer, paid = elem.findtext("payer"), elem.findtext("paid")
+                t = totals.setdefault(payer, {"claims": 0, "paid": 0.0})
+                t["claims"] += 1
+                if paid is None:
+                    missing += 1
+                else:
+                    t["paid"] += float(paid)
+                elem.clear()  # free the finished element
+        return {**totals, "missing_paid": missing}
+
+    make_feed("feed.xml", 50_000)
+    a, b = with_sax("feed.xml"), with_iterparse("feed.xml")
+    print(a)
+    assert a == b
+    assert a["Medicare"] == {"claims": 16667, "paid": 825033.0} and a["missing_paid"] == 50
+
+
+@T.q(E, "Creating and writing XML (round trip with type information)", """
+Write `to_xml(table_name, rows)` that turns a list of dicts (e.g. ENCOUNTERS) into XML where each value keeps its
+type: `<charge type="float">180.0</charge>`, `<charge nil="true"/>` for `None`, ints as `type="int"`, and strings
+escaped automatically. Pretty-print with `ET.indent`. Write `from_xml(text)` that rebuilds identical dicts.
+Prove `from_xml(to_xml(...)) == rows` for ENCOUNTERS and for a row containing `<`, `&` and quotes.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+text = to_xml("encounters", ENCOUNTERS)
+assert '<charge nil="true" />' in text and '<charge type="float">180.0</charge>' in text
+assert from_xml(text) == ENCOUNTERS
+tricky = [{"note": 'BP < 120 & "stable"', "n": 3}]
+assert from_xml(to_xml("notes", tricky)) == tricky and "&lt; 120 &amp;" in to_xml("notes", tricky)
+```""")
+def _():
+    import xml.etree.ElementTree as ET
+    from amerimed import ENCOUNTERS
+
+    TYPES = {"int": int, "float": float, "str": str, "bool": lambda s: s == "True"}
+
+    def to_xml(table_name, rows):
+        root = ET.Element(table_name)
+        for row in rows:
+            r = ET.SubElement(root, "row")
+            for k, v in row.items():
+                el = ET.SubElement(r, k)
+                if v is None:
+                    el.set("nil", "true")
+                else:
+                    el.set("type", type(v).__name__)
+                    el.text = str(v)
+        ET.indent(root)
+        return ET.tostring(root, encoding="unicode")
+
+    def from_xml(text):
+        rows = []
+        for r in ET.fromstring(text):
+            row = {}
+            for el in r:
+                row[el.tag] = None if el.get("nil") == "true" else TYPES[el.get("type")](el.text or "")
+            rows.append(row)
+        return rows
+
+    text = to_xml("encounters", ENCOUNTERS)
+    print("\n".join(text.splitlines()[:10]))
+    assert '<charge nil="true" />' in text and '<charge type="float">180.0</charge>' in text
+    assert from_xml(text) == ENCOUNTERS
+    tricky = [{"note": 'BP < 120 & "stable"', "n": 3}]
+    assert from_xml(to_xml("notes", tricky)) == tricky and "&lt; 120 &amp;" in to_xml("notes", tricky)
+
+
+@T.q(E, "Reading XML with DOM (editing a document in place)", """
+Use `xml.dom.minidom` to **edit** an XML care plan in place: add a `<task>` after the last task, update an attribute
+(`status="done"` for the task with `id="t2"`), remove every `<task>` with `status="cancelled"`, and insert a comment.
+Then write it out with `toprettyxml` **without** the extra blank lines minidom adds when re-indenting existing text
+(strip whitespace-only text nodes first).
+
+```python
+PLAN = '''<carePlan patient="101">
+  <task id="t1" status="done">HbA1c test</task>
+  <task id="t2" status="open">Diet consult</task>
+  <task id="t3" status="cancelled">Eye exam</task>
+</carePlan>'''
+```
+
+Acceptance checks:
+
+```python
+out = edit_plan(PLAN)
+lines = [l for l in out.splitlines() if l.strip()]
+assert lines[1] == '<carePlan patient="101">'
+assert '<task id="t2" status="done">Diet consult</task>' in out and "t3" not in out
+assert '<task id="t4" status="open">Foot exam</task>' in out and "<!-- edited by nurse ann -->" in out
+assert all(l.strip() for l in out.splitlines()[:-1])
+```""")
+def _():
+    from xml.dom import minidom
+
+    PLAN = '''<carePlan patient="101">
+  <task id="t1" status="done">HbA1c test</task>
+  <task id="t2" status="open">Diet consult</task>
+  <task id="t3" status="cancelled">Eye exam</task>
+</carePlan>'''
+
+    def strip_whitespace(node):
+        for child in list(node.childNodes):
+            if child.nodeType == child.TEXT_NODE and not child.data.strip():
+                node.removeChild(child)
+            else:
+                strip_whitespace(child)
+
+    def edit_plan(text):
+        doc = minidom.parseString(text)
+        strip_whitespace(doc)
+        plan = doc.documentElement
+        for task in plan.getElementsByTagName("task"):
+            if task.getAttribute("id") == "t2":
+                task.setAttribute("status", "done")
+        for task in list(plan.getElementsByTagName("task")):
+            if task.getAttribute("status") == "cancelled":
+                plan.removeChild(task).unlink()
+        new = doc.createElement("task")
+        new.setAttribute("id", "t4")
+        new.setAttribute("status", "open")
+        new.appendChild(doc.createTextNode("Foot exam"))
+        plan.appendChild(new)
+        plan.insertBefore(doc.createComment(" edited by nurse ann "), plan.firstChild)
+        return doc.toprettyxml(indent="  ")
+
+    out = edit_plan(PLAN)
+    print(out)
+    lines = [l for l in out.splitlines() if l.strip()]
+    assert lines[1] == '<carePlan patient="101">'
+    assert '<task id="t2" status="done">Diet consult</task>' in out and "t3" not in out
+    assert '<task id="t4" status="open">Foot exam</task>' in out and "<!-- edited by nurse ann -->" in out
+    assert all(l.strip() for l in out.splitlines()[:-1])
+
+
+@T.q(E, "XML security (defusing untrusted XML)", """
+XML from outside AmeriMed is untrusted. Show the **"billion laughs"** entity-expansion attack in a *safe, tiny* form
+(3 levels, 10x each = 1,000 copies) and that Python's `xml.etree` expands it. Then write `safe_parse(text)` that
+refuses any document containing a `<!DOCTYPE` or `<!ENTITY` declaration **before** parsing (the same rule the
+`defusedxml` package enforces), and otherwise parses normally. Mention in a comment that `defusedxml.ElementTree` is the
+production choice.
+
+Acceptance checks:
+
+```python
+import xml.etree.ElementTree as ET
+bomb = make_bomb(levels=3, factor=10)
+assert len(ET.fromstring(bomb).text) == 1000 * len("lol")
+try:
+    safe_parse(bomb); raise AssertionError
+except ValueError:
+    pass
+assert safe_parse("<patient id='101'/>").get("id") == "101"
+```""")
+def _():
+    import re
+    import xml.etree.ElementTree as ET
+
+    def make_bomb(levels=3, factor=10):
+        ents = ['<!ENTITY lol0 "lol">']
+        for i in range(1, levels + 1):
+            ents.append(f'<!ENTITY lol{i} "{f"&lol{i - 1};" * factor}">')
+        return f'<?xml version="1.0"?><!DOCTYPE bomb [{"".join(ents)}]><bomb>&lol{levels};</bomb>'
+
+    def safe_parse(text):
+        # In production use defusedxml.ElementTree.fromstring, which blocks these and other XML attacks.
+        if re.search(r"<!\s*(DOCTYPE|ENTITY)", text, re.IGNORECASE):
+            raise ValueError("DTDs and entity declarations are not allowed")
+        return ET.fromstring(text)
+
+    bomb = make_bomb(levels=3, factor=10)
+    expanded = ET.fromstring(bomb).text
+    print(f"{len(bomb)} bytes of XML expanded to {len(expanded)} characters")
+    assert len(expanded) == 1000 * len("lol")
+    try:
+        safe_parse(bomb)
+        raise AssertionError
+    except ValueError as e:
+        print("ValueError:", e)
+    assert safe_parse("<patient id='101'/>").get("id") == "101"

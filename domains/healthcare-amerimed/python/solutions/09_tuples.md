@@ -956,3 +956,262 @@ Output:
 1004 OP follow up in 7 days
 1005 IP follow up in 14 days
 ```
+
+## Expert
+
+### TUP-E01 · Immutability
+
+A tuple is immutable, but the objects inside it may not be. Write `freeze(value)` that turns any nested structure of
+dicts, lists and sets into a deeply immutable, hashable equivalent (dict -> tuple of sorted `(key, value)` pairs,
+list -> tuple, set -> frozenset) so a patient record can be used as a dict key or set member. Show that
+`hash(("a", [1]))` fails and that two records with the same content but different key order freeze to the same value.
+
+Acceptance checks:
+
+```python
+from amerimed import PATIENTS
+f = freeze({"id": 101, "tags": ["x", "y"], "codes": {"I10"}, "addr": {"state": "TX"}})
+assert f == (("addr", (("state", "TX"),)), ("codes", frozenset({"I10"})), ("id", 101), ("tags", ("x", "y")))
+hash(f)
+assert freeze({"b": 1, "a": 2}) == freeze({"a": 2, "b": 1})
+assert len({freeze(p) for p in PATIENTS + PATIENTS[:3]}) == 8
+try:
+    hash(("a", [1])); raise AssertionError
+except TypeError:
+    pass
+```
+
+```python
+from amerimed import PATIENTS
+
+def freeze(value):
+    if isinstance(value, dict):
+        return tuple(sorted((k, freeze(v)) for k, v in value.items()))
+    if isinstance(value, (list, tuple)):
+        return tuple(freeze(v) for v in value)
+    if isinstance(value, (set, frozenset)):
+        return frozenset(freeze(v) for v in value)
+    return value
+
+f = freeze({"id": 101, "tags": ["x", "y"], "codes": {"I10"}, "addr": {"state": "TX"}})
+print(f, hash(f) is not None)
+assert f == (("addr", (("state", "TX"),)), ("codes", frozenset({"I10"})), ("id", 101), ("tags", ("x", "y")))
+assert freeze({"b": 1, "a": 2}) == freeze({"a": 2, "b": 1})
+assert len({freeze(p) for p in PATIENTS + PATIENTS[:3]}) == 8
+try:
+    hash(("a", [1]))
+    raise AssertionError
+except TypeError as e:
+    print("TypeError:", e)
+```
+
+Output:
+
+```text
+(('addr', (('state', 'TX'),)), ('codes', frozenset({'I10'})), ('id', 101), ('tags', ('x', 'y'))) True
+TypeError: unhashable type: 'list'
+```
+
+### TUP-E02 · Packing and unpacking
+
+Write `split_name(full)` that handles `"Maria Lopez"`, `"Dr. Priya Nair"`, `"Mary Ann de la Cruz"` and `"Cher"` using
+star-unpacking (`first, *middle, last = ...`): titles (`Dr.`, `Mr.`, `Ms.`, `Mrs.`) are separated, and lowercase
+particles (`de`, `la`, `van`, `von`, `da`) before the last word belong to the last name. Return a tuple
+`(title, first, middle, last)` with `""` for missing parts.
+
+Acceptance checks:
+
+```python
+assert split_name("Maria Lopez") == ("", "Maria", "", "Lopez")
+assert split_name("Dr. Priya Nair") == ("Dr.", "Priya", "", "Nair")
+assert split_name("Mary Ann de la Cruz") == ("", "Mary", "Ann", "de la Cruz")
+assert split_name("Cher") == ("", "Cher", "", "")
+assert split_name("  Dr.  Samuel   van Ortiz ") == ("Dr.", "Samuel", "", "van Ortiz")
+```
+
+```python
+TITLES = {"Dr.", "Mr.", "Ms.", "Mrs."}
+PARTICLES = {"de", "la", "van", "von", "da"}
+
+def split_name(full):
+    title, (first, *rest) = "", full.split()
+    if first in TITLES and rest:
+        title, (first, *rest) = first, rest
+    if not rest:
+        return title, first, "", ""
+    *middle, last = rest
+    last_parts = [last]
+    while middle and middle[-1] in PARTICLES:
+        *middle, particle = middle
+        last_parts.insert(0, particle)
+    return title, first, " ".join(middle), " ".join(last_parts)
+
+assert split_name("Maria Lopez") == ("", "Maria", "", "Lopez")
+assert split_name("Dr. Priya Nair") == ("Dr.", "Priya", "", "Nair")
+assert split_name("Mary Ann de la Cruz") == ("", "Mary", "Ann", "de la Cruz")
+assert split_name("Cher") == ("", "Cher", "", "")
+assert split_name("  Dr.  Samuel   van Ortiz ") == ("Dr.", "Samuel", "", "van Ortiz")
+for n in ["Dr. Priya Nair", "Mary Ann de la Cruz", "Cher"]:
+    print(split_name(n))
+```
+
+Output:
+
+```text
+('Dr.', 'Priya', '', 'Nair')
+('', 'Mary', 'Ann', 'de la Cruz')
+('', 'Cher', '', '')
+```
+
+### TUP-E03 · Tuples in lists and use cases (named records)
+
+Use `typing.NamedTuple` to define `Dx(encounter_id, code, description)` and build the list of all DIAGNOSES with their
+ICD-10 description. Then write `co_occurring(dx_list)` that returns a sorted list of `(code_a, code_b, count)` tuples
+for every pair of codes diagnosed in the **same encounter** (code_a < code_b). Tuples must be used as dict keys.
+
+Acceptance checks:
+
+```python
+dx = build_dx()
+assert dx[0] == Dx(1001, "E11.9", "Type 2 diabetes") and dx[0].description == "Type 2 diabetes"
+assert co_occurring(dx) == [("E11.9", "I10", 1)]
+extra = dx + [Dx(1002, "E11.9", "Type 2 diabetes"), Dx(1007, "E11.9", "Type 2 diabetes")]
+assert co_occurring(extra) == [("E11.9", "I10", 3)]
+```
+
+```python
+from itertools import combinations
+from typing import NamedTuple
+from amerimed import DIAGNOSES, ICD10_CODES
+
+class Dx(NamedTuple):
+    encounter_id: int
+    code: str
+    description: str
+
+def build_dx():
+    return [Dx(e, c, ICD10_CODES[c]) for e, c in DIAGNOSES]
+
+def co_occurring(dx_list):
+    by_enc = {}
+    for d in dx_list:
+        by_enc.setdefault(d.encounter_id, set()).add(d.code)
+    pairs = {}
+    for codes in by_enc.values():
+        for pair in combinations(sorted(codes), 2):
+            pairs[pair] = pairs.get(pair, 0) + 1
+    return sorted((a, b, n) for (a, b), n in pairs.items())
+
+dx = build_dx()
+assert dx[0] == Dx(1001, "E11.9", "Type 2 diabetes") and dx[0].description == "Type 2 diabetes"
+assert co_occurring(dx) == [("E11.9", "I10", 1)]
+extra = dx + [Dx(1002, "E11.9", "Type 2 diabetes"), Dx(1007, "E11.9", "Type 2 diabetes")]
+assert co_occurring(extra) == [("E11.9", "I10", 3)]
+print(dx[:2], co_occurring(extra))
+```
+
+Output:
+
+```text
+[Dx(encounter_id=1001, code='E11.9', description='Type 2 diabetes'), Dx(encounter_id=1002, code='I10', description='Hypertension')] [('E11.9', 'I10', 3)]
+```
+
+### TUP-E04 · Comparison and sorting of tuples
+
+Tuples compare element by element. Write `version_key(v)` that turns medical-device firmware versions such as
+`"2.10.1"`, `"2.9"`, `"2.10.0-beta"` into tuples so that `sorted` orders them correctly: numeric parts compare as ints,
+a missing part counts as 0, and a pre-release (`-beta`, `-rc1`) sorts **before** the same release. Also write
+`newest(devices)` returning the device with the highest version.
+
+Acceptance checks:
+
+```python
+vs = ["2.10.1", "2.9", "2.10.0-beta", "2.10", "2.10.0-rc1", "10.0", "2.9.0"]
+assert sorted(vs, key=version_key) == ["2.9", "2.9.0", "2.10.0-beta", "2.10.0-rc1", "2.10", "2.10.1", "10.0"]
+assert version_key("2.9") == version_key("2.9.0")
+assert newest({"pump-1": "2.9", "pump-2": "2.10.0-rc1", "monitor": "2.10"}) == "monitor"
+```
+
+```python
+def version_key(v):
+    release, _, pre = v.partition("-")
+    nums = tuple(int(p) for p in release.split("."))
+    nums += (0,) * (3 - len(nums))
+    return nums + ((0, pre) if pre else (1, ""))  # a pre-release sorts before the release
+
+def newest(devices):
+    return max(devices, key=lambda d: version_key(devices[d]))
+
+vs = ["2.10.1", "2.9", "2.10.0-beta", "2.10", "2.10.0-rc1", "10.0", "2.9.0"]
+print(sorted(vs, key=version_key))
+assert sorted(vs, key=version_key) == ["2.9", "2.9.0", "2.10.0-beta", "2.10.0-rc1", "2.10", "2.10.1", "10.0"]
+assert version_key("2.9") == version_key("2.9.0")
+assert newest({"pump-1": "2.9", "pump-2": "2.10.0-rc1", "monitor": "2.10"}) == "monitor"
+```
+
+Output:
+
+```text
+['2.9', '2.9.0', '2.10.0-beta', '2.10.0-rc1', '2.10', '2.10.1', '10.0']
+```
+
+### TUP-E05 · Nested tuples and slicing
+
+Represent a run-length encoded ECG rhythm strip as a tuple of `(label, count)` tuples, e.g.
+`(("N", 3), ("V", 1), ("N", 2))` for `NNNVNN`. Write `rle_encode(beats)`, `rle_decode(rle)` and `rle_slice(rle, start,
+stop)` that returns the RLE of `beats[start:stop]` **without decoding the whole strip** (walk the runs and cut the
+first and last overlapping run). Negative indices need not be supported.
+
+Acceptance checks:
+
+```python
+strip = "NNNVNNAAAN"
+rle = rle_encode(strip)
+assert rle == (("N", 3), ("V", 1), ("N", 2), ("A", 3), ("N", 1))
+assert rle_decode(rle) == strip and rle_encode("") == ()
+for a in range(len(strip) + 1):
+    for b in range(a, len(strip) + 2):
+        assert rle_decode(rle_slice(rle, a, b)) == strip[a:b], (a, b)
+assert rle_slice(rle, 2, 7) == (("N", 1), ("V", 1), ("N", 2), ("A", 1))
+```
+
+```python
+def rle_encode(beats):
+    out = []
+    for b in beats:
+        if out and out[-1][0] == b:
+            out[-1] = (b, out[-1][1] + 1)
+        else:
+            out.append((b, 1))
+    return tuple(out)
+
+def rle_decode(rle):
+    return "".join(label * n for label, n in rle)
+
+def rle_slice(rle, start, stop):
+    out, pos = [], 0
+    for label, n in rle:
+        lo, hi = max(start, pos), min(stop, pos + n)
+        if lo < hi:
+            out.append((label, hi - lo))
+        pos += n
+        if pos >= stop:
+            break
+    return tuple(out)
+
+strip = "NNNVNNAAAN"
+rle = rle_encode(strip)
+assert rle == (("N", 3), ("V", 1), ("N", 2), ("A", 3), ("N", 1))
+assert rle_decode(rle) == strip and rle_encode("") == ()
+for a in range(len(strip) + 1):
+    for b in range(a, len(strip) + 2):
+        assert rle_decode(rle_slice(rle, a, b)) == strip[a:b], (a, b)
+assert rle_slice(rle, 2, 7) == (("N", 1), ("V", 1), ("N", 2), ("A", 1))
+print(rle, rle_slice(rle, 2, 7))
+```
+
+Output:
+
+```text
+(('N', 3), ('V', 1), ('N', 2), ('A', 3), ('N', 1)) (('N', 1), ('V', 1), ('N', 2), ('A', 1))
+```

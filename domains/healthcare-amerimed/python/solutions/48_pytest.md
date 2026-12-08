@@ -27,6 +27,18 @@ def run_pytest(files, *args):
 
 
 AMERIMED_SRC = open(__file__.rsplit("solutions", 1)[0] + "amerimed.py", encoding="utf-8").read()
+
+
+def _pytest(*args):
+    """Helper used by the Expert answers: run pytest in a subprocess and return (exit_code, last summary line)."""
+    import re
+    import subprocess
+    import sys
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *args],
+                       capture_output=True, text=True)
+    lines = [l for l in r.stdout.strip().splitlines() if l.strip()]
+    summary = re.sub(r" in [\d.]+s.*$", "", lines[-1].strip("= ")) if lines else ""
+    return r.returncode, summary, r.stdout
 ```
 
 ## Beginner
@@ -955,4 +967,479 @@ Output:
 
 ```text
 1 passed
+```
+
+## Expert
+
+### PYT-E01 · Fixtures (scopes, factories and teardown order)
+
+Write a `conftest.py` with: a **session**-scoped `db` fixture that creates an in-memory-like SQLite file, loads
+ENCOUNTERS once and closes it at the end; a **function**-scoped `tx` fixture that wraps each test in a transaction and
+rolls it back (so tests can write without affecting each other); and a **factory** fixture `make_claim(**overrides)`.
+Write tests that insert rows through `tx` and prove the next test still sees the original 10 encounters. Record the
+setup/teardown order in a log file and check it.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+code, summary, _ = run_fixture_suite()
+assert code == 0 and summary == "4 passed"
+assert Path("fixture_log.txt").read_text().split() == ["db-setup", "tx-begin", "tx-rollback", "tx-begin", "tx-rollback",
+                                                      "tx-begin", "tx-rollback", "tx-begin", "tx-rollback", "db-teardown"]
+```
+
+```python
+import json
+    from pathlib import Path
+    from amerimed import ENCOUNTERS
+
+    Path("encounters.json").write_text(json.dumps(ENCOUNTERS))
+    Path("conftest.py").write_text('''import json
+import sqlite3
+import pytest
+
+LOG = open("fixture_log.txt", "w")
+
+
+@pytest.fixture(scope="session")
+def db(tmp_path_factory):
+    LOG.write("db-setup\\n")
+    conn = sqlite3.connect(tmp_path_factory.mktemp("db") / "amerimed.db", isolation_level=None)
+    conn.execute("CREATE TABLE encounters (encounter_id INTEGER PRIMARY KEY, patient_id INT, charge REAL)")
+    rows = json.load(open("encounters.json"))
+    conn.executemany("INSERT INTO encounters VALUES (?, ?, ?)",
+                     [(e["encounter_id"], e["patient_id"], e["charge"]) for e in rows])
+    yield conn
+    conn.close()
+    LOG.write("db-teardown\\n")
+    LOG.flush()
+
+
+@pytest.fixture
+def tx(db):
+    LOG.write("tx-begin\\n")
+    db.execute("BEGIN")
+    yield db
+    db.execute("ROLLBACK")
+    LOG.write("tx-rollback\\n")
+
+
+@pytest.fixture
+def make_claim():
+    def factory(**overrides):
+        return {"claim_id": "C-9000", "encounter_id": 1001, "payer": "Medicare", "billed": 100.0, "paid": 80.0,
+                "status": "Paid", **overrides}
+    return factory
+''')
+    Path("test_fixtures.py").write_text('''def count(conn):
+    return conn.execute("SELECT COUNT(*) FROM encounters").fetchone()[0]
+
+
+def test_insert_is_visible_inside_the_test(tx):
+    tx.execute("INSERT INTO encounters VALUES (2001, 101, 50.0)")
+    assert count(tx) == 11
+
+
+def test_previous_insert_was_rolled_back(tx):
+    assert count(tx) == 10
+
+
+def test_delete_everything(tx):
+    tx.execute("DELETE FROM encounters")
+    assert count(tx) == 0
+
+
+def test_factory(tx, make_claim):
+    c = make_claim(status="Denied", paid=0.0)
+    assert c["status"] == "Denied" and c["billed"] == 100.0 and count(tx) == 10
+''')
+
+    def run_fixture_suite():
+        return _pytest("test_fixtures.py")
+
+    code, summary, _ = run_fixture_suite()
+    print(code, summary)
+    print(Path("fixture_log.txt").read_text().split())
+    assert code == 0 and summary == "4 passed"
+    assert Path("fixture_log.txt").read_text().split() == ["db-setup", "tx-begin", "tx-rollback", "tx-begin",
+                                                          "tx-rollback", "tx-begin", "tx-rollback", "tx-begin",
+                                                          "tx-rollback", "db-teardown"]
+```
+
+Output:
+
+```text
+0 4 passed
+['db-setup', 'tx-begin', 'tx-rollback', 'tx-begin', 'tx-rollback', 'tx-begin', 'tx-rollback', 'tx-begin', 'tx-rollback', 'db-teardown']
+```
+
+### PYT-E02 · Parametrize (ids, indirect parametrization and generated cases)
+
+Test a `bp_category(systolic, diastolic)` function with `pytest.mark.parametrize` using: readable `ids=` for each
+case, `pytest.param(..., marks=pytest.mark.xfail(reason=...))` for a known-wrong boundary, **stacked** parametrize
+decorators to test every combination of two lists, and `pytest_generate_tests` in `conftest.py` that generates one test
+per VITALS row (id = `"<patient_id>-<date>"`). Check the collected test ids with `--collect-only -q`.
+
+Acceptance checks:
+
+```python
+code, summary, out = run_param_suite()
+assert code == 0 and summary == "16 passed, 1 xfailed"
+assert "test_table[stage2-diastolic]" in out and "test_vitals_row[106-2024-03-01]" in out
+```
+
+```python
+import shutil
+    from pathlib import Path
+    import amerimed
+
+    shutil.copy(amerimed.__file__, "amerimed.py")
+    Path("vitals_rules.py").write_text('''def bp_category(s, d):
+    if s > 180 or d > 120:
+        return "Crisis"
+    if s >= 140 or d >= 90:
+        return "Stage 2"
+    if s >= 130 or d >= 80:
+        return "Stage 1"
+    return "Elevated" if s >= 120 else "Normal"
+''')
+    Path("conftest.py").write_text('''from amerimed import VITALS
+
+
+def pytest_generate_tests(metafunc):
+    if "vital" in metafunc.fixturenames:
+        metafunc.parametrize("vital", VITALS, ids=[f"{v['patient_id']}-{v['date']}" for v in VITALS])
+''')
+    Path("test_params.py").write_text('''import pytest
+from vitals_rules import bp_category
+
+
+@pytest.mark.parametrize("s, d, expected", [
+    (118, 76, "Normal"),
+    (125, 79, "Elevated"),
+    (135, 70, "Stage 1"),
+    (120, 95, "Stage 2"),
+    pytest.param(180, 110, "Crisis", marks=pytest.mark.xfail(reason="AHA crisis starts above 180, not at 180")),
+], ids=["normal", "elevated", "stage1-systolic", "stage2-diastolic", "crisis-boundary"])
+def test_table(s, d, expected):
+    assert bp_category(s, d) == expected
+
+
+@pytest.mark.parametrize("s", [100, 119])
+@pytest.mark.parametrize("d", [60, 79])
+def test_low_combinations_are_normal(s, d):
+    assert bp_category(s, d) == "Normal"
+
+
+def test_vitals_row(vital):
+    assert bp_category(vital["systolic"], vital["diastolic"]) in {"Normal", "Elevated", "Stage 1", "Stage 2", "Crisis"}
+''')
+
+    def run_param_suite():
+        code, summary, _ = _pytest("test_params.py")
+        _, _, listing = _pytest("--collect-only", "test_params.py")
+        return code, summary, listing
+
+    code, summary, out = run_param_suite()
+    print(code, summary)
+    assert code == 0 and summary == "16 passed, 1 xfailed"
+    assert "test_table[stage2-diastolic]" in out and "test_vitals_row[106-2024-03-01]" in out
+```
+
+Output:
+
+```text
+0 16 passed, 1 xfailed
+```
+
+### PYT-E03 · monkeypatch, capsys and caplog (testing code with side effects)
+
+`daily_report()` reads `AMERIMED_ENV` from the environment, gets today's date from `datetime.date.today()`, prints a
+summary, logs a warning when there are open encounters, and writes `report_<date>.txt` into the current folder. Test it
+**without** touching the real environment, clock or folder: `monkeypatch.setenv`, `monkeypatch.chdir(tmp_path)`,
+monkeypatching the module's `date` with a fake class, `capsys.readouterr()` for stdout and `caplog` for the warning.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+code, summary, _ = run_side_effect_suite()
+assert code == 0 and summary == "3 passed"
+assert not list(Path(".").glob("report_*.txt"))       # nothing written outside tmp_path
+```
+
+```python
+import shutil
+    from pathlib import Path
+    import amerimed
+
+    shutil.copy(amerimed.__file__, "amerimed.py")
+    Path("reports.py").write_text('''import logging
+import os
+from datetime import date
+from amerimed import ENCOUNTERS
+
+log = logging.getLogger("amerimed.reports")
+
+
+def daily_report():
+    env = os.environ.get("AMERIMED_ENV", "dev")
+    today = date.today()
+    open_count = sum(e["status"] == "Open" for e in ENCOUNTERS)
+    if open_count:
+        log.warning("%d encounters still open", open_count)
+    text = f"[{env}] {today:%Y-%m-%d}: {len(ENCOUNTERS)} encounters, {open_count} open"
+    print(text)
+    with open(f"report_{today:%Y%m%d}.txt", "w") as f:
+        f.write(text)
+    return text
+''')
+    Path("test_reports.py").write_text('''import datetime
+import logging
+import reports
+
+
+class FakeDate(datetime.date):
+    @classmethod
+    def today(cls):
+        return cls(2024, 4, 1)
+
+
+def setup(monkeypatch, tmp_path, env="prod"):
+    monkeypatch.setenv("AMERIMED_ENV", env)
+    monkeypatch.setattr(reports, "date", FakeDate)
+    monkeypatch.chdir(tmp_path)
+
+
+def test_prints_summary(monkeypatch, tmp_path, capsys):
+    setup(monkeypatch, tmp_path)
+    reports.daily_report()
+    assert capsys.readouterr().out == "[prod] 2024-04-01: 10 encounters, 3 open\\n"
+
+
+def test_writes_file_in_tmp(monkeypatch, tmp_path):
+    setup(monkeypatch, tmp_path, env="test")
+    reports.daily_report()
+    assert (tmp_path / "report_20240401.txt").read_text().startswith("[test]")
+
+
+def test_logs_warning(monkeypatch, tmp_path, caplog):
+    setup(monkeypatch, tmp_path)
+    with caplog.at_level(logging.WARNING, logger="amerimed.reports"):
+        reports.daily_report()
+    assert caplog.records[0].getMessage() == "3 encounters still open"
+''')
+
+    def run_side_effect_suite():
+        return _pytest("test_reports.py")
+
+    code, summary, _ = run_side_effect_suite()
+    print(code, summary)
+    assert code == 0 and summary == "3 passed"
+    assert not list(Path(".").glob("report_*.txt"))
+```
+
+Output:
+
+```text
+0 3 passed
+```
+
+### PYT-E04 · Marks and conftest.py (custom marks, options and selection)
+
+Add a custom `--run-slow` command-line option in `conftest.py` (`pytest_addoption`) so tests marked
+`@pytest.mark.slow` are **skipped by default** (`pytest_collection_modifyitems`), register the `slow` and `db` markers
+in `pytest.ini` with `--strict-markers` (a typo in a marker must fail), and select tests with `-m "db and not slow"`.
+Report the summaries of four runs.
+
+Acceptance checks:
+
+```python
+r = run_mark_suite()
+assert r["default"] == "2 passed, 1 skipped"
+assert r["run_slow"] == "3 passed"
+assert r["db_not_slow"] == "1 passed, 2 deselected"
+assert r["typo"][0] != 0 and "'sloww' not found" in r["typo"][1]
+```
+
+```python
+from pathlib import Path
+
+    Path("pytest.ini").write_text("[pytest]\naddopts = --strict-markers\nmarkers =\n"
+                                  "    slow: takes a long time (run with --run-slow)\n    db: needs the database\n")
+    Path("conftest.py").write_text('''import pytest
+
+
+def pytest_addoption(parser):
+    parser.addoption("--run-slow", action="store_true", help="also run tests marked slow")
+
+
+def pytest_collection_modifyitems(config, items):
+    if config.getoption("--run-slow"):
+        return
+    skip = pytest.mark.skip(reason="needs --run-slow")
+    for item in items:
+        if "slow" in item.keywords:
+            item.add_marker(skip)
+''')
+    Path("test_marks.py").write_text('''import pytest
+
+
+@pytest.mark.db
+def test_db_lookup():
+    assert True
+
+
+@pytest.mark.db
+@pytest.mark.slow
+def test_full_reindex():
+    assert True
+
+
+def test_pure_function():
+    assert 1 + 1 == 2
+''')
+
+    def run_mark_suite():
+        r = {"default": _pytest("test_marks.py")[1],
+             "run_slow": _pytest("test_marks.py", "--run-slow")[1],
+             "db_not_slow": _pytest("test_marks.py", "-m", "db and not slow")[1]}
+        Path("test_typo.py").write_text("import pytest\n\n@pytest.mark.sloww\ndef test_x():\n    pass\n")
+        code, _, out = _pytest("test_typo.py")
+        r["typo"] = (code, out)
+        Path("test_typo.py").unlink()
+        return r
+
+    r = run_mark_suite()
+    print({k: v if k != "typo" else v[0] for k, v in r.items()})
+    assert r["default"] == "2 passed, 1 skipped"
+    assert r["run_slow"] == "3 passed"
+    assert r["db_not_slow"] == "1 passed, 2 deselected"
+    assert r["typo"][0] != 0 and "'sloww' not found" in r["typo"][1]
+```
+
+Output:
+
+```text
+{'default': '2 passed, 1 skipped', 'run_slow': '3 passed', 'db_not_slow': '1 passed, 2 deselected', 'typo': 2}
+```
+
+### PYT-E05 · Mocking APIs (pytest-style mocks and coverage of error paths)
+
+`ClaimSubmitter.submit(claim)` posts to a payer API with `requests.post`, returns the payer's claim number, raises
+`PayerRejected` on HTTP 4xx (with the payer's message) and retries **once** on `requests.Timeout`. Write pytest tests
+that monkeypatch `requests.post` with small fake functions (no network, no extra libraries), covering: success,
+4xx rejection message, one timeout then success, two timeouts (raises), and assert the exact JSON payload sent. Use
+`pytest.raises(..., match=...)`.
+
+Acceptance checks:
+
+```python
+code, summary, _ = run_api_suite()
+assert code == 0 and summary == "5 passed"
+```
+
+```python
+from pathlib import Path
+
+    Path("submitter.py").write_text('''import requests
+
+
+class PayerRejected(Exception):
+    pass
+
+
+class ClaimSubmitter:
+    def __init__(self, url="https://payer.example/claims"):
+        self.url = url
+
+    def submit(self, claim):
+        payload = {"id": claim["claim_id"], "amount": claim["billed"], "payer": claim["payer"]}
+        for attempt in (1, 2):
+            try:
+                r = requests.post(self.url, json=payload, timeout=5)
+                break
+            except requests.Timeout:
+                if attempt == 2:
+                    raise
+        if 400 <= r.status_code < 500:
+            raise PayerRejected(r.json()["message"])
+        r.raise_for_status()
+        return r.json()["claim_number"]
+''')
+    Path("test_submitter.py").write_text('''import pytest
+import requests
+import submitter
+
+CLAIM = {"claim_id": "C-5001", "billed": 180.0, "payer": "Medicare"}
+
+
+class FakeResponse:
+    def __init__(self, status, body):
+        self.status_code, self._body = status, body
+
+    def json(self):
+        return self._body
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(self.status_code)
+
+
+def fake_post(responses, calls):
+    def post(url, json, timeout):
+        calls.append(json)
+        outcome = responses.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+    return post
+
+
+def test_success_and_payload(monkeypatch):
+    calls = []
+    monkeypatch.setattr(submitter.requests, "post", fake_post([FakeResponse(200, {"claim_number": "MC-1"})], calls))
+    assert submitter.ClaimSubmitter().submit(CLAIM) == "MC-1"
+    assert calls == [{"id": "C-5001", "amount": 180.0, "payer": "Medicare"}]
+
+
+def test_rejection_message(monkeypatch):
+    monkeypatch.setattr(submitter.requests, "post",
+                        fake_post([FakeResponse(422, {"message": "member not found"})], []))
+    with pytest.raises(submitter.PayerRejected, match="member not found"):
+        submitter.ClaimSubmitter().submit(CLAIM)
+
+
+def test_one_timeout_then_success(monkeypatch):
+    calls = []
+    monkeypatch.setattr(submitter.requests, "post",
+                        fake_post([requests.Timeout(), FakeResponse(200, {"claim_number": "MC-2"})], calls))
+    assert submitter.ClaimSubmitter().submit(CLAIM) == "MC-2" and len(calls) == 2
+
+
+def test_two_timeouts_raise(monkeypatch):
+    monkeypatch.setattr(submitter.requests, "post", fake_post([requests.Timeout(), requests.Timeout()], []))
+    with pytest.raises(requests.Timeout):
+        submitter.ClaimSubmitter().submit(CLAIM)
+
+
+def test_server_error_is_not_a_rejection(monkeypatch):
+    monkeypatch.setattr(submitter.requests, "post", fake_post([FakeResponse(503, {})], []))
+    with pytest.raises(requests.HTTPError):
+        submitter.ClaimSubmitter().submit(CLAIM)
+''')
+
+    def run_api_suite():
+        return _pytest("test_submitter.py")
+
+    code, summary, _ = run_api_suite()
+    print(code, summary)
+    assert code == 0 and summary == "5 passed"
+```
+
+Output:
+
+```text
+0 5 passed
 ```

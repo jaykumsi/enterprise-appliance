@@ -1182,3 +1182,301 @@ Output:
 1009 Emergency 64 ER Obs
 1010 Outpatient 31 none
 ```
+
+## Expert
+
+### COND-E01 · if-elif-else (business rules)
+
+Write `adjudicate(claim, encounter, patient)` that returns `(decision, reason)` for a claim, applying the rules **in
+this order** (the first rule that fires wins):
+1. encounter missing -> `("REJECT", "no encounter")`
+2. claim payer differs from the patient's insurance -> `("REJECT", "payer mismatch")`
+3. billed differs from the encounter charge by more than 1 cent -> `("REVIEW", "amount mismatch")`
+4. encounter status is `Open` -> `("PEND", "encounter open")`
+5. billed > 5000 and payer is not Medicare -> `("REVIEW", "high value")`
+6. otherwise -> `("APPROVE", "ok")`
+Run it on every claim.
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS, ENCOUNTERS, PATIENTS
+enc = {e["encounter_id"]: e for e in ENCOUNTERS}
+pat = {p["patient_id"]: p for p in PATIENTS}
+def run(c):
+    e = enc.get(c["encounter_id"])
+    return adjudicate(c, e, pat[e["patient_id"]] if e else None)
+assert [run(c)[0] for c in CLAIMS] == ["APPROVE", "REVIEW", "APPROVE", "APPROVE", "PEND", "APPROVE", "APPROVE", "APPROVE"]
+assert run({**CLAIMS[0], "encounter_id": 9999}) == ("REJECT", "no encounter")
+assert run({**CLAIMS[0], "payer": "Aetna"}) == ("REJECT", "payer mismatch")
+assert run({**CLAIMS[0], "billed": 181.0}) == ("REVIEW", "amount mismatch")
+```
+
+```python
+from amerimed import CLAIMS, ENCOUNTERS, PATIENTS
+
+def adjudicate(claim, encounter, patient):
+    if encounter is None:
+        return "REJECT", "no encounter"
+    elif claim["payer"] != patient["insurance"]:
+        return "REJECT", "payer mismatch"
+    elif encounter["charge"] is None or abs(claim["billed"] - encounter["charge"]) > 0.01:
+        return "REVIEW", "amount mismatch"
+    elif encounter["status"] == "Open":
+        return "PEND", "encounter open"
+    elif claim["billed"] > 5000 and claim["payer"] != "Medicare":
+        return "REVIEW", "high value"
+    else:
+        return "APPROVE", "ok"
+
+enc = {e["encounter_id"]: e for e in ENCOUNTERS}
+pat = {p["patient_id"]: p for p in PATIENTS}
+
+def run(c):
+    e = enc.get(c["encounter_id"])
+    return adjudicate(c, e, pat[e["patient_id"]] if e else None)
+
+assert [run(c)[0] for c in CLAIMS] == ["APPROVE", "REVIEW", "APPROVE", "APPROVE", "PEND", "APPROVE", "APPROVE",
+                                       "APPROVE"]
+assert run({**CLAIMS[0], "encounter_id": 9999}) == ("REJECT", "no encounter")
+assert run({**CLAIMS[0], "payer": "Aetna"}) == ("REJECT", "payer mismatch")
+assert run({**CLAIMS[0], "billed": 181.0}) == ("REVIEW", "amount mismatch")
+for c in CLAIMS:
+    print(c["claim_id"], *run(c))
+```
+
+Output:
+
+```text
+C-5001 APPROVE ok
+C-5002 REVIEW high value
+C-5003 APPROVE ok
+C-5004 APPROVE ok
+C-5005 PEND encounter open
+C-5006 APPROVE ok
+C-5007 APPROVE ok
+C-5008 APPROVE ok
+```
+
+### COND-E02 · Nested if
+
+Write `bp_category(systolic, diastolic)` following the American Heart Association table, where the **higher** category
+of the two numbers wins: Normal (<120 and <80), Elevated (120-129 and <80), Stage 1 (130-139 or 80-89),
+Stage 2 (>=140 or >=90), Crisis (>180 and/or >120). Invalid readings (non-positive, or diastolic >= systolic) raise
+`ValueError`. Then count categories across VITALS.
+
+Acceptance checks:
+
+```python
+from amerimed import VITALS
+assert bp_category(118, 76) == "Normal" and bp_category(125, 79) == "Elevated"
+assert bp_category(125, 85) == "Stage 1" and bp_category(128, 82) == "Stage 1"
+assert bp_category(141, 70) == "Stage 2" and bp_category(185, 100) == "Crisis" and bp_category(150, 121) == "Crisis"
+for bad in ((0, 70), (80, 90)):
+    try:
+        bp_category(*bad); raise AssertionError
+    except ValueError:
+        pass
+from collections import Counter
+assert Counter(bp_category(v["systolic"], v["diastolic"]) for v in VITALS) == {"Stage 1": 3, "Stage 2": 3, "Normal": 2}
+```
+
+```python
+from collections import Counter
+from amerimed import VITALS
+
+def bp_category(systolic, diastolic):
+    if systolic <= 0 or diastolic <= 0 or diastolic >= systolic:
+        raise ValueError(f"invalid reading {systolic}/{diastolic}")
+    if systolic > 180 or diastolic > 120:
+        return "Crisis"
+    if systolic >= 140 or diastolic >= 90:
+        return "Stage 2"
+    if systolic >= 130 or diastolic >= 80:
+        return "Stage 1"
+    if systolic >= 120:
+        return "Elevated"
+    return "Normal"
+
+assert bp_category(118, 76) == "Normal" and bp_category(125, 79) == "Elevated"
+assert bp_category(125, 85) == "Stage 1" and bp_category(128, 82) == "Stage 1"
+assert bp_category(141, 70) == "Stage 2" and bp_category(185, 100) == "Crisis" and bp_category(150, 121) == "Crisis"
+for bad in ((0, 70), (80, 90)):
+    try:
+        bp_category(*bad)
+        raise AssertionError
+    except ValueError as e:
+        print(e)
+counts = Counter(bp_category(v["systolic"], v["diastolic"]) for v in VITALS)
+assert counts == {"Stage 1": 3, "Stage 2": 3, "Normal": 2}
+print(counts)
+```
+
+Output:
+
+```text
+invalid reading 0/70
+invalid reading 80/90
+Counter({'Stage 1': 3, 'Stage 2': 3, 'Normal': 2})
+```
+
+### COND-E03 · Short-hand if and logical operators
+
+Write `priority(enc, claims_by_enc, today="2024-04-01")` that returns a work-queue score for an encounter using only
+conditional expressions and `and`/`or` (no `if` statements): +50 if status is Open, +30 if its claim is Denied,
++20 if it has no claim at all, +10 if charge is missing, +1 for every full 7 days since the encounter date
+(string dates, compare with `datetime.date.fromisoformat`). Return encounter ids ordered by score descending, then id.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS, CLAIMS
+by_enc = {c["encounter_id"]: c for c in CLAIMS}
+scores = {e["encounter_id"]: priority(e, by_enc) for e in ENCOUNTERS}
+assert scores[1010] == 50 + 20 + 10 + 1 and scores[1008] == 50 + 20 + 3
+assert scores[1003] == 30 + 11 and scores[1001] == 12
+assert queue(ENCOUNTERS, by_enc)[:3] == [1010, 1008, 1005]
+```
+
+```python
+from datetime import date
+from amerimed import ENCOUNTERS, CLAIMS
+
+def priority(enc, claims_by_enc, today="2024-04-01"):
+    claim = claims_by_enc.get(enc["encounter_id"])
+    age_weeks = (date.fromisoformat(today) - date.fromisoformat(enc["date"])).days // 7
+    return ((50 if enc["status"] == "Open" else 0)
+            + (30 if claim and claim["status"] == "Denied" else 0)
+            + (20 if claim is None else 0)
+            + (10 if enc["charge"] is None else 0)
+            + age_weeks)
+
+def queue(encounters, claims_by_enc):
+    return [e["encounter_id"] for e in
+            sorted(encounters, key=lambda e: (-priority(e, claims_by_enc), e["encounter_id"]))]
+
+by_enc = {c["encounter_id"]: c for c in CLAIMS}
+scores = {e["encounter_id"]: priority(e, by_enc) for e in ENCOUNTERS}
+assert scores[1010] == 50 + 20 + 10 + 1 and scores[1008] == 50 + 20 + 3
+assert scores[1003] == 30 + 11 and scores[1001] == 12
+assert queue(ENCOUNTERS, by_enc)[:3] == [1010, 1008, 1005]
+print(scores)
+print(queue(ENCOUNTERS, by_enc))
+```
+
+Output:
+
+```text
+{1001: 12, 1002: 11, 1003: 41, 1004: 8, 1005: 57, 1006: 5, 1007: 4, 1008: 73, 1009: 32, 1010: 81}
+[1010, 1008, 1005, 1003, 1009, 1001, 1002, 1004, 1006, 1007]
+```
+
+### COND-E04 · if-else (dispatch tables)
+
+A long `if/elif` chain that maps an encounter type to a handler is hard to maintain. Write `route(encounter)` that
+uses a dict of handler functions instead: Emergency -> `"ER triage desk"`, Inpatient -> `"Bed management"` (or
+`"Bed management (discharge)"` when status is Closed), Outpatient -> `"Front desk"`. Unknown types fall back to
+`"Manual review: <type>"` via `dict.get`. Prove it matches the `if/elif` version on every ENCOUNTERS row and on an
+unknown type.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+assert all(route(e) == route_if(e) for e in ENCOUNTERS + [{"type": "Telehealth", "status": "Open"}])
+assert route(ENCOUNTERS[1]) == "Bed management (discharge)" and route(ENCOUNTERS[4]) == "Bed management"
+assert route({"type": "Telehealth", "status": "Open"}) == "Manual review: Telehealth"
+```
+
+```python
+from amerimed import ENCOUNTERS
+
+def route_if(e):
+    if e["type"] == "Emergency":
+        return "ER triage desk"
+    elif e["type"] == "Inpatient":
+        return "Bed management (discharge)" if e["status"] == "Closed" else "Bed management"
+    elif e["type"] == "Outpatient":
+        return "Front desk"
+    else:
+        return f"Manual review: {e['type']}"
+
+HANDLERS = {
+    "Emergency": lambda e: "ER triage desk",
+    "Inpatient": lambda e: "Bed management" + (" (discharge)" if e["status"] == "Closed" else ""),
+    "Outpatient": lambda e: "Front desk",
+}
+
+def route(e):
+    return HANDLERS.get(e["type"], lambda e: f"Manual review: {e['type']}")(e)
+
+assert all(route(e) == route_if(e) for e in ENCOUNTERS + [{"type": "Telehealth", "status": "Open"}])
+assert route(ENCOUNTERS[1]) == "Bed management (discharge)" and route(ENCOUNTERS[4]) == "Bed management"
+assert route({"type": "Telehealth", "status": "Open"}) == "Manual review: Telehealth"
+for e in ENCOUNTERS[:5]:
+    print(e["encounter_id"], route(e))
+```
+
+Output:
+
+```text
+1001 Front desk
+1002 Bed management (discharge)
+1003 ER triage desk
+1004 Front desk
+1005 Bed management
+```
+
+### COND-E05 · Logical operators in conditions (match/case)
+
+Python 3.10 added structural pattern matching. Write `describe(event)` with `match`/`case` for these event shapes and
+return a sentence:
+`{"kind": "admit", "patient": id, "ward": w}`, `{"kind": "transfer", "patient": id, "from": a, "to": b}` (if `a == b`
+say "no move"), `{"kind": "vitals", "patient": id, "systolic": s}` with a guard for s >= 160 ("critical"),
+`("discharge", id)` tuples, and anything else -> `"unknown event"`.
+
+Acceptance checks:
+
+```python
+assert describe({"kind": "admit", "patient": 104, "ward": "Surgery"}) == "104 admitted to Surgery"
+assert describe({"kind": "transfer", "patient": 104, "from": "ER", "to": "ICU"}) == "104 moved ER -> ICU"
+assert describe({"kind": "transfer", "patient": 104, "from": "ER", "to": "ER"}) == "104 no move"
+assert describe({"kind": "vitals", "patient": 106, "systolic": 165}) == "106 critical BP 165"
+assert describe({"kind": "vitals", "patient": 101, "systolic": 128}) == "101 BP 128"
+assert describe(("discharge", 102)) == "102 discharged"
+assert describe(["discharge", 102, "extra"]) == "unknown event" and describe(None) == "unknown event"
+```
+
+```python
+def describe(event):
+    match event:
+        case {"kind": "admit", "patient": pid, "ward": ward}:
+            return f"{pid} admitted to {ward}"
+        case {"kind": "transfer", "patient": pid, "from": a, "to": b} if a == b:
+            return f"{pid} no move"
+        case {"kind": "transfer", "patient": pid, "from": a, "to": b}:
+            return f"{pid} moved {a} -> {b}"
+        case {"kind": "vitals", "patient": pid, "systolic": int(s)} if s >= 160:
+            return f"{pid} critical BP {s}"
+        case {"kind": "vitals", "patient": pid, "systolic": s}:
+            return f"{pid} BP {s}"
+        case ("discharge", pid):
+            return f"{pid} discharged"
+        case _:
+            return "unknown event"
+
+assert describe({"kind": "admit", "patient": 104, "ward": "Surgery"}) == "104 admitted to Surgery"
+assert describe({"kind": "transfer", "patient": 104, "from": "ER", "to": "ICU"}) == "104 moved ER -> ICU"
+assert describe({"kind": "transfer", "patient": 104, "from": "ER", "to": "ER"}) == "104 no move"
+assert describe({"kind": "vitals", "patient": 106, "systolic": 165}) == "106 critical BP 165"
+assert describe({"kind": "vitals", "patient": 101, "systolic": 128}) == "101 BP 128"
+assert describe(("discharge", 102)) == "102 discharged"
+assert describe(["discharge", 102, "extra"]) == "unknown event" and describe(None) == "unknown event"
+print(describe(("discharge", 102)))
+```
+
+Output:
+
+```text
+102 discharged
+```

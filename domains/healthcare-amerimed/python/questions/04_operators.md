@@ -218,3 +218,97 @@ amount descending. Print the order.
 
 Show a subtle `+=` bug with tuples holding lists: `t = ([],)`; run `t[0] += [1]` inside try/except, print the exception
 AND the tuple afterwards, and explain in a comment why the list was changed even though an error was raised.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### OPS-E01 · Bitwise operators
+
+Patient alerts are stored as bit flags in one int: `ALLERGY=1, FALL_RISK=2, DNR=4, ISOLATION=8, DIABETIC=16`.
+Write `encode(names)`, `decode(mask)` (names in flag order), `add(mask, name)`, `remove(mask, name)`,
+`toggle(mask, name)` and `has_all(mask, *names)` using only `| & ^ ~ <<` (no strings or sets inside the functions
+except for name lookups). `remove` of a flag that is not set must leave the mask unchanged.
+
+Acceptance checks:
+
+```python
+m = encode(["DNR", "ALLERGY"])
+assert m == 5 and decode(m) == ["ALLERGY", "DNR"]
+assert remove(m, "FALL_RISK") == 5 and remove(m, "DNR") == 1
+assert toggle(toggle(m, "DIABETIC"), "DIABETIC") == m
+assert has_all(add(m, "ISOLATION"), "DNR", "ISOLATION") and not has_all(m, "DNR", "ISOLATION")
+assert decode(encode([])) == [] and decode(31) == ["ALLERGY", "FALL_RISK", "DNR", "ISOLATION", "DIABETIC"]
+```
+
+### OPS-E02 · Identity and membership operators
+
+Explain with code why `is` must never be used to compare values. Write `audit(pairs)` that, for each `(a, b)`, returns
+`(a == b, a is b)`, and use it to show: two equal lists are `==` but not `is`; `None` must be compared with `is`;
+an object whose `__eq__` always returns True fools `==` but not `is`. Then write `find_index(items, target)` that
+uses identity first and equality second, and does not get fooled by `float("nan")` (which is not equal to itself).
+
+Acceptance checks:
+
+```python
+a = [1, 2]
+assert audit([(a, [1, 2]), (a, a)]) == [(True, False), (True, True)]
+class Liar:
+    def __eq__(self, other): return True
+assert audit([(Liar(), None)]) == [(True, False)]
+nan = float("nan")
+assert find_index([1.0, nan, 3.0], nan) == 1 and [nan].index(nan) == 0
+assert find_index([1.0, float("nan")], float("nan")) == -1
+assert find_index(["x", "y"], "y") == 1
+```
+
+### OPS-E03 · Arithmetic operators
+
+Medication doses are split into pills. Write `dispense(dose_mg, days, strengths)` that returns how many pills of each
+strength are needed per day (fewest pills, greedy from the largest strength, using `//` and `%`), the total pills for
+the course and the leftover mg per day that cannot be made (if any). Apply it to every PRESCRIPTIONS row with
+`strengths = [500, 250, 100, 20, 10, 5]`.
+
+Acceptance checks:
+
+```python
+assert dispense(500, 90, [500, 250, 100, 20, 10, 5]) == ({500: 1}, 90, 0)
+assert dispense(400, 10, [500, 250, 100, 20, 10, 5]) == ({250: 1, 100: 1, 20: 2, 10: 1}, 50, 0)
+assert dispense(7, 30, [5]) == ({5: 1}, 30, 2)
+assert dispense(0, 5, [5]) == ({}, 0, 0)
+```
+
+### OPS-E04 · Comparison and logical operators
+
+Write `triage(v)` for one VITALS row that returns `"RED"`, `"AMBER"` or `"GREEN"` using chained comparisons and
+`and`/`or` only (no nested ifs): RED if systolic >= 160 or diastolic >= 100 or temp >= 103 or heart rate > 120;
+AMBER if `130 <= systolic < 160` or `90 <= diastolic < 100` or `100.4 <= temp < 103` or `100 < heart rate <= 120`;
+otherwise GREEN. A missing heart rate must not crash and must not count. Also return the reasons.
+
+Acceptance checks:
+
+```python
+from amerimed import VITALS
+result = {(v["patient_id"], v["date"]): triage(v)[0] for v in VITALS}
+assert result[(106, "2024-03-01")] == "RED"
+assert result[(103, "2024-01-15")] == "AMBER" and "temp" in triage(VITALS[2])[1]
+assert result[(105, "2024-02-20")] == "GREEN"
+assert sorted(result.values()).count("AMBER") == 4
+```
+
+### OPS-E05 · Assignment operators
+
+Write `running_balance(events)` for a patient account. Events are `(kind, amount)`: `charge` adds, `payment` and
+`adjustment` subtract, `interest` multiplies the balance by `1 + amount` (rounded to whole cents) and `split` divides it between `amount`
+payers using `//=` on **cents** (keep all money as int cents; the remainder stays with the first payer). Use augmented
+assignment (`+=`, `-=`, `*=`, `//=`, `%=`) for every update and return the history of balances in cents plus the
+split shares.
+
+Acceptance checks:
+
+```python
+hist, shares = running_balance([("charge", 1250.50), ("payment", 250.50), ("interest", 0.015), ("split", 3)])
+assert hist == [125050, 100000, 101500, 101500]
+assert shares == [33834, 33833, 33833] and sum(shares) == 101500
+assert running_balance([]) == ([], [])
+```

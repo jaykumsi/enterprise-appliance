@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 T = Topic("OOP", "17 · Python OOP Basics", "python-object-oriented-programming/python-oop",
           "Subtopics: class and object, constructor, private variables, encapsulation, inheritance and polymorphism.")
@@ -1154,3 +1154,380 @@ def _():
         print("TypeError:", e)
     for code, value in (("GLU", 105), ("A1C", 5.2), ("GLU", 60)):
         print(code, value, LabTest.registry[code]().evaluate(value))
+
+
+# ---------------- Expert ----------------
+@T.q(E, "Encapsulation (state machine)", """
+Model an encounter's lifecycle as a class with a **guarded state machine**: states `Scheduled -> CheckedIn ->
+InProgress -> Closed`, plus `Cancelled` from Scheduled or CheckedIn only. Methods `check_in()`, `start()`, `close(charge)`
+and `cancel(reason)` change state; an illegal transition raises `InvalidTransition` naming both states. The state and
+history are read-only from outside (properties, no setters). `close` requires a non-negative charge.
+
+Acceptance checks:
+
+```python
+e = Encounter(1011, patient_id=101)
+e.check_in(); e.start(); e.close(250.0)
+assert e.state == "Closed" and e.charge == 250.0
+assert [h[1] for h in e.history] == ["Scheduled", "CheckedIn", "InProgress", "Closed"]
+try:
+    e.cancel("late"); raise AssertionError
+except InvalidTransition as err:
+    assert "Closed" in str(err) and "Cancelled" in str(err)
+try:
+    e.state = "Scheduled"; raise AssertionError
+except AttributeError:
+    pass
+c = Encounter(1012, patient_id=102); c.cancel("no show")
+assert c.state == "Cancelled" and c.history[-1][2] == "no show"
+```""")
+def _():
+    class InvalidTransition(Exception):
+        pass
+
+    class Encounter:
+        _ALLOWED = {"Scheduled": {"CheckedIn", "Cancelled"}, "CheckedIn": {"InProgress", "Cancelled"},
+                    "InProgress": {"Closed"}, "Closed": set(), "Cancelled": set()}
+
+        def __init__(self, encounter_id, patient_id):
+            self.encounter_id, self.patient_id = encounter_id, patient_id
+            self._state, self._charge = "Scheduled", None
+            self._history = [(0, "Scheduled", "")]
+
+        @property
+        def state(self):
+            return self._state
+
+        @property
+        def charge(self):
+            return self._charge
+
+        @property
+        def history(self):
+            return tuple(self._history)  # a copy the caller cannot change
+
+        def _move(self, new, note=""):
+            if new not in self._ALLOWED[self._state]:
+                raise InvalidTransition(f"cannot go from {self._state} to {new}")
+            self._state = new
+            self._history.append((len(self._history), new, note))
+
+        def check_in(self):
+            self._move("CheckedIn")
+
+        def start(self):
+            self._move("InProgress")
+
+        def close(self, charge):
+            if charge is None or charge < 0:
+                raise ValueError("charge must be >= 0")
+            self._move("Closed")
+            self._charge = charge
+
+        def cancel(self, reason):
+            self._move("Cancelled", reason)
+
+    e = Encounter(1011, patient_id=101)
+    e.check_in()
+    e.start()
+    e.close(250.0)
+    assert e.state == "Closed" and e.charge == 250.0
+    assert [h[1] for h in e.history] == ["Scheduled", "CheckedIn", "InProgress", "Closed"]
+    try:
+        e.cancel("late")
+        raise AssertionError
+    except InvalidTransition as err:
+        print(err)
+        assert "Closed" in str(err) and "Cancelled" in str(err)
+    try:
+        e.state = "Scheduled"
+        raise AssertionError
+    except AttributeError as err:
+        print("AttributeError:", err)
+    c = Encounter(1012, patient_id=102)
+    c.cancel("no show")
+    assert c.state == "Cancelled" and c.history[-1][2] == "no show"
+    print(c.history)
+
+
+@T.q(E, "Class and object (class vs instance attributes)", """
+A developer wrote `class Ward: patients = []` and every ward ended up sharing one list. Show the bug, then write a
+correct `Ward` with: an instance list of patients, a **class-level** counter `total_admissions` shared by all wards
+(updated through the class, not `self.total_admissions += 1`, and explain why in a comment), a class-level `registry`
+dict of wards by name, and a `@classmethod get(name)`. Creating two wards with the same name raises `ValueError`.
+
+Acceptance checks:
+
+```python
+icu, er = Ward("ICU", beds=2), Ward("ER", beds=3)
+icu.admit(101); er.admit(103); er.admit(104)
+assert icu.patients == [101] and er.patients == [103, 104]
+assert Ward.total_admissions == 3 and "total_admissions" not in vars(icu)
+assert Ward.get("ER") is er
+try:
+    Ward("ICU", beds=1); raise AssertionError
+except ValueError:
+    pass
+icu.admit(102)
+try:
+    icu.admit(105); raise AssertionError
+except OverflowError:
+    pass
+```""")
+def _():
+    class BuggyWard:
+        patients = []  # ONE list shared by every instance
+
+        def admit(self, pid):
+            self.patients.append(pid)
+
+    a, b = BuggyWard(), BuggyWard()
+    a.admit(101)
+    print("buggy: ward b also has", b.patients)
+
+    class Ward:
+        total_admissions = 0
+        registry = {}
+
+        def __init__(self, name, beds):
+            if name in Ward.registry:
+                raise ValueError(f"ward {name} already exists")
+            self.name, self.beds, self.patients = name, beds, []
+            Ward.registry[name] = self
+
+        def admit(self, pid):
+            if len(self.patients) >= self.beds:
+                raise OverflowError(f"{self.name} is full")
+            self.patients.append(pid)
+            # self.total_admissions += 1 would READ the class value but WRITE a new instance attribute
+            Ward.total_admissions += 1
+
+        @classmethod
+        def get(cls, name):
+            return cls.registry[name]
+
+    icu, er = Ward("ICU", beds=2), Ward("ER", beds=3)
+    icu.admit(101)
+    er.admit(103)
+    er.admit(104)
+    assert icu.patients == [101] and er.patients == [103, 104]
+    assert Ward.total_admissions == 3 and "total_admissions" not in vars(icu)
+    assert Ward.get("ER") is er
+    try:
+        Ward("ICU", beds=1)
+        raise AssertionError
+    except ValueError as e:
+        print(e)
+    icu.admit(102)
+    try:
+        icu.admit(105)
+        raise AssertionError
+    except OverflowError as e:
+        print(e)
+
+
+@T.q(E, "Constructor (alternative constructors and validation)", """
+Write a `Patient` class whose `__init__` validates everything (id > 0, name not blank, dob a real past date,
+gender in M/F/X, state a 2-letter code) and stores `dob` as a `datetime.date`. Add alternative constructors:
+`from_dict(row)` (for PATIENTS rows), `from_intake(line)` (for INTAKE_LINES, raising `ValueError` on bad lines) and an
+`age(on)` method that counts full years correctly around birthdays. Build all PATIENTS and every valid intake line.
+
+Acceptance checks:
+
+```python
+import datetime as dt
+from amerimed import PATIENTS, INTAKE_LINES
+people = [Patient.from_dict(p) for p in PATIENTS]
+assert people[0].age(dt.date(2024, 3, 11)) == 39 and people[0].age(dt.date(2024, 3, 12)) == 40
+ok = []
+for line in INTAKE_LINES:
+    try:
+        ok.append(Patient.from_intake(line))
+    except ValueError:
+        pass
+assert [p.name for p in ok] == ["Maria Lopez", "James Carter", "Aisha Khan", "Robert Chen"] and ok[1].state == "NY"
+for bad in [dict(PATIENTS[0], patient_id=0), dict(PATIENTS[0], dob="2999-01-01"), dict(PATIENTS[0], gender="?")]:
+    try:
+        Patient.from_dict(bad); raise AssertionError
+    except ValueError:
+        pass
+```""")
+def _():
+    import datetime as dt
+    from amerimed import PATIENTS, INTAKE_LINES
+
+    class Patient:
+        def __init__(self, patient_id, name, dob, gender="X", state="", today=None):
+            today = today or dt.date.today()
+            if not isinstance(patient_id, int) or patient_id <= 0:
+                raise ValueError(f"bad patient id {patient_id!r}")
+            if not name or not name.strip():
+                raise ValueError("name is blank")
+            dob = dob if isinstance(dob, dt.date) else dt.date.fromisoformat(dob)
+            if dob >= today:
+                raise ValueError(f"dob {dob} is not in the past")
+            if gender not in ("M", "F", "X"):
+                raise ValueError(f"bad gender {gender!r}")
+            if state and not (len(state) == 2 and state.isalpha()):
+                raise ValueError(f"bad state {state!r}")
+            self.patient_id, self.name, self.dob = patient_id, " ".join(name.split()).title(), dob
+            self.gender, self.state = gender, state.upper()
+
+        @classmethod
+        def from_dict(cls, row):
+            return cls(row["patient_id"], row["name"], row["dob"], row.get("gender", "X"), row.get("state", ""))
+
+        @classmethod
+        def from_intake(cls, line):
+            parts = [p.strip() for p in line.split("|")]
+            if len(parts) != 4 or not parts[0].isdigit():
+                raise ValueError(f"bad intake line {line!r}")
+            pid, name, dob, state = parts
+            return cls(int(pid), name, dob, "X", state)
+
+        def age(self, on):
+            had_birthday = (on.month, on.day) >= (self.dob.month, self.dob.day)
+            return on.year - self.dob.year - (not had_birthday)
+
+        def __repr__(self):
+            return f"Patient({self.patient_id}, {self.name!r}, {self.dob})"
+
+    people = [Patient.from_dict(p) for p in PATIENTS]
+    assert people[0].age(dt.date(2024, 3, 11)) == 39 and people[0].age(dt.date(2024, 3, 12)) == 40
+    ok = []
+    for line in INTAKE_LINES:
+        try:
+            ok.append(Patient.from_intake(line))
+        except ValueError as e:
+            print("skipped:", e)
+    assert [p.name for p in ok] == ["Maria Lopez", "James Carter", "Aisha Khan", "Robert Chen"] and ok[1].state == "NY"
+    for bad in [dict(PATIENTS[0], patient_id=0), dict(PATIENTS[0], dob="2999-01-01"), dict(PATIENTS[0], gender="?")]:
+        try:
+            Patient.from_dict(bad)
+            raise AssertionError
+        except ValueError as e:
+            print("rejected:", e)
+    print(ok)
+
+
+@T.q(E, "Polymorphism (payer strategies)", """
+Each payer pays differently. Write a `Payer` base class with `pays(billed) -> float` and subclasses:
+`PercentPayer(rate)` (pays a percentage), `CapPayer(rate, cap)` (percentage up to a cap per claim),
+`DeductiblePayer(rate, deductible)` (patient pays the first `deductible` across **all** claims for that payer object,
+then the rate applies; it must remember how much deductible is left). `simulate(claims, payers)` replays CLAIMS in
+order and returns expected payment per claim id. Callers must never check the type of a payer.
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS
+payers = {"Medicare": PercentPayer(0.80), "Aetna": CapPayer(0.90, 1000), "Cigna": DeductiblePayer(0.85, 500),
+          "Medicaid": DeductiblePayer(1.0, 1000)}
+r = simulate(CLAIMS, payers)
+assert r["C-5001"] == 144.0 and r["C-5004"] == 256.0
+assert r["C-5002"] == 1000.0 and r["C-5006"] == 135.0
+assert r["C-5003"] == 637.92 and r["C-5005"] == 7900.0
+assert payers["Cigna"].remaining == 0
+```""")
+def _():
+    from amerimed import CLAIMS
+
+    class Payer:
+        def pays(self, billed):
+            raise NotImplementedError
+
+    class PercentPayer(Payer):
+        def __init__(self, rate):
+            self.rate = rate
+
+        def pays(self, billed):
+            return round(billed * self.rate, 2)
+
+    class CapPayer(PercentPayer):
+        def __init__(self, rate, cap):
+            super().__init__(rate)
+            self.cap = cap
+
+        def pays(self, billed):
+            return min(super().pays(billed), self.cap)
+
+    class DeductiblePayer(PercentPayer):
+        def __init__(self, rate, deductible):
+            super().__init__(rate)
+            self.remaining = deductible
+
+        def pays(self, billed):
+            patient_part = min(billed, self.remaining)
+            self.remaining -= patient_part
+            return super().pays(billed - patient_part)
+
+    def simulate(claims, payers):
+        return {c["claim_id"]: payers[c["payer"]].pays(c["billed"]) for c in claims}
+
+    payers = {"Medicare": PercentPayer(0.80), "Aetna": CapPayer(0.90, 1000), "Cigna": DeductiblePayer(0.85, 500),
+              "Medicaid": DeductiblePayer(1.0, 1000)}
+    r = simulate(CLAIMS, payers)
+    print(r)
+    assert r["C-5001"] == 144.0 and r["C-5004"] == 256.0
+    assert r["C-5002"] == 1000.0 and r["C-5006"] == 135.0
+    assert r["C-5003"] == 637.92 and r["C-5005"] == 7900.0
+    assert payers["Cigna"].remaining == 0
+
+
+@T.q(E, "Private variables (name mangling and __slots__)", """
+Write a `MedicalRecordNumber` class that stores the MRN in a name-mangled attribute (`self.__mrn`), exposes only a
+masked view (`masked` property: `"***-**-1234"`) and a `matches(candidate)` method using
+`hmac.compare_digest` (constant-time comparison). Use `__slots__` so no other attributes can be added. Show that
+`obj.__mrn` fails, that `obj._MedicalRecordNumber__mrn` still works (mangling is not security) and that `repr` never
+shows the full number.
+
+Acceptance checks:
+
+```python
+m = MedicalRecordNumber("123-45-1234")
+assert m.masked == "***-**-1234" and m.matches("123-45-1234") and not m.matches("123-45-0000")
+assert "123-45" not in repr(m)
+try:
+    m.__mrn; raise AssertionError
+except AttributeError:
+    pass
+try:
+    m.notes = "x"; raise AssertionError
+except AttributeError:
+    pass
+assert m._MedicalRecordNumber__mrn == "123-45-1234"
+```""")
+def _():
+    import hmac
+
+    class MedicalRecordNumber:
+        __slots__ = ("__mrn",)  # stored as _MedicalRecordNumber__mrn
+
+        def __init__(self, mrn):
+            self.__mrn = mrn
+
+        @property
+        def masked(self):
+            return "***-**-" + self.__mrn[-4:]
+
+        def matches(self, candidate):
+            return hmac.compare_digest(self.__mrn.encode(), candidate.encode())
+
+        def __repr__(self):
+            return f"MedicalRecordNumber({self.masked!r})"
+
+    m = MedicalRecordNumber("123-45-1234")
+    assert m.masked == "***-**-1234" and m.matches("123-45-1234") and not m.matches("123-45-0000")
+    assert "123-45" not in repr(m)
+    try:
+        m.__mrn
+        raise AssertionError
+    except AttributeError as e:
+        print("AttributeError:", e)
+    try:
+        m.notes = "x"
+        raise AssertionError
+    except AttributeError as e:
+        print("AttributeError:", e)
+    assert m._MedicalRecordNumber__mrn == "123-45-1234"
+    print(repr(m))

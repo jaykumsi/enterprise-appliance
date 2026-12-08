@@ -219,3 +219,113 @@ with more than one id. Add a duplicate `{"patient_id": 199, "name": "maria  LOPE
 
 Validate a nested JSON-like order against a schema dict `{"patient_id": int, "drug": str, "dose": {"mg": int, "freq": str}}`
 recursively; return a list of error paths. Test a good and a bad order.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### DICT-E01 · Nested dictionaries
+
+Write `deep_get(d, path, default=None)` and `deep_set(d, path, value)` for dotted paths such as
+`"patient.address.zip"`, where a numeric part indexes a list (`"encounters.0.charge"`). `deep_set` creates missing
+dicts on the way but raises `TypeError` if it would have to walk *through* a non-container. Then write `flatten(d)`
+that turns a nested dict/list structure into `{"a.b.0.c": value}` and `unflatten` that reverses it for dict-only paths.
+
+Acceptance checks:
+
+```python
+rec = {"patient": {"id": 101, "address": {"state": "TX"}}, "encounters": [{"charge": 180.0}, {"charge": None}]}
+assert deep_get(rec, "patient.address.state") == "TX" and deep_get(rec, "encounters.1.charge", 0) is None
+assert deep_get(rec, "patient.phone.home", "n/a") == "n/a" and deep_get(rec, "encounters.5.charge", -1) == -1
+deep_set(rec, "patient.address.zip", "78701"); assert rec["patient"]["address"]["zip"] == "78701"
+try:
+    deep_set(rec, "patient.id.x", 1); raise AssertionError
+except TypeError:
+    pass
+flat = flatten(rec)
+assert flat["encounters.0.charge"] == 180.0 and flat["patient.address.zip"] == "78701"
+assert unflatten(flatten({"a": {"b": 1, "c": {"d": 2}}})) == {"a": {"b": 1, "c": {"d": 2}}}
+```
+
+### DICT-E02 · Methods (merge with conflict rules)
+
+Two clinics send updates for the same patient. Write `merge_records(base, *updates, rules)` where `rules` maps a field
+to a strategy: `"latest"` (last non-None value wins, the default), `"keep"` (first non-None value wins), `"max"`,
+`"union"` (lists merged without duplicates, order kept). Return the merged dict and a `conflicts` dict listing
+`{field: [all distinct non-None values seen]}` for fields where updates disagreed.
+
+Acceptance checks:
+
+```python
+base = {"patient_id": 104, "email": None, "phone": "415-555-0104", "allergies": ["Penicillin"], "weight_kg": 80}
+u1 = {"email": "rchen@example.com", "phone": "415-555-9999", "allergies": ["Latex"], "weight_kg": 82}
+u2 = {"email": None, "phone": "415-555-1111", "allergies": ["Penicillin", "Sulfa"], "weight_kg": 81}
+merged, conflicts = merge_records(base, u1, u2, rules={"phone": "keep", "weight_kg": "max", "allergies": "union"})
+assert merged == {"patient_id": 104, "email": "rchen@example.com", "phone": "415-555-0104",
+                  "allergies": ["Penicillin", "Latex", "Sulfa"], "weight_kg": 82}
+assert conflicts == {"phone": ["415-555-0104", "415-555-9999", "415-555-1111"], "weight_kg": [80, 82, 81]}
+```
+
+### DICT-E03 · Comprehensions (indexes and joins)
+
+Build in-memory indexes with dict comprehensions and use them to "join" the data like SQL. Write `patient_360(pid)`
+returning one dict with the patient's name, insurance, a list of encounters (each with provider name, diagnosis
+descriptions and claim status or `"unbilled"`), active drugs, last vitals by date, and `balance` = total charge minus
+total paid. Build each index once (O(n)), not a nested scan per lookup.
+
+Acceptance checks:
+
+```python
+p = patient_360(101)
+assert p["name"] == "Maria Lopez" and p["drugs"] == ["Lisinopril", "Metformin"]
+assert p["encounters"][1] == {"encounter_id": 1004, "date": "2024-02-02", "provider": "Dr. Priya Nair",
+                              "diagnoses": ["Hypertension", "Type 2 diabetes"], "claim": "Paid"}
+assert p["last_vitals"]["date"] == "2024-02-02" and p["balance"] == 100.0
+q = patient_360(103)
+assert q["encounters"][-1]["claim"] == "unbilled" and q["balance"] == 1250.5
+assert patient_360(108)["encounters"] == [] and patient_360(108)["last_vitals"] is None
+```
+
+### DICT-E04 · Modification (inverting and grouping)
+
+Write `invert(d)` that inverts a one-to-many mapping `{key: [values]}` into `{value: [keys]}` (keys in original order),
+and `invert_unique(d)` for a one-to-one mapping that raises `ValueError` listing every duplicated value if the
+inversion would lose data. Use them to map ICD-10 codes -> encounters from DIAGNOSES, and to invert
+`{patient_id: email}` (where two patients share an email in the test).
+
+Acceptance checks:
+
+```python
+from amerimed import DIAGNOSES, PATIENTS
+by_enc = {}
+for e, c in DIAGNOSES:
+    by_enc.setdefault(e, []).append(c)
+inv = invert(by_enc)
+assert inv["I10"] == [1002, 1004, 1007] and inv["E11.9"] == [1001, 1004]
+emails = {p["patient_id"]: p["email"] for p in PATIENTS if p["email"]}
+assert invert_unique(emails)["jcarter@example.com"] == 102
+try:
+    invert_unique({**emails, 999: "jcarter@example.com", 998: "emily.d@example.com"}); raise AssertionError
+except ValueError as e:
+    assert "jcarter@example.com" in str(e) and "emily.d@example.com" in str(e)
+```
+
+### DICT-E05 · Methods (LRU cache with a dict)
+
+Since Python 3.7 dicts keep insertion order. Use that to write an `LRUCache(capacity)` class for patient lookups
+**without** `OrderedDict` or `functools`: `get(key)` returns the value or `None` and marks it recently used;
+`put(key, value)` inserts/updates and evicts the least recently used key when full. Track `hits`, `misses` and
+`evictions`. (Hint: `pop` and re-insert moves a key to the end; `next(iter(d))` is the oldest key.)
+
+Acceptance checks:
+
+```python
+c = LRUCache(2)
+c.put(101, "Maria"); c.put(102, "James")
+assert c.get(101) == "Maria"          # 101 is now most recent
+c.put(103, "Aisha")                    # evicts 102
+assert c.get(102) is None and c.get(103) == "Aisha"
+c.put(101, "Maria L.")                 # update, no eviction
+assert list(c.data) == [103, 101] and c.evictions == 1
+assert (c.hits, c.misses) == (2, 1)
+```

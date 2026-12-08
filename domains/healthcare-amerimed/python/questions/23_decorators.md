@@ -225,3 +225,128 @@ Show the pitfall of putting `@staticmethod` under another decorator in older sty
 
 Build a `@traced` decorator that records structured spans `{name, args, ok, error}` into a list (like a tracing library), and
 nests correctly when traced functions call each other (track a parent span id with a stack).
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### DECO-E01 · Decorators with parameters (role-based access)
+
+Write `requires(*roles, audit=None)`: a decorator factory that checks the **current user** (passed as the first
+argument `user`, a dict with `name` and `roles`) has at least one of the roles, otherwise raises `PermissionError`.
+Every call (allowed or denied) is appended to the `audit` list as `(user_name, function_name, "allowed"/"denied")`.
+Use `functools.wraps` so the wrapped function keeps its name and docstring, and expose the required roles as
+`fn.required_roles`.
+
+Acceptance checks:
+
+```python
+from amerimed import PATIENTS
+audit = []
+@requires("doctor", "nurse", audit=audit)
+def view_chart(user, pid):
+    "Return a patient's chart."
+    return next(p["name"] for p in PATIENTS if p["patient_id"] == pid)
+@requires("billing", audit=audit)
+def view_claims(user, pid):
+    return []
+nurse = {"name": "ann", "roles": {"nurse"}}
+assert view_chart(nurse, 101) == "Maria Lopez"
+try:
+    view_claims(nurse, 101); raise AssertionError
+except PermissionError:
+    pass
+assert audit == [("ann", "view_chart", "allowed"), ("ann", "view_claims", "denied")]
+assert view_chart.__name__ == "view_chart" and view_chart.__doc__ == "Return a patient's chart."
+assert view_chart.required_roles == {"doctor", "nurse"}
+```
+
+### DECO-E02 · Chaining decorators (order matters)
+
+Write three decorators: `timed(log)` (records `(name, elapsed_ms)` with `time.perf_counter`), `retry(times, on)`
+(retries on the given exception) and `cached` (caches by arguments). Apply them to a flaky `fetch_eligibility(pid)` in
+two different orders and **prove** the order matters: with `@cached` outermost a second call does not even get timed,
+and with `@retry` outside `@timed` every attempt is timed separately. Count the calls.
+
+Acceptance checks:
+
+```python
+log1, log2 = [], []
+f1 = make_fetch(fail_times=1)
+a = cached(timed(log1)(retry(3, ConnectionError)(f1)))
+assert a(101) == "eligible" and a(101) == "eligible" and len(log1) == 1 and f1.calls == 2
+f2 = make_fetch(fail_times=2)
+b = retry(3, ConnectionError)(timed(log2)(f2))
+assert b(101) == "eligible" and len(log2) == 3 and f2.calls == 3
+```
+
+### DECO-E03 · Built-in class decorators (@property with validation and caching)
+
+Write a `LabResult` class with: a `value` property whose setter validates the range for the test (`glucose` 20-600,
+`potassium` 1.5-9.0, else `ValueError`) and records every change in a history list; a read-only `flag` property
+(`"LOW"`, `"NORMAL"`, `"HIGH"` against reference ranges); a `functools.cached_property` `reference_text` that is
+computed once; a `@classmethod` `from_hl7(segment)` parsing `"OBX|glucose|182|mg/dL"`; and a `@staticmethod`
+`mg_dl_to_mmol(glucose)`. Show that `cached_property` is computed only once.
+
+Acceptance checks:
+
+```python
+r = LabResult.from_hl7("OBX|glucose|182|mg/dL")
+assert (r.test, r.value, r.unit, r.flag) == ("glucose", 182.0, "mg/dL", "HIGH")
+r.value = 90; assert r.flag == "NORMAL" and r.history == [182.0, 90.0]
+try:
+    r.value = 2000; raise AssertionError
+except ValueError:
+    pass
+assert r.reference_text == "glucose 70-140 mg/dL" and r.reference_text and LabResult.computed == 1
+assert LabResult.mg_dl_to_mmol(180) == 10.0
+try:
+    r.flag = "LOW"; raise AssertionError
+except AttributeError:
+    pass
+```
+
+### DECO-E04 · User-defined decorators (class decorators)
+
+A decorator can take a **class**. Write `@register_model(table="...")` that adds the class to a `MODELS` registry,
+adds a `table` class attribute, generates `__repr__` from the `__init__` parameter names (use `inspect.signature`) and
+adds a `to_row()` method returning a dict of those fields. Also write `@validated(**checks)` (class decorator) that wraps
+`__init__` so each field must pass its check function. Stack both on a `Prescription` class.
+
+Acceptance checks:
+
+```python
+from amerimed import PRESCRIPTIONS
+rx = Prescription(**PRESCRIPTIONS[0])
+assert repr(rx) == "Prescription(rx_id=9001, patient_id=101, drug='Metformin', dose_mg=500, days=90)"
+assert rx.to_row() == PRESCRIPTIONS[0] and Prescription.table == "prescriptions" and MODELS["prescriptions"] is Prescription
+try:
+    Prescription(**{**PRESCRIPTIONS[0], "dose_mg": 0}); raise AssertionError
+except ValueError as e:
+    assert "dose_mg" in str(e)
+```
+
+### DECO-E05 · Callable functions (class-based decorators with state)
+
+Write a class-based decorator `RateLimit(calls, per_seconds, clock=time.monotonic)` that allows at most `calls` calls
+in any rolling window of `per_seconds`; extra calls raise `RuntimeError("rate limit ...")`. The instance must be
+usable as `@RateLimit(2, 1.0)`, keep the function's metadata (`functools.update_wrapper`) and expose `.remaining()`.
+Test it with a fake clock you advance manually, against a fake payer eligibility API.
+
+Acceptance checks:
+
+```python
+now = [0.0]
+@RateLimit(2, 1.0, clock=lambda: now[0])
+def check_eligibility(pid):
+    "Ask the payer."
+    return f"{pid}: ok"
+assert check_eligibility(101) == "101: ok" and check_eligibility(102) == "102: ok"
+try:
+    check_eligibility(103); raise AssertionError
+except RuntimeError:
+    pass
+now[0] = 0.5; assert check_eligibility.remaining() == 0
+now[0] = 1.01; assert check_eligibility.remaining() == 2 and check_eligibility(103) == "103: ok"
+assert check_eligibility.__name__ == "check_eligibility" and check_eligibility.__doc__ == "Ask the payer."
+```

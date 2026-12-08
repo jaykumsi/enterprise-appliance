@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 T = Topic("DICT", "11 · Python Dictionaries", "python-core-language/python-dictionaries",
           "Subtopics: creation, accessing elements, nested dictionaries, modification, methods and comprehensions.")
@@ -541,3 +541,300 @@ def _():
 
     print(validate({"patient_id": 101, "drug": "Metformin", "dose": {"mg": 500, "freq": "BID"}}, schema))
     print(validate({"patient_id": "101", "dose": {"mg": "500"}}, schema))
+
+
+# ---------------- Expert ----------------
+@T.q(E, "Nested dictionaries", """
+Write `deep_get(d, path, default=None)` and `deep_set(d, path, value)` for dotted paths such as
+`"patient.address.zip"`, where a numeric part indexes a list (`"encounters.0.charge"`). `deep_set` creates missing
+dicts on the way but raises `TypeError` if it would have to walk *through* a non-container. Then write `flatten(d)`
+that turns a nested dict/list structure into `{"a.b.0.c": value}` and `unflatten` that reverses it for dict-only paths.
+
+Acceptance checks:
+
+```python
+rec = {"patient": {"id": 101, "address": {"state": "TX"}}, "encounters": [{"charge": 180.0}, {"charge": None}]}
+assert deep_get(rec, "patient.address.state") == "TX" and deep_get(rec, "encounters.1.charge", 0) is None
+assert deep_get(rec, "patient.phone.home", "n/a") == "n/a" and deep_get(rec, "encounters.5.charge", -1) == -1
+deep_set(rec, "patient.address.zip", "78701"); assert rec["patient"]["address"]["zip"] == "78701"
+try:
+    deep_set(rec, "patient.id.x", 1); raise AssertionError
+except TypeError:
+    pass
+flat = flatten(rec)
+assert flat["encounters.0.charge"] == 180.0 and flat["patient.address.zip"] == "78701"
+assert unflatten(flatten({"a": {"b": 1, "c": {"d": 2}}})) == {"a": {"b": 1, "c": {"d": 2}}}
+```""")
+def _():
+    def deep_get(d, path, default=None):
+        cur = d
+        for part in path.split("."):
+            try:
+                cur = cur[int(part)] if isinstance(cur, list) else cur[part]
+            except (KeyError, IndexError, TypeError, ValueError):
+                return default
+        return cur
+
+    def deep_set(d, path, value):
+        *parents, last = path.split(".")
+        cur = d
+        for part in parents:
+            if isinstance(cur, list):
+                cur = cur[int(part)]
+            elif isinstance(cur, dict):
+                cur = cur.setdefault(part, {})
+            else:
+                raise TypeError(f"cannot walk into {type(cur).__name__} at {part!r}")
+        if isinstance(cur, list):
+            cur[int(last)] = value
+        elif isinstance(cur, dict):
+            cur[last] = value
+        else:
+            raise TypeError(f"cannot set {last!r} on {type(cur).__name__}")
+
+    def flatten(d, prefix=""):
+        out = {}
+        items = d.items() if isinstance(d, dict) else enumerate(d)
+        for k, v in items:
+            key = f"{prefix}{k}"
+            if isinstance(v, (dict, list)) and v:
+                out.update(flatten(v, key + "."))
+            else:
+                out[key] = v
+        return out
+
+    def unflatten(flat):
+        out = {}
+        for path, value in flat.items():
+            deep_set(out, path, value)
+        return out
+
+    rec = {"patient": {"id": 101, "address": {"state": "TX"}}, "encounters": [{"charge": 180.0}, {"charge": None}]}
+    assert deep_get(rec, "patient.address.state") == "TX" and deep_get(rec, "encounters.1.charge", 0) is None
+    assert deep_get(rec, "patient.phone.home", "n/a") == "n/a" and deep_get(rec, "encounters.5.charge", -1) == -1
+    deep_set(rec, "patient.address.zip", "78701")
+    assert rec["patient"]["address"]["zip"] == "78701"
+    try:
+        deep_set(rec, "patient.id.x", 1)
+        raise AssertionError
+    except TypeError as e:
+        print("TypeError:", e)
+    flat = flatten(rec)
+    assert flat["encounters.0.charge"] == 180.0 and flat["patient.address.zip"] == "78701"
+    assert unflatten(flatten({"a": {"b": 1, "c": {"d": 2}}})) == {"a": {"b": 1, "c": {"d": 2}}}
+    print(flat)
+
+
+@T.q(E, "Methods (merge with conflict rules)", """
+Two clinics send updates for the same patient. Write `merge_records(base, *updates, rules)` where `rules` maps a field
+to a strategy: `"latest"` (last non-None value wins, the default), `"keep"` (first non-None value wins), `"max"`,
+`"union"` (lists merged without duplicates, order kept). Return the merged dict and a `conflicts` dict listing
+`{field: [all distinct non-None values seen]}` for fields where updates disagreed.
+
+Acceptance checks:
+
+```python
+base = {"patient_id": 104, "email": None, "phone": "415-555-0104", "allergies": ["Penicillin"], "weight_kg": 80}
+u1 = {"email": "rchen@example.com", "phone": "415-555-9999", "allergies": ["Latex"], "weight_kg": 82}
+u2 = {"email": None, "phone": "415-555-1111", "allergies": ["Penicillin", "Sulfa"], "weight_kg": 81}
+merged, conflicts = merge_records(base, u1, u2, rules={"phone": "keep", "weight_kg": "max", "allergies": "union"})
+assert merged == {"patient_id": 104, "email": "rchen@example.com", "phone": "415-555-0104",
+                  "allergies": ["Penicillin", "Latex", "Sulfa"], "weight_kg": 82}
+assert conflicts == {"phone": ["415-555-0104", "415-555-9999", "415-555-1111"], "weight_kg": [80, 82, 81]}
+```""")
+def _():
+    def merge_records(base, *updates, rules):
+        merged, seen = dict(base), {}
+        for rec in (base, *updates):
+            for k, v in rec.items():
+                if v is not None and not isinstance(v, list):
+                    seen.setdefault(k, [])
+                    if v not in seen[k]:
+                        seen[k].append(v)
+        for upd in updates:
+            for k, v in upd.items():
+                if v is None:
+                    continue
+                rule, cur = rules.get(k, "latest"), merged.get(k)
+                if cur is None or rule == "latest":
+                    merged[k] = v
+                elif rule == "max":
+                    merged[k] = max(cur, v)
+                elif rule == "union":
+                    merged[k] = cur + [x for x in v if x not in cur]
+                # "keep": leave the first value
+        conflicts = {k: vals for k, vals in seen.items() if len(vals) > 1}
+        return merged, conflicts
+
+    base = {"patient_id": 104, "email": None, "phone": "415-555-0104", "allergies": ["Penicillin"], "weight_kg": 80}
+    u1 = {"email": "rchen@example.com", "phone": "415-555-9999", "allergies": ["Latex"], "weight_kg": 82}
+    u2 = {"email": None, "phone": "415-555-1111", "allergies": ["Penicillin", "Sulfa"], "weight_kg": 81}
+    merged, conflicts = merge_records(base, u1, u2, rules={"phone": "keep", "weight_kg": "max", "allergies": "union"})
+    print(merged)
+    print(conflicts)
+    assert merged == {"patient_id": 104, "email": "rchen@example.com", "phone": "415-555-0104",
+                      "allergies": ["Penicillin", "Latex", "Sulfa"], "weight_kg": 82}
+    assert conflicts == {"phone": ["415-555-0104", "415-555-9999", "415-555-1111"], "weight_kg": [80, 82, 81]}
+
+
+@T.q(E, "Comprehensions (indexes and joins)", """
+Build in-memory indexes with dict comprehensions and use them to "join" the data like SQL. Write `patient_360(pid)`
+returning one dict with the patient's name, insurance, a list of encounters (each with provider name, diagnosis
+descriptions and claim status or `"unbilled"`), active drugs, last vitals by date, and `balance` = total charge minus
+total paid. Build each index once (O(n)), not a nested scan per lookup.
+
+Acceptance checks:
+
+```python
+p = patient_360(101)
+assert p["name"] == "Maria Lopez" and p["drugs"] == ["Lisinopril", "Metformin"]
+assert p["encounters"][1] == {"encounter_id": 1004, "date": "2024-02-02", "provider": "Dr. Priya Nair",
+                              "diagnoses": ["Hypertension", "Type 2 diabetes"], "claim": "Paid"}
+assert p["last_vitals"]["date"] == "2024-02-02" and p["balance"] == 100.0
+q = patient_360(103)
+assert q["encounters"][-1]["claim"] == "unbilled" and q["balance"] == 1250.5
+assert patient_360(108)["encounters"] == [] and patient_360(108)["last_vitals"] is None
+```""")
+def _():
+    from amerimed import PATIENTS, PROVIDERS, ENCOUNTERS, CLAIMS, PRESCRIPTIONS, VITALS, DIAGNOSES, ICD10_CODES
+
+    patients = {p["patient_id"]: p for p in PATIENTS}
+    providers = {p["provider_id"]: p["name"] for p in PROVIDERS}
+    claims = {c["encounter_id"]: c for c in CLAIMS}
+    enc_by_patient = {pid: sorted((e for e in ENCOUNTERS if e["patient_id"] == pid), key=lambda e: e["date"])
+                      for pid in patients}
+    dx = {}
+    for eid, code in DIAGNOSES:
+        dx.setdefault(eid, []).append(ICD10_CODES[code])
+    drugs = {pid: sorted({r["drug"] for r in PRESCRIPTIONS if r["patient_id"] == pid}) for pid in patients}
+    last_vitals = {v["patient_id"]: v for v in sorted(VITALS, key=lambda v: v["date"])}  # later dates overwrite
+
+    def patient_360(pid):
+        p, encs = patients[pid], enc_by_patient[pid]
+        charged = sum(e["charge"] or 0 for e in encs)
+        paid = sum(claims[e["encounter_id"]]["paid"] for e in encs if e["encounter_id"] in claims)
+        return {"name": p["name"], "insurance": p["insurance"],
+                "encounters": [{"encounter_id": e["encounter_id"], "date": e["date"],
+                                "provider": providers[e["provider_id"]],
+                                "diagnoses": sorted(dx.get(e["encounter_id"], [])),
+                                "claim": claims[e["encounter_id"]]["status"] if e["encounter_id"] in claims
+                                else "unbilled"} for e in encs],
+                "drugs": drugs[pid], "last_vitals": last_vitals.get(pid), "balance": round(charged - paid, 2)}
+
+    p = patient_360(101)
+    assert p["name"] == "Maria Lopez" and p["drugs"] == ["Lisinopril", "Metformin"]
+    assert p["encounters"][1] == {"encounter_id": 1004, "date": "2024-02-02", "provider": "Dr. Priya Nair",
+                                  "diagnoses": ["Hypertension", "Type 2 diabetes"], "claim": "Paid"}
+    assert p["last_vitals"]["date"] == "2024-02-02" and p["balance"] == 100.0
+    q = patient_360(103)
+    assert q["encounters"][-1]["claim"] == "unbilled" and q["balance"] == 1250.5
+    assert patient_360(108)["encounters"] == [] and patient_360(108)["last_vitals"] is None
+    import pprint
+    pprint.pprint(p, width=110, sort_dicts=False)
+
+
+@T.q(E, "Modification (inverting and grouping)", """
+Write `invert(d)` that inverts a one-to-many mapping `{key: [values]}` into `{value: [keys]}` (keys in original order),
+and `invert_unique(d)` for a one-to-one mapping that raises `ValueError` listing every duplicated value if the
+inversion would lose data. Use them to map ICD-10 codes -> encounters from DIAGNOSES, and to invert
+`{patient_id: email}` (where two patients share an email in the test).
+
+Acceptance checks:
+
+```python
+from amerimed import DIAGNOSES, PATIENTS
+by_enc = {}
+for e, c in DIAGNOSES:
+    by_enc.setdefault(e, []).append(c)
+inv = invert(by_enc)
+assert inv["I10"] == [1002, 1004, 1007] and inv["E11.9"] == [1001, 1004]
+emails = {p["patient_id"]: p["email"] for p in PATIENTS if p["email"]}
+assert invert_unique(emails)["jcarter@example.com"] == 102
+try:
+    invert_unique({**emails, 999: "jcarter@example.com", 998: "emily.d@example.com"}); raise AssertionError
+except ValueError as e:
+    assert "jcarter@example.com" in str(e) and "emily.d@example.com" in str(e)
+```""")
+def _():
+    from amerimed import DIAGNOSES, PATIENTS
+
+    def invert(d):
+        out = {}
+        for k, values in d.items():
+            for v in values:
+                out.setdefault(v, []).append(k)
+        return out
+
+    def invert_unique(d):
+        grouped = invert({k: [v] for k, v in d.items()})
+        dupes = sorted(v for v, keys in grouped.items() if len(keys) > 1)
+        if dupes:
+            raise ValueError(f"duplicate values: {', '.join(dupes)}")
+        return {v: keys[0] for v, keys in grouped.items()}
+
+    by_enc = {}
+    for e, c in DIAGNOSES:
+        by_enc.setdefault(e, []).append(c)
+    inv = invert(by_enc)
+    print(inv)
+    assert inv["I10"] == [1002, 1004, 1007] and inv["E11.9"] == [1001, 1004]
+    emails = {p["patient_id"]: p["email"] for p in PATIENTS if p["email"]}
+    assert invert_unique(emails)["jcarter@example.com"] == 102
+    try:
+        invert_unique({**emails, 999: "jcarter@example.com", 998: "emily.d@example.com"})
+        raise AssertionError
+    except ValueError as e:
+        print(e)
+        assert "jcarter@example.com" in str(e) and "emily.d@example.com" in str(e)
+
+
+@T.q(E, "Methods (LRU cache with a dict)", """
+Since Python 3.7 dicts keep insertion order. Use that to write an `LRUCache(capacity)` class for patient lookups
+**without** `OrderedDict` or `functools`: `get(key)` returns the value or `None` and marks it recently used;
+`put(key, value)` inserts/updates and evicts the least recently used key when full. Track `hits`, `misses` and
+`evictions`. (Hint: `pop` and re-insert moves a key to the end; `next(iter(d))` is the oldest key.)
+
+Acceptance checks:
+
+```python
+c = LRUCache(2)
+c.put(101, "Maria"); c.put(102, "James")
+assert c.get(101) == "Maria"          # 101 is now most recent
+c.put(103, "Aisha")                    # evicts 102
+assert c.get(102) is None and c.get(103) == "Aisha"
+c.put(101, "Maria L.")                 # update, no eviction
+assert list(c.data) == [103, 101] and c.evictions == 1
+assert (c.hits, c.misses) == (2, 1)
+```""")
+def _():
+    class LRUCache:
+        def __init__(self, capacity):
+            self.capacity, self.data = capacity, {}
+            self.hits = self.misses = self.evictions = 0
+
+        def get(self, key):
+            if key not in self.data:
+                self.misses += 1
+                return None
+            self.hits += 1
+            self.data[key] = self.data.pop(key)  # move to the end (most recent)
+            return self.data[key]
+
+        def put(self, key, value):
+            if key in self.data:
+                self.data.pop(key)
+            elif len(self.data) >= self.capacity:
+                del self.data[next(iter(self.data))]  # oldest key
+                self.evictions += 1
+            self.data[key] = value
+
+    c = LRUCache(2)
+    c.put(101, "Maria")
+    c.put(102, "James")
+    assert c.get(101) == "Maria"
+    c.put(103, "Aisha")
+    assert c.get(102) is None and c.get(103) == "Aisha"
+    c.put(101, "Maria L.")
+    assert list(c.data) == [103, 101] and c.evictions == 1
+    assert (c.hits, c.misses) == (2, 1)
+    print(c.data, c.hits, c.misses, c.evictions)

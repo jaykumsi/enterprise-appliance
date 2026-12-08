@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 T = Topic("LOG", "40 · logging Module", "python-libraries/logging",
           "Subtopics: logging to the console, logging to a file, logging to email (SMTPHandler), levels, formatters, "
@@ -868,3 +868,350 @@ def _():
             log.error("could not compute rate", exc_info=True, extra={"claim_id": c["claim_id"], "payer": c["payer"]})
     lines = buf.getvalue().splitlines()
     print(failed, lines[0], "|", lines[-1])
+
+
+# ---------------- Expert ----------------
+@T.q(E, "Formatters (structured JSON logs with context)", """
+Write a `JsonFormatter(logging.Formatter)` that outputs one JSON object per line with `ts` (UTC ISO with `Z`),
+`level`, `logger`, `msg` (after `%` formatting), any **extra** fields passed with `extra={...}`, and `exc` (the
+formatted traceback) when `exc_info` is set. Add a `logging.Filter` that injects a `request_id` from a
+`contextvars.ContextVar`, so every line in one request carries the same id without passing it around. `run_demo()` sets request id
+`req-42`, logs `info("claim %s submitted", "C-5001", extra={"payer": "Medicare"})`, a DEBUG line (filtered out at
+INFO) and a warning, then switches to `req-43` and calls `log.exception(...)` inside an `except ZeroDivisionError`.
+It returns the parsed JSON lines.
+
+Acceptance checks:
+
+```python
+lines = run_demo()
+assert lines[0]["msg"] == "claim C-5001 submitted" and lines[0]["payer"] == "Medicare" and lines[0]["request_id"] == "req-42"
+assert lines[0]["ts"].endswith("Z") and lines[0]["level"] == "INFO" and lines[0]["logger"] == "amerimed.billing"
+assert lines[2]["level"] == "ERROR" and "ZeroDivisionError" in lines[2]["exc"] and lines[2]["request_id"] == "req-43"
+```""")
+def _():
+    import contextvars
+    import datetime as dt
+    import io
+    import json
+    import logging
+
+    request_id = contextvars.ContextVar("request_id", default="-")
+    STANDARD = set(vars(logging.LogRecord("x", 0, "", 0, "", (), None))) | {"message", "asctime"}
+
+    class RequestIdFilter(logging.Filter):
+        def filter(self, record):
+            record.request_id = request_id.get()
+            return True
+
+    class JsonFormatter(logging.Formatter):
+        def format(self, record):
+            out = {"ts": dt.datetime.fromtimestamp(record.created, dt.timezone.utc).isoformat(timespec="milliseconds")
+                   .replace("+00:00", "Z"),
+                   "level": record.levelname, "logger": record.name, "msg": record.getMessage()}
+            out.update({k: v for k, v in vars(record).items() if k not in STANDARD})  # extra=... and filter fields
+            if record.exc_info:
+                out["exc"] = self.formatException(record.exc_info)
+            return json.dumps(out, default=str)
+
+    def run_demo():
+        buf = io.StringIO()
+        handler = logging.StreamHandler(buf)
+        handler.setFormatter(JsonFormatter())
+        handler.addFilter(RequestIdFilter())
+        log = logging.getLogger("amerimed.billing")
+        log.handlers[:] = [handler]
+        log.setLevel(logging.INFO)
+        log.propagate = False
+        token = request_id.set("req-42")
+        log.info("claim %s submitted", "C-5001", extra={"payer": "Medicare"})
+        log.debug("not shown")
+        log.warning("slow payer response", extra={"ms": 2300})
+        request_id.reset(token)
+        request_id.set("req-43")
+        try:
+            1 / 0
+        except ZeroDivisionError:
+            log.exception("rate calculation failed")
+        return [json.loads(line) for line in buf.getvalue().splitlines()]
+
+    lines = run_demo()
+    for line in lines:
+        print({k: (v[:40] + "...") if isinstance(v, str) and len(v) > 40 else v for k, v in line.items()})
+    assert lines[0]["msg"] == "claim C-5001 submitted" and lines[0]["payer"] == "Medicare"
+    assert lines[0]["request_id"] == "req-42"
+    assert lines[0]["ts"].endswith("Z") and lines[0]["level"] == "INFO" and lines[0]["logger"] == "amerimed.billing"
+    assert lines[2]["level"] == "ERROR" and "ZeroDivisionError" in lines[2]["exc"] and lines[2]["request_id"] == "req-43"
+
+
+@T.q(E, "Handlers (PHI redaction filter on every handler)", """
+Logs must never contain patient phone numbers, emails or MRNs. Write a `RedactPHI(logging.Filter)` that redacts the
+**final** message: scrubbing `record.msg` and `record.args` separately misses `"MRN: %(mrn)s"` (the pattern only
+appears after formatting), so merge them with `record.getMessage()`, scrub the result, store it in `record.msg` and set
+`record.args = None`. Attach it to the **root logger's handlers** (not the logger), so records from child loggers that
+propagate are also redacted. Prove that a child logger's message, args and an f-string all come out clean.
+
+Acceptance checks:
+
+```python
+out = demo()
+assert "512-555-0101" not in out and "maria.lopez@example.com" not in out and "884421" not in out
+assert out.count("[PHONE]") == 2 and out.count("[EMAIL]") == 1 and "MRN [REDACTED]" in out
+assert "patient 101 called" in out
+```""")
+def _():
+    import io
+    import logging
+    import re
+
+    PATTERNS = [(re.compile(r"\b\d{3}[-.]\d{3}[-.]\d{4}\b"), "[PHONE]"),
+                (re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b"), "[EMAIL]"),
+                (re.compile(r"\bMRN[:\s]*\d+", re.I), "MRN [REDACTED]")]
+
+    def scrub(value):
+        if not isinstance(value, str):
+            return value
+        for pattern, repl in PATTERNS:
+            value = pattern.sub(repl, value)
+        return value
+
+    class RedactPHI(logging.Filter):
+        def filter(self, record):
+            record.msg = scrub(record.getMessage())  # works for %-args, dict args and f-strings alike
+            record.args = None
+            return True
+
+    def demo():
+        buf = io.StringIO()
+        root = logging.getLogger()
+        handler = logging.StreamHandler(buf)
+        handler.addFilter(RedactPHI())  # on the handler: also sees records that propagate from children
+        saved, saved_level = root.handlers[:], root.level
+        root.handlers[:] = [handler]
+        root.setLevel(logging.INFO)
+        try:
+            child = logging.getLogger("frontdesk.calls")  # a child of root that propagates
+            child.info("patient %s called from %s", 101, "512-555-0101")
+            child.info("email %(email)s, MRN: %(mrn)s", {"email": "maria.lopez@example.com", "mrn": "884421"})
+            phone = "512-555-0101"
+            child.info(f"callback number {phone}")
+        finally:
+            root.handlers[:] = saved
+            root.setLevel(saved_level)
+        return buf.getvalue()
+
+    out = demo()
+    print(out)
+    assert "512-555-0101" not in out and "maria.lopez@example.com" not in out and "884421" not in out
+    assert out.count("[PHONE]") == 2 and out.count("[EMAIL]") == 1 and "MRN [REDACTED]" in out
+    assert "patient 101 called" in out
+
+
+@T.q(E, "Configuration (dictConfig for a whole application)", """
+Configure AmeriMed's logging with **one** `logging.config.dictConfig` dict: a console handler at INFO with a short
+format, a `RotatingFileHandler` (`app.log`, 1 KB, 3 backups) at DEBUG with a detailed format, a separate
+`errors.log` that only receives ERROR and above, logger `amerimed` at INFO (propagating), `amerimed.billing` at DEBUG and `urllib3` silenced at WARNING,
+`disable_existing_loggers: False` and `propagate` set **explicitly** (dictConfig leaves it unchanged when omitted,
+so code that ran earlier could have turned it off). Log enough to force rotation and check the files: `run_workload()` logs 60 DEBUG
+lines from `amerimed.billing`, one ERROR from the same logger and one INFO from `urllib3`.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+setup_logging()
+run_workload()
+assert sorted(p.name for p in Path(".").glob("app.log*")) == ["app.log", "app.log.1", "app.log.2", "app.log.3"]
+assert Path("errors.log").read_text().count("ERROR") == 1
+assert "urllib3" not in "".join(p.read_text() for p in Path(".").glob("app.log*"))
+```""")
+def _():
+    import logging
+    import logging.config
+    from pathlib import Path
+
+    CONFIG = {
+        "version": 1,
+        "disable_existing_loggers": False,
+        "formatters": {
+            "short": {"format": "%(levelname)s %(name)s: %(message)s"},
+            "detailed": {"format": "%(asctime)s %(levelname)-8s %(name)s [%(filename)s:%(lineno)d] %(message)s"},
+        },
+        "handlers": {
+            "console": {"class": "logging.StreamHandler", "level": "INFO", "formatter": "short",
+                        "stream": "ext://sys.stdout"},
+            "file": {"class": "logging.handlers.RotatingFileHandler", "level": "DEBUG", "formatter": "detailed",
+                     "filename": "app.log", "maxBytes": 1024, "backupCount": 3, "encoding": "utf-8"},
+            "errors": {"class": "logging.FileHandler", "level": "ERROR", "formatter": "detailed",
+                       "filename": "errors.log", "encoding": "utf-8"},
+        },
+        "loggers": {
+            "amerimed": {"level": "INFO", "propagate": True},
+            "amerimed.billing": {"level": "DEBUG", "propagate": True},
+            "urllib3": {"level": "WARNING"},
+        },
+        "root": {"level": "INFO", "handlers": ["console", "file", "errors"]},
+    }
+
+    def setup_logging():
+        logging.config.dictConfig(CONFIG)
+
+    def run_workload():
+        billing = logging.getLogger("amerimed.billing")
+        for i in range(60):
+            billing.debug("recalculated claim %d of 60 with the current fee schedule", i)
+        billing.error("payer rejected batch 7")
+        logging.getLogger("urllib3").info("connection pool is full, discarding connection")
+
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    try:
+        setup_logging()
+        run_workload()
+    finally:
+        for h in root.handlers:
+            h.close()
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
+    names = sorted(p.name for p in Path(".").glob("app.log*"))
+    print(names)
+    assert names == ["app.log", "app.log.1", "app.log.2", "app.log.3"]
+    assert Path("errors.log").read_text().count("ERROR") == 1
+    assert "urllib3" not in "".join(p.read_text() for p in Path(".").glob("app.log*"))
+
+
+@T.q(E, "Good practices (non-blocking logging with QueueHandler)", """
+Writing logs to a slow destination blocks request threads. Set up a `QueueHandler` on the logger and a
+`QueueListener` that forwards to a deliberately **slow** handler (sleeps 5 ms per record). Log 100 records from 4
+threads, measure how long the logging calls take in the threads vs. the total time to flush, and prove that no record
+is lost or reordered within a thread.
+
+Acceptance checks:
+
+```python
+r = queue_logging_demo()
+assert r["received"] == 400 and r["in_order_per_thread"]
+assert r["thread_seconds"] < r["flush_seconds"] / 5
+```""")
+def _():
+    import logging
+    import logging.handlers
+    import queue
+    import threading
+    import time
+
+    class SlowHandler(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.records = []
+
+        def emit(self, record):
+            time.sleep(0.005)  # e.g. a remote log service
+            self.records.append((record.threadName, record.getMessage()))
+
+    def queue_logging_demo():
+        q = queue.SimpleQueue()
+        slow = SlowHandler()
+        listener = logging.handlers.QueueListener(q, slow)
+        log = logging.getLogger("amerimed.async")
+        log.handlers[:] = [logging.handlers.QueueHandler(q)]
+        log.setLevel(logging.INFO)
+        log.propagate = False
+        listener.start()
+        spent = []
+
+        def worker(n):
+            start = time.perf_counter()
+            for i in range(100):
+                log.info("%d", i)
+            spent.append(time.perf_counter() - start)
+
+        t0 = time.perf_counter()
+        threads = [threading.Thread(target=worker, args=(n,), name=f"w{n}") for n in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        listener.stop()  # waits until the queue is drained
+        flush = time.perf_counter() - t0
+        per_thread = {}
+        for name, msg in slow.records:
+            per_thread.setdefault(name, []).append(int(msg))
+        return {"received": len(slow.records),
+                "in_order_per_thread": all(v == list(range(100)) for v in per_thread.values()),
+                "thread_seconds": max(spent), "flush_seconds": flush}
+
+    r = queue_logging_demo()
+    print({k: round(v, 3) if isinstance(v, float) else v for k, v in r.items()})
+    assert r["received"] == 400 and r["in_order_per_thread"]
+    assert r["thread_seconds"] < r["flush_seconds"] / 5
+
+
+@T.q(E, "Logging to email (rate-limited alerts)", """
+`SMTPHandler` sends one email per record, which floods inboxes during an outage. Write a `BufferedAlertHandler`
+(subclass `logging.handlers.BufferingHandler`) that collects ERROR records and sends **one** summary message when the
+buffer is full or on `flush()`/`close()`, with a cool-down: no more than one email per `cooldown` seconds (extra
+records stay buffered). Inject the send function and the clock so it can be tested without a mail server.
+
+Acceptance checks:
+
+```python
+sent, now = [], [0.0]
+h = BufferedAlertHandler(capacity=3, cooldown=60, send=lambda subject, body: sent.append((subject, body)), clock=lambda: now[0])
+log = make_logger(h)
+for i in range(3): log.error("payer API down (%d)", i)       # buffer full -> 1 email
+for i in range(3): log.error("still down (%d)", i)            # full again but inside cool-down -> no email
+assert len(sent) == 1 and sent[0][0] == "[AmeriMed] 3 errors" and "payer API down (2)" in sent[0][1]
+now[0] = 61; h.flush()
+assert len(sent) == 2 and sent[1][0] == "[AmeriMed] 3 errors"
+h.close(); assert len(sent) == 2
+```""")
+def _():
+    import logging
+    import logging.handlers
+    import time
+
+    class BufferedAlertHandler(logging.handlers.BufferingHandler):
+        def __init__(self, capacity, cooldown, send, clock=time.monotonic):
+            super().__init__(capacity)
+            self.cooldown, self.send, self.clock = cooldown, send, clock
+            self.last_sent = None
+            self.setLevel(logging.ERROR)
+            self.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+
+        def flush(self):
+            self.acquire()
+            try:
+                if not self.buffer:
+                    return
+                now = self.clock()
+                if self.last_sent is not None and now - self.last_sent < self.cooldown:
+                    return  # keep buffering until the cool-down ends
+                body = "\n".join(self.format(r) for r in self.buffer)
+                self.send(f"[AmeriMed] {len(self.buffer)} errors", body)
+                self.last_sent = now
+                self.buffer.clear()
+            finally:
+                self.release()
+
+    def make_logger(handler):
+        log = logging.getLogger("amerimed.alerts")
+        log.handlers[:] = [handler]
+        log.propagate = False
+        return log
+
+    sent, now = [], [0.0]
+    h = BufferedAlertHandler(capacity=3, cooldown=60, send=lambda subject, body: sent.append((subject, body)),
+                             clock=lambda: now[0])
+    log = make_logger(h)
+    for i in range(3):
+        log.error("payer API down (%d)", i)
+    for i in range(3):
+        log.error("still down (%d)", i)
+    assert len(sent) == 1 and sent[0][0] == "[AmeriMed] 3 errors" and "payer API down (2)" in sent[0][1]
+    now[0] = 61
+    h.flush()
+    assert len(sent) == 2 and sent[1][0] == "[AmeriMed] 3 errors"
+    h.close()
+    assert len(sent) == 2
+    for subject, body in sent:
+        print(subject, "|", body.replace("\n", " / "))

@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 DDL = [
     """CREATE TABLE patients (patient_id NUMBER(6) PRIMARY KEY, name VARCHAR2(100) NOT NULL, dob DATE NOT NULL, gender CHAR(1),
@@ -621,3 +621,305 @@ def _():
     day = datetime(2024, 1, 5)
     print("equality matches:", sum(r == day for r in rows))
     print("range matches:", sum(day <= r < day + timedelta(days=1) for r in rows))
+
+
+# ---------------- Expert ----------------
+@T.q(E, "executemany with batch errors (load what you can, report the rest)", """
+`cursor.executemany(sql, rows, batcherrors=True)` lets Oracle insert every good row and collect the bad ones instead of
+failing the whole batch; `cursor.getbatcherrors()` returns error objects with `.offset` (row index) and `.message`.
+Write `load_claims(conn, rows, max_errors=10)` that uses it, commits only if the number of errors is within
+`max_errors` (otherwise rolls back), and returns `{"loaded": n, "errors": [(claim_id, message)], "committed": bool}`.
+Unit-test it with `fake_conn(errors)` (a `MagicMock` connection whose cursor's `getbatcherrors` returns the
+given list) and a small `FakeErr(offset, message)` dataclass.
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS
+rows = [(c["claim_id"], c["billed"]) for c in CLAIMS]
+conn = fake_conn([FakeErr(2, "ORA-00001: unique constraint violated"), FakeErr(5, "ORA-01400: cannot insert NULL")])
+r = load_claims(conn, rows)
+assert r == {"loaded": 6, "errors": [("C-5003", "ORA-00001: unique constraint violated"), ("C-5006", "ORA-01400: cannot insert NULL")], "committed": True}
+cur = conn.cursor.return_value
+assert cur.executemany.call_args.kwargs == {"batcherrors": True} and cur.executemany.call_args.args[0].count(":") == 2
+conn2 = fake_conn([FakeErr(i, "ORA-00001") for i in range(3)])
+assert load_claims(conn2, rows, max_errors=2)["committed"] is False and conn2.rollback.called
+```""")
+def _():
+    from dataclasses import dataclass
+    from unittest import mock
+    from amerimed import CLAIMS
+
+    SQL = "INSERT INTO claims_stage (claim_id, billed) VALUES (:1, :2)"
+
+    def load_claims(conn, rows, max_errors=10):
+        cur = conn.cursor()
+        cur.executemany(SQL, rows, batcherrors=True)
+        errors = [(rows[e.offset][0], e.message) for e in cur.getbatcherrors()]
+        ok = len(errors) <= max_errors
+        conn.commit() if ok else conn.rollback()
+        return {"loaded": len(rows) - len(errors), "errors": errors, "committed": ok}
+
+    @dataclass
+    class FakeErr:
+        offset: int
+        message: str
+
+    def fake_conn(errors):
+        conn = mock.MagicMock()
+        conn.cursor.return_value.getbatcherrors.return_value = errors
+        return conn
+
+    rows = [(c["claim_id"], c["billed"]) for c in CLAIMS]
+    conn = fake_conn([FakeErr(2, "ORA-00001: unique constraint violated"), FakeErr(5, "ORA-01400: cannot insert NULL")])
+    r = load_claims(conn, rows)
+    print(r)
+    assert r == {"loaded": 6, "errors": [("C-5003", "ORA-00001: unique constraint violated"),
+                                         ("C-5006", "ORA-01400: cannot insert NULL")], "committed": True}
+    cur = conn.cursor.return_value
+    assert cur.executemany.call_args.kwargs == {"batcherrors": True}
+    assert cur.executemany.call_args.args[0].count(":") == 2
+    conn2 = fake_conn([FakeErr(i, "ORA-00001") for i in range(3)])
+    assert load_claims(conn2, rows, max_errors=2)["committed"] is False and conn2.rollback.called
+
+
+@T.q(E, "Bind variables (the 1,000-item IN-list limit)", """
+Oracle raises `ORA-01795` when an `IN (...)` list has more than **1,000** expressions. Write `in_list_query(column, ids,
+chunk=1000)` returning `(sql, binds)` that splits the ids into `(col IN (:1, ..., :1000) OR col IN (:1001, ...))`
+groups with **numbered** binds, deduplicates the ids while keeping their order, and returns `1 = 0` for an empty list
+(never invalid SQL). Prove the generated SQL on SQLite by translating `:n` to `?n` (SQLite's numbered placeholder).
+
+Acceptance checks:
+
+```python
+sql, binds = in_list_query("encounter_id", list(range(1000, 3500)) + [1001])
+assert sql.count(" IN (") == 3 and ":1000)" in sql and "(:1001" in sql and len(binds) == 2500
+assert in_list_query("encounter_id", []) == ("1 = 0", [])
+assert run_on_sqlite(*in_list_query("encounter_id", [1010, 1003, 1003, 9999])) == [1003, 1010]
+assert len(run_on_sqlite(sql, binds)) == 10
+```""")
+def _():
+    import re
+    import sqlite3
+    from amerimed import ENCOUNTERS
+
+    def in_list_query(column, ids, chunk=1000):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", column):
+            raise ValueError(f"bad column {column!r}")
+        unique = list(dict.fromkeys(ids))
+        if not unique:
+            return "1 = 0", []
+        groups = []
+        for start in range(0, len(unique), chunk):
+            n = len(unique[start:start + chunk])
+            groups.append(f"{column} IN (" + ", ".join(f":{start + i + 1}" for i in range(n)) + ")")
+        return "(" + " OR ".join(groups) + ")", unique
+
+    def run_on_sqlite(where, binds):
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE encounters (encounter_id INT)")
+        conn.executemany("INSERT INTO encounters VALUES (?)", [(e["encounter_id"],) for e in ENCOUNTERS])
+        sql = re.sub(r":(\d+)", r"?\1", f"SELECT encounter_id FROM encounters WHERE {where} ORDER BY encounter_id")
+        return [r[0] for r in conn.execute(sql, binds)]
+
+    sql, binds = in_list_query("encounter_id", list(range(1000, 3500)) + [1001])
+    print(sql[:60], "...", sql[-40:])
+    assert sql.count(" IN (") == 3 and ":1000)" in sql and "(:1001" in sql and len(binds) == 2500
+    assert in_list_query("encounter_id", []) == ("1 = 0", [])
+    assert run_on_sqlite(*in_list_query("encounter_id", [1010, 1003, 1003, 9999])) == [1003, 1010]
+    assert len(run_on_sqlite(sql, binds)) == 10
+
+
+@T.q(E, "PL/SQL calls (callfunc, callproc and OUT variables)", """
+Write a small data-access layer for an Oracle billing package: `balance(conn, pid)` uses
+`cursor.callfunc("billing_pkg.patient_balance", oracledb.DB_TYPE_NUMBER, [pid])`; `close_encounter(conn, eid, charge)`
+uses `cursor.callproc("billing_pkg.close_encounter", [eid, charge, status_var])` where `status_var =
+cursor.var(oracledb.DB_TYPE_VARCHAR)` is an OUT parameter read with `.getvalue()`; a non-`OK` status raises
+`BillingError`. Include the PL/SQL package spec as text. Test with mocks: the right names, types and arguments.
+
+Acceptance checks:
+
+```python
+from unittest import mock
+import oracledb
+conn = mock.MagicMock()
+cur = conn.cursor.return_value.__enter__.return_value
+cur.callfunc.return_value = 100.0
+assert balance(conn, 101) == 100.0
+cur.callfunc.assert_called_once_with("billing_pkg.patient_balance", oracledb.DB_TYPE_NUMBER, [101])
+cur.var.return_value.getvalue.return_value = "OK"
+close_encounter(conn, 1010, 95.0)
+assert cur.callproc.call_args.args[0] == "billing_pkg.close_encounter" and cur.callproc.call_args.args[1][:2] == [1010, 95.0]
+cur.var.assert_called_with(oracledb.DB_TYPE_VARCHAR)
+cur.var.return_value.getvalue.return_value = "ALREADY_CLOSED"
+try:
+    close_encounter(conn, 1001, 1.0); raise AssertionError
+except BillingError as e:
+    assert "ALREADY_CLOSED" in str(e)
+assert "FUNCTION patient_balance" in PACKAGE_SPEC
+```""")
+def _():
+    from unittest import mock
+    import oracledb
+
+    PACKAGE_SPEC = """
+    CREATE OR REPLACE PACKAGE billing_pkg AS
+        FUNCTION patient_balance(p_patient_id IN NUMBER) RETURN NUMBER;
+        PROCEDURE close_encounter(p_encounter_id IN NUMBER, p_charge IN NUMBER, p_status OUT VARCHAR2);
+    END billing_pkg;
+    """
+
+    class BillingError(Exception):
+        pass
+
+    def balance(conn, pid):
+        with conn.cursor() as cur:
+            return cur.callfunc("billing_pkg.patient_balance", oracledb.DB_TYPE_NUMBER, [pid])
+
+    def close_encounter(conn, eid, charge):
+        with conn.cursor() as cur:
+            status = cur.var(oracledb.DB_TYPE_VARCHAR)
+            cur.callproc("billing_pkg.close_encounter", [eid, charge, status])
+            if status.getvalue() != "OK":
+                raise BillingError(f"encounter {eid}: {status.getvalue()}")
+
+    conn = mock.MagicMock()
+    cur = conn.cursor.return_value.__enter__.return_value
+    cur.callfunc.return_value = 100.0
+    assert balance(conn, 101) == 100.0
+    cur.callfunc.assert_called_once_with("billing_pkg.patient_balance", oracledb.DB_TYPE_NUMBER, [101])
+    cur.var.return_value.getvalue.return_value = "OK"
+    close_encounter(conn, 1010, 95.0)
+    assert cur.callproc.call_args.args[0] == "billing_pkg.close_encounter"
+    assert cur.callproc.call_args.args[1][:2] == [1010, 95.0]
+    cur.var.assert_called_with(oracledb.DB_TYPE_VARCHAR)
+    cur.var.return_value.getvalue.return_value = "ALREADY_CLOSED"
+    try:
+        close_encounter(conn, 1001, 1.0)
+        raise AssertionError
+    except BillingError as e:
+        print("BillingError:", e)
+        assert "ALREADY_CLOSED" in str(e)
+    assert "FUNCTION patient_balance" in PACKAGE_SPEC
+
+
+@T.q(E, "Dates (index-friendly date ranges instead of TRUNC)", """
+Oracle `DATE` columns include a time. `WHERE TRUNC(visit_time) = :d` is correct but cannot use a normal index on
+`visit_time`; the index-friendly form is a **half-open range** `visit_time >= :d AND visit_time < :d + 1`. Write
+`day_range(day)`, `month_range(year, month)` (handling December) and `range_sql(column, start, end)` that returns the
+Oracle SQL with binds. Prove the range logic with SQLite on timestamps at 00:00:00, 23:59:59 and the next midnight
+(the next midnight must be **excluded**). `count_on_sqlite(day)` and `count_month_on_sqlite(year, month)` count rows
+of a `visits(visit_time)` table holding `2024-02-29 23:59:59`, `2024-03-01 00:00:00`, `2024-03-01 23:59:59`,
+`2024-03-02 00:00:00`, `2024-02-01 00:00:00`, `2024-02-15 12:00:00` and `2024-02-28 08:30:00`.
+
+Acceptance checks:
+
+```python
+import datetime as dt
+assert month_range(2024, 12) == (dt.datetime(2024, 12, 1), dt.datetime(2025, 1, 1))
+assert range_sql("visit_time", *day_range(dt.date(2024, 3, 1))) == ("visit_time >= :start_ts AND visit_time < :end_ts",
+    {"start_ts": dt.datetime(2024, 3, 1), "end_ts": dt.datetime(2024, 3, 2)})
+assert count_on_sqlite(dt.date(2024, 3, 1)) == 2
+assert count_month_on_sqlite(2024, 2) == 4
+```""")
+def _():
+    import datetime as dt
+    import sqlite3
+
+    def day_range(day):
+        start = dt.datetime.combine(day, dt.time())
+        return start, start + dt.timedelta(days=1)
+
+    def month_range(year, month):
+        start = dt.datetime(year, month, 1)
+        end = dt.datetime(year + (month == 12), month % 12 + 1, 1)
+        return start, end
+
+    def range_sql(column, start, end):
+        return f"{column} >= :start_ts AND {column} < :end_ts", {"start_ts": start, "end_ts": end}
+
+    def db():
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE visits (visit_time TEXT)")
+        times = ["2024-02-29 23:59:59", "2024-03-01 00:00:00", "2024-03-01 23:59:59", "2024-03-02 00:00:00",
+                 "2024-02-01 00:00:00", "2024-02-15 12:00:00", "2024-02-28 08:30:00"]
+        conn.executemany("INSERT INTO visits VALUES (?)", [(t,) for t in times])
+        return conn
+
+    def count(where, binds):
+        binds = {k: v.strftime("%Y-%m-%d %H:%M:%S") for k, v in binds.items()}
+        return db().execute(f"SELECT COUNT(*) FROM visits WHERE {where}", binds).fetchone()[0]
+
+    def count_on_sqlite(day):
+        return count(*range_sql("visit_time", *day_range(day)))
+
+    def count_month_on_sqlite(year, month):
+        return count(*range_sql("visit_time", *month_range(year, month)))
+
+    assert month_range(2024, 12) == (dt.datetime(2024, 12, 1), dt.datetime(2025, 1, 1))
+    assert range_sql("visit_time", *day_range(dt.date(2024, 3, 1))) == (
+        "visit_time >= :start_ts AND visit_time < :end_ts",
+        {"start_ts": dt.datetime(2024, 3, 1), "end_ts": dt.datetime(2024, 3, 2)})
+    print(count_on_sqlite(dt.date(2024, 3, 1)), count_month_on_sqlite(2024, 2))
+    assert count_on_sqlite(dt.date(2024, 3, 1)) == 2
+    assert count_month_on_sqlite(2024, 2) == 4
+
+
+@T.q(E, "Hierarchical queries (CONNECT BY and recursive CTEs)", """
+Providers refer patients to other providers; the `referrals` table has `(provider_id, referred_by)`. Write the Oracle
+query with `START WITH referred_by IS NULL CONNECT BY PRIOR provider_id = referred_by` returning each provider's
+`LEVEL` and `SYS_CONNECT_BY_PATH(name, '/')`. Then write the **portable** recursive CTE (`WITH RECURSIVE` in SQLite /
+PostgreSQL, plain `WITH` in Oracle 11gR2+) and run it on SQLite: it must return the same levels and paths, ordered
+depth-first like `CONNECT BY` (use the path as the sort key). Test data: the 4 PROVIDERS plus provider 5
+`Dr. Ana Silva`; referrals `(1, None), (2, 1), (3, 2), (4, 2), (5, 1)`; write `referral_tree()` returning the rows.
+
+Acceptance checks:
+
+```python
+rows = referral_tree()
+assert rows[0] == (1, 1, "/Dr. Priya Nair")
+assert (3, 3, "/Dr. Priya Nair/Dr. Thomas Reed/Dr. Laura Kim") in rows
+assert [r[0] for r in rows] == [1, 5, 2, 3, 4]
+assert "CONNECT BY PRIOR r.provider_id = r.referred_by" in ORACLE_SQL
+```""")
+def _():
+    import sqlite3
+    from amerimed import PROVIDERS
+
+    ORACLE_SQL = """
+        SELECT p.provider_id, LEVEL, SYS_CONNECT_BY_PATH(p.name, '/') AS path
+        FROM referrals r JOIN providers p ON p.provider_id = r.provider_id
+        START WITH r.referred_by IS NULL
+        CONNECT BY PRIOR r.provider_id = r.referred_by
+        ORDER SIBLINGS BY p.name
+    """
+
+    CTE = """
+        WITH RECURSIVE tree(provider_id, lvl, path) AS (
+            SELECT r.provider_id, 1, '/' || p.name
+            FROM referrals r JOIN providers p ON p.provider_id = r.provider_id
+            WHERE r.referred_by IS NULL
+            UNION ALL
+            SELECT r.provider_id, t.lvl + 1, t.path || '/' || p.name
+            FROM tree t JOIN referrals r ON r.referred_by = t.provider_id
+            JOIN providers p ON p.provider_id = r.provider_id
+        )
+        SELECT provider_id, lvl, path FROM tree ORDER BY path
+    """
+
+    def referral_tree():
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE providers (provider_id INT, name TEXT)")
+        conn.executemany("INSERT INTO providers VALUES (?, ?)",
+                         [(p["provider_id"], p["name"]) for p in PROVIDERS] + [(5, "Dr. Ana Silva")])
+        conn.execute("CREATE TABLE referrals (provider_id INT, referred_by INT)")
+        conn.executemany("INSERT INTO referrals VALUES (?, ?)", [(1, None), (2, 1), (3, 2), (4, 2), (5, 1)])
+        return conn.execute(CTE).fetchall()
+
+    rows = referral_tree()
+    for r in rows:
+        print(r)
+    assert rows[0] == (1, 1, "/Dr. Priya Nair")
+    assert (3, 3, "/Dr. Priya Nair/Dr. Thomas Reed/Dr. Laura Kim") in rows
+    assert [r[0] for r in rows] == [1, 5, 2, 3, 4]
+    assert "CONNECT BY PRIOR r.provider_id = r.referred_by" in ORACLE_SQL

@@ -937,3 +937,293 @@ INTAKE_LINES   list   5
 ICD10_CODES    dict   6
 DIAGNOSES      list   10
 ```
+
+## Expert
+
+### VAR-E01 · Reassign and delete (aliasing)
+
+A nurse writes `saved = census` to "save" the ward census before updating it, and the saved copy changes too.
+Write `snapshot(census)` that returns a copy that never changes when `census` (a dict of ward -> list of patient ids)
+is modified later, and `diff(before, after)` that returns `{ward: (added_ids, removed_ids)}` for the wards that changed.
+
+Acceptance checks:
+
+```python
+census = {"ICU": [101, 102], "ER": [103]}
+before = snapshot(census)
+census["ICU"].append(104); census["ER"].remove(103); census["Peds"] = [105]
+assert before == {"ICU": [101, 102], "ER": [103]}
+assert before["ICU"] is not census["ICU"]
+assert diff(before, census) == {"ICU": ([104], []), "ER": ([], [103]), "Peds": ([105], [])}
+```
+
+```python
+import copy
+
+def snapshot(census):
+    return copy.deepcopy(census)  # a shallow .copy() would still share the inner lists
+
+def diff(before, after):
+    out = {}
+    for ward in {**before, **after}:
+        old, new = before.get(ward, []), after.get(ward, [])
+        added = [p for p in new if p not in old]
+        removed = [p for p in old if p not in new]
+        if added or removed:
+            out[ward] = (added, removed)
+    return out
+
+census = {"ICU": [101, 102], "ER": [103]}
+before = snapshot(census)
+census["ICU"].append(104); census["ER"].remove(103); census["Peds"] = [105]
+assert before == {"ICU": [101, 102], "ER": [103]}
+assert before["ICU"] is not census["ICU"]
+assert diff(before, census) == {"ICU": ([104], []), "ER": ([], [103]), "Peds": ([105], [])}
+print(diff(before, census))
+```
+
+Output:
+
+```text
+{'ICU': ([104], []), 'ER': ([], [103]), 'Peds': ([105], [])}
+```
+
+### VAR-E02 · Multiple assignment
+
+Three providers rotate on call: `("Nair", "Reed", "Kim")` means Nair is primary, Reed backup and Kim off.
+Each day everyone moves up one place. Write `rotate(oncall, days)` that uses only tuple unpacking and assignment for
+the move (no list methods) and never moves more than 2 times, even for a huge `days`. Then write `schedule(oncall, n)`
+that returns `n` daily tuples starting with today.
+
+Acceptance checks:
+
+```python
+assert rotate(("Nair", "Reed", "Kim"), 1) == ("Reed", "Kim", "Nair")
+assert rotate(("Nair", "Reed", "Kim"), 3) == ("Nair", "Reed", "Kim")
+assert rotate(("Nair", "Reed", "Kim"), 1_000_000_001) == ("Kim", "Nair", "Reed")
+assert schedule(("Nair", "Reed", "Kim"), 4)[-1] == ("Nair", "Reed", "Kim")
+```
+
+```python
+def rotate(oncall, days):
+    a, b, c = oncall
+    for _ in range(days % 3):  # 0, 1 or 2 moves
+        a, b, c = b, c, a
+    return a, b, c
+
+def schedule(oncall, n):
+    return [rotate(oncall, d) for d in range(n)]
+
+assert rotate(("Nair", "Reed", "Kim"), 1) == ("Reed", "Kim", "Nair")
+assert rotate(("Nair", "Reed", "Kim"), 3) == ("Nair", "Reed", "Kim")
+assert rotate(("Nair", "Reed", "Kim"), 1_000_000_001) == ("Kim", "Nair", "Reed")
+assert schedule(("Nair", "Reed", "Kim"), 4)[-1] == ("Nair", "Reed", "Kim")
+for day, t in enumerate(schedule(("Nair", "Reed", "Kim"), 4)):
+    print(day, t)
+```
+
+Output:
+
+```text
+0 ('Nair', 'Reed', 'Kim')
+1 ('Reed', 'Kim', 'Nair')
+2 ('Kim', 'Nair', 'Reed')
+3 ('Nair', 'Reed', 'Kim')
+```
+
+### VAR-E03 · Naming rules
+
+Column headers from a lab export must become Python variable names. Write `to_identifier(label)`:
+lower-case; every run of characters other than `a-z` and `0-9` becomes one `_`; no leading or trailing `_`; a leading
+digit gets a `_` prefix; a Python keyword gets a `_` suffix. Also write `is_valid_name(s)`, True only for valid
+identifiers that are not keywords. Every output of `to_identifier` must pass `is_valid_name`.
+
+Acceptance checks:
+
+```python
+assert to_identifier("Heart Rate (bpm)") == "heart_rate_bpm"
+assert to_identifier("  2nd Opinion?? ") == "_2nd_opinion"
+assert to_identifier("class") == "class_"
+assert to_identifier("Temp °F") == "temp_f"
+assert not is_valid_name("2nd") and not is_valid_name("for") and is_valid_name("_x1")
+assert all(is_valid_name(to_identifier(s)) for s in ["Heart Rate (bpm)", "2nd Opinion", "class", "None", "a-b-c", "!!"])
+```
+
+```python
+import keyword
+import re
+
+def is_valid_name(s):
+    return s.isidentifier() and not keyword.iskeyword(s)
+
+def to_identifier(label):
+    name = re.sub(r"[^0-9a-z]+", "_", label.lower()).strip("_") or "_"
+    if name[0].isdigit():
+        name = "_" + name
+    if keyword.iskeyword(name):
+        name += "_"
+    return name
+
+assert to_identifier("Heart Rate (bpm)") == "heart_rate_bpm"
+assert to_identifier("  2nd Opinion?? ") == "_2nd_opinion"
+assert to_identifier("class") == "class_"
+assert to_identifier("Temp °F") == "temp_f"
+assert not is_valid_name("2nd") and not is_valid_name("for") and is_valid_name("_x1")
+labels = ["Heart Rate (bpm)", "2nd Opinion", "class", "None", "a-b-c", "!!"]
+assert all(is_valid_name(to_identifier(s)) for s in labels)
+print({s: to_identifier(s) for s in labels})
+```
+
+Output:
+
+```text
+{'Heart Rate (bpm)': 'heart_rate_bpm', '2nd Opinion': '_2nd_opinion', 'class': 'class_', 'None': 'none', 'a-b-c': 'a_b_c', '!!': '_'}
+```
+
+### VAR-E04 · Simple creation, reassign and delete
+
+Build a tiny "variable table" interpreter for a nurse's scratchpad. `run(lines)` executes the commands and returns the
+final table (a dict). Commands: `set NAME VALUE` (VALUE is an int, or an existing NAME whose value is copied),
+`del NAME` and `swap A B`. Unknown names, invalid identifiers and unknown commands raise `ValueError` with the line
+number in the message. Do **not** use `eval` or `exec`.
+
+Acceptance checks:
+
+```python
+assert run(["set bed 4", "set icu bed", "set bed 7", "swap bed icu"]) == {"bed": 4, "icu": 7}
+assert run(["set a 1", "del a"]) == {}
+assert run(["set t -3"]) == {"t": -3}
+for bad in (["del ghost"], ["set 9x 1"], ["set a b"], ["jump a"]):
+    try:
+        run(bad); raise AssertionError("should fail")
+    except ValueError as e:
+        assert "line 1" in str(e)
+```
+
+```python
+def run(lines):
+    table = {}
+    for n, line in enumerate(lines, 1):
+        cmd, *args = line.split()
+
+        def name(s):
+            if not s.isidentifier():
+                raise ValueError(f"line {n}: invalid name {s!r}")
+            return s
+
+        def known(s):
+            if s not in table:
+                raise ValueError(f"line {n}: unknown name {s!r}")
+            return s
+
+        if cmd == "set" and len(args) == 2:
+            target, value = name(args[0]), args[1]
+            table[target] = int(value) if value.lstrip("-").isdigit() else table[known(value)]
+        elif cmd == "del" and len(args) == 1:
+            del table[known(args[0])]
+        elif cmd == "swap" and len(args) == 2:
+            a, b = known(args[0]), known(args[1])
+            table[a], table[b] = table[b], table[a]
+        else:
+            raise ValueError(f"line {n}: bad command {line!r}")
+    return table
+
+assert run(["set bed 4", "set icu bed", "set bed 7", "swap bed icu"]) == {"bed": 4, "icu": 7}
+assert run(["set a 1", "del a"]) == {}
+assert run(["set t -3"]) == {"t": -3}
+for bad in (["del ghost"], ["set 9x 1"], ["set a b"], ["jump a"]):
+    try:
+        run(bad)
+        raise AssertionError("should fail")
+    except ValueError as e:
+        assert "line 1" in str(e)
+        print(e)
+```
+
+Output:
+
+```text
+line 1: unknown name 'ghost'
+line 1: invalid name '9x'
+line 1: unknown name 'b'
+line 1: bad command 'jump a'
+```
+
+### VAR-E05 · Constants
+
+Python has no real constants. Make `LIMITS` a read-only settings object for vital-sign limits that supports attribute
+access (`LIMITS.MAX_SYSTOLIC`) and mapping access (`LIMITS["MAX_SYSTOLIC"]`), where **any** attempt to assign, delete or
+add a value raises `AttributeError` or `TypeError`. Use it to flag VITALS rows above `MAX_SYSTOLIC = 140` or
+`MAX_HEART_RATE = 100` (a missing heart rate is not a flag), returning `(patient_id, date)` pairs.
+
+Acceptance checks:
+
+```python
+from amerimed import VITALS
+assert LIMITS.MAX_SYSTOLIC == LIMITS["MAX_SYSTOLIC"] == 140
+for attempt in (lambda: setattr(LIMITS, "MAX_SYSTOLIC", 200),
+                lambda: LIMITS.__setitem__("MAX_SYSTOLIC", 200),
+                lambda: delattr(LIMITS, "MAX_HEART_RATE"),
+                lambda: setattr(LIMITS, "NEW", 1)):
+    try:
+        attempt(); raise AssertionError("constant was changed")
+    except (AttributeError, TypeError):
+        pass
+assert flagged(VITALS) == [(102, "2024-01-09"), (103, "2024-01-15"), (104, "2024-02-11"), (106, "2024-03-01")]
+```
+
+```python
+from types import MappingProxyType
+from amerimed import VITALS
+
+class Constants:
+    __slots__ = ("_data",)
+
+    def __init__(self, **values):
+        object.__setattr__(self, "_data", MappingProxyType(dict(values)))
+
+    def __getattr__(self, name):
+        try:
+            return self._data[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+    def __getitem__(self, name):
+        return self._data[name]
+
+    def __setattr__(self, name, value):
+        raise AttributeError(f"{name} is a constant")
+
+    def __delattr__(self, name):
+        raise AttributeError(f"{name} is a constant")
+
+LIMITS = Constants(MAX_SYSTOLIC=140, MAX_HEART_RATE=100)
+
+def flagged(rows):
+    return [(v["patient_id"], v["date"]) for v in rows
+            if v["systolic"] > LIMITS.MAX_SYSTOLIC
+            or (v["heart_rate"] is not None and v["heart_rate"] > LIMITS.MAX_HEART_RATE)]
+
+assert LIMITS.MAX_SYSTOLIC == LIMITS["MAX_SYSTOLIC"] == 140
+for attempt in (lambda: setattr(LIMITS, "MAX_SYSTOLIC", 200),
+                lambda: LIMITS.__setitem__("MAX_SYSTOLIC", 200),
+                lambda: delattr(LIMITS, "MAX_HEART_RATE"),
+                lambda: setattr(LIMITS, "NEW", 1)):
+    try:
+        attempt()
+        raise AssertionError("constant was changed")
+    except (AttributeError, TypeError) as e:
+        print(type(e).__name__, e)
+assert flagged(VITALS) == [(102, "2024-01-09"), (103, "2024-01-15"), (104, "2024-02-11"), (106, "2024-03-01")]
+print(flagged(VITALS))
+```
+
+Output:
+
+```text
+AttributeError MAX_SYSTOLIC is a constant
+AttributeError __setitem__
+AttributeError MAX_HEART_RATE is a constant
+AttributeError NEW is a constant
+[(102, '2024-01-09'), (103, '2024-01-15'), (104, '2024-02-11'), (106, '2024-03-01')]
+```

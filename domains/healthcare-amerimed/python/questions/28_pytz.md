@@ -221,3 +221,108 @@ the run instant (UTC) for Chicago on 2024-03-09/10/11 and 2024-11-02/03/04, runn
 
 Create a frozen dataclass `Appointment(start_utc, site_tz, minutes)` that validates `start_utc` is aware and in UTC, with properties
 `local_start`, `local_end` and `__str__` showing local times. Build two appointments.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### TZ-E01 · Creating a date at a time zone (DST gaps and overlaps)
+
+Daylight saving time creates local times that **do not exist** (2024-03-10 02:30 in Chicago) and times that happen
+**twice** (2024-11-03 01:30). Write `localize_strict(naive, tz_name)` with pytz that raises
+`pytz.NonExistentTimeError` / `pytz.AmbiguousTimeError` (`is_dst=None`), and `localize_safe(naive, tz_name)` that
+shifts a non-existent time forward by the gap and picks the **first** (DST) occurrence of an ambiguous time. Show the
+same with `zoneinfo` using `fold`.
+
+Acceptance checks:
+
+```python
+import pytz
+from datetime import datetime
+gap, dup = datetime(2024, 3, 10, 2, 30), datetime(2024, 11, 3, 1, 30)
+for naive, err in ((gap, pytz.NonExistentTimeError), (dup, pytz.AmbiguousTimeError)):
+    try:
+        localize_strict(naive, "America/Chicago"); raise AssertionError
+    except err:
+        pass
+assert localize_safe(gap, "America/Chicago").isoformat() == "2024-03-10T03:30:00-05:00"
+assert localize_safe(dup, "America/Chicago").isoformat() == "2024-11-03T01:30:00-05:00"
+assert zone_both(dup, "America/Chicago") == ("-05:00", "-06:00")
+```
+
+### TZ-E02 · Converting a time zone to another (shift handover across sites)
+
+AmeriMed sites are in `America/New_York` (NY, FL), `America/Chicago` (TX, IL) and `America/Los_Angeles` (CA). A
+telehealth doctor in New York covers every site from 07:00 to 19:00 **New York time**. For a given date, write
+`coverage(date)` returning, per site time zone, the local start and end times of that shift as `"HH:MM"` strings and
+the UTC offsets. Then check which ENCOUNTERS dates (treat each encounter as 10:00 local time at the **patient's state**
+zone) fall inside that doctor's shift with `inside_shift(encounter)`.
+
+Acceptance checks:
+
+```python
+from datetime import date
+from amerimed import ENCOUNTERS
+c = coverage(date(2024, 3, 7))
+assert c["America/Chicago"] == ("06:00", "18:00", "-06:00")
+assert c["America/Los_Angeles"] == ("04:00", "16:00", "-08:00")
+c2 = coverage(date(2024, 3, 11))
+assert c2["America/New_York"] == ("07:00", "19:00", "-04:00")
+assert all(inside_shift(e) for e in ENCOUNTERS)
+```
+
+### TZ-E03 · pytz pitfalls (never pass a pytz zone to the datetime constructor)
+
+`datetime(2024, 1, 5, 9, 0, tzinfo=pytz.timezone("America/Chicago"))` gives the strange offset `-05:51` (Local Mean
+Time from the 1800s). Demonstrate the bug, then show the three correct ways: `tz.localize(naive)`, zoneinfo in the
+constructor, and building from UTC with `astimezone`. Also show that adding `timedelta(days=1)` across a DST change to a
+pytz-aware datetime needs `tz.normalize`, while zoneinfo datetimes do wall-clock arithmetic.
+
+Acceptance checks:
+
+```python
+r = pitfalls()
+assert r["bug_offset"] == "-05:51"
+assert r["localize"] == r["zoneinfo"] == r["from_utc"] == "2024-01-05T09:00:00-06:00"
+assert r["pytz_plus_day_raw"] == "2024-03-10T09:00:00-06:00"
+assert r["pytz_plus_day_normalized"] == "2024-03-10T10:00:00-05:00"
+assert r["zoneinfo_plus_day"] == "2024-03-10T09:00:00-05:00"
+```
+
+### TZ-E04 · Storing and comparing aware datetimes (UTC in, local out)
+
+Medication administration times are recorded at different sites. Store every event in UTC (aware), sort them, and
+detect **dose interval violations**: Warfarin doses for one patient must be at least 22 hours apart. The events arrive
+as local strings with a site zone; one crosses the DST change. Write `to_utc(local_str, tz_name)` and
+`violations(events, min_hours)` that returns `(event_a, event_b, hours_apart)` for each violation, reporting local
+times back in the site zone.
+
+Acceptance checks:
+
+```python
+events = [("2024-03-09 08:00", "America/Chicago"), ("2024-03-10 07:30", "America/Chicago"),
+          ("2024-03-11 06:00", "America/New_York"), ("2024-03-12 06:00", "America/Chicago")]
+v = violations(events, 22)
+assert v == [("2024-03-10 07:30 CDT", "2024-03-11 06:00 EDT", 21.5)]
+assert to_utc("2024-03-10 07:30", "America/Chicago").isoformat() == "2024-03-10T12:30:00+00:00"
+```
+
+### TZ-E05 · Converting time zones (daily cut-off reports)
+
+Each site's "day" runs midnight to midnight **local** time, but the database stores UTC. Write
+`utc_window(day, tz_name)` returning the UTC start and end for that local day (the end is the next local midnight, so
+DST days are 23 or 25 hours long), `hours(window)`, and `bucket(utc_events, tz_name)` that groups UTC timestamps into local dates.
+Check the window lengths for Chicago on 2024-03-10 and 2024-11-03.
+
+Acceptance checks:
+
+```python
+from datetime import date, datetime, timezone
+s, e = utc_window(date(2024, 3, 10), "America/Chicago")
+assert (s.isoformat(), e.isoformat()) == ("2024-03-10T06:00:00+00:00", "2024-03-11T05:00:00+00:00")
+assert hours(utc_window(date(2024, 3, 10), "America/Chicago")) == 23
+assert hours(utc_window(date(2024, 11, 3), "America/Chicago")) == 25
+ev = [datetime(2024, 3, 10, 5, 59, tzinfo=timezone.utc), datetime(2024, 3, 10, 6, 0, tzinfo=timezone.utc),
+      datetime(2024, 3, 11, 4, 59, tzinfo=timezone.utc)]
+assert bucket(ev, "America/Chicago") == {"2024-03-09": 1, "2024-03-10": 2}
+```

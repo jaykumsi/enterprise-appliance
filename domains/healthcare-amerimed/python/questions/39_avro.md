@@ -257,3 +257,106 @@ Model change-data-capture events for the patients table in Avro: each event has 
 ### AVRO-A15 · Documenting schemas
 
 Add `doc` strings to every field of PATIENT_SCHEMA and generate a Markdown data dictionary (field, type, nullable, default, doc) from the schema.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### AVRO-E01 · Schema evolution (reader vs writer schemas)
+
+Version 1 of the encounter schema had `encounter_id`, `patient_id`, `charge` (nullable double) and `type` (enum
+Outpatient/Inpatient/Emergency). Version 2: renames `charge` to `amount` (use `aliases`), adds `status` with default
+`"Unknown"`, drops `patient_id`, and **adds** enum symbol `Telehealth` with an enum `default` of `"Outpatient"`.
+Write ENCOUNTERS with v1, read them with v2 as the reader schema, and show that a file written by v2 containing
+`Telehealth` can still be read by a v1 reader thanks to the enum default.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+rows = evolve_v1_to_v2(ENCOUNTERS)
+assert rows[0] == {"encounter_id": 1001, "amount": 180.0, "type": "Outpatient", "status": "Unknown"}
+assert rows[-1]["amount"] is None and "patient_id" not in rows[0]
+assert read_v2_with_v1([{"encounter_id": 2001, "amount": 50.0, "type": "Telehealth", "status": "Open"}]) == \
+       [{"encounter_id": 2001, "patient_id": None, "charge": None, "type": "Outpatient"}]
+```
+
+### AVRO-E02 · Logical types (decimal, date and timestamp)
+
+Money must not be stored as a float. Write a schema where `billed` and `paid` use the `decimal` logical type
+(`bytes`, precision 10, scale 2), `service_date` uses `date` and `loaded_at` uses `timestamp-millis`. Convert CLAIMS
+(joined to encounter dates) into records with `Decimal` and `datetime.date` values, write them, read them back and
+prove the totals are **exact**. Show what happens when a value has more decimal places than the scale allows.
+
+Acceptance checks:
+
+```python
+import datetime as dt
+from decimal import Decimal
+rows = write_and_read_claims()
+assert sum(r["billed"] for r in rows) == Decimal("19280.50") and sum(r["paid"] for r in rows) == Decimal("7060.00")
+assert rows[0]["service_date"] == dt.date(2024, 1, 5) and rows[0]["loaded_at"].tzinfo is not None
+try:
+    write_one({"claim_id": "X", "billed": Decimal("1.005"), "paid": Decimal("0"), "service_date": dt.date(2024, 1, 1),
+               "loaded_at": dt.datetime(2024, 1, 1, tzinfo=dt.timezone.utc)}); raise AssertionError
+except ValueError:
+    pass
+```
+
+### AVRO-E03 · Writing Avro files (append, codecs and metadata)
+
+Write a nightly job that **appends** each day's encounters to one Avro file (`fastavro.writer` in `"a+b"` mode with the
+schema taken from the existing file), uses the `deflate` codec, stores custom metadata (`amerimed.source`,
+`amerimed.version`) in the header, and a `sync_interval` small enough to create several blocks. Then read the header
+metadata, count blocks with `fastavro.block_reader`, and compare file sizes with codec `null` vs `deflate` for 5,000
+repeated encounters.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+info = nightly_append("enc.avro", [ENCOUNTERS[:4], ENCOUNTERS[4:8], ENCOUNTERS[8:]])
+assert info["records"] == 10 and info["meta"]["amerimed.source"] == "ehr" and info["codec"] == "deflate"
+assert info["blocks"] >= 3
+sizes = codec_sizes(ENCOUNTERS * 500)
+assert sizes["deflate"] < sizes["null"] / 3
+```
+
+### AVRO-E04 · Schema generation (inferring an Avro schema from records)
+
+Write `infer_avro_schema(name, records)` that builds an Avro record schema from Python dicts: `int`/`long` (by range),
+`double`, `boolean`, `string`, nullable unions `["null", T]` with `default: null` when any record has `None` (or the
+key is missing), nested records for dict values and `{"type": "array", "items": T}` for lists. Validate every input
+record against the result with `fastavro.validation.validate_many` and round-trip PATIENTS and a nested document.
+
+Acceptance checks:
+
+```python
+from amerimed import PATIENTS
+s = infer_avro_schema("Patient", PATIENTS)
+fields = {f["name"]: f["type"] for f in s["fields"]}
+assert fields["patient_id"] == "int" and fields["email"] == ["null", "string"] and fields["name"] == "string"
+doc = [{"id": 1, "tags": ["a", "b"], "address": {"state": "TX", "zip": None}, "big": 2**40}]
+s2 = infer_avro_schema("Doc", doc)
+f2 = {f["name"]: f["type"] for f in s2["fields"]}
+assert f2["tags"] == {"type": "array", "items": "string"} and f2["big"] == "long"
+assert f2["address"]["type"] == "record" and roundtrip(s2, doc) == doc and roundtrip(s, PATIENTS) == PATIENTS
+```
+
+### AVRO-E05 · Reading Avro files (projection, filtering and conversion to CSV)
+
+Write `avro_to_csv(avro_path, csv_path, columns, where=None)` that streams an Avro file of encounters, reads **only the
+requested columns** by passing a projected reader schema (a subset of fields: Avro skips the others while decoding),
+applies an optional predicate, and writes CSV with a header. Return the number of rows written. Also write
+`avro_stats(path)` returning the record count, the writer schema's field names and the codec without loading all
+records into a list.
+
+Acceptance checks:
+
+```python
+write_encounters("enc.avro")
+n = avro_to_csv("enc.avro", "open.csv", ["encounter_id", "charge"], where=lambda r: r["charge"] is None or r["charge"] > 1000)
+assert n == 5 and open("open.csv").read().splitlines()[:2] == ["encounter_id,charge", "1002,5400.0"]
+st = avro_stats("enc.avro")
+assert st == {"records": 10, "fields": ["encounter_id", "patient_id", "provider_id", "date", "type", "status", "charge"], "codec": "null"}
+```

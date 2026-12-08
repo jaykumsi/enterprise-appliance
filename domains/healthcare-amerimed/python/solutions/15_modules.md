@@ -1077,3 +1077,335 @@ Output:
 ['book'] True False
 ['book']
 ```
+
+## Expert
+
+### MOD-E01 · Using your own module (import caching and reload)
+
+Write a module `formulary.py` (create it from your answer with `Path.write_text`) holding `DRUGS = {"Metformin": 500}`
+and `def max_dose(drug)`. Import it, then change the file on disk to `{"Metformin": 1000}` and show that a second
+`import formulary` still sees 500 (modules are cached in `sys.modules`), while `importlib.reload` sees 1000. Also show
+that `from formulary import DRUGS` taken **before** the reload still points at the old dict.
+
+Acceptance checks:
+
+```python
+# printed by your answer, in this order:
+# first import 500
+# second import 500 (cached: True)
+# after reload 1000
+# old from-import 500
+```
+
+```python
+import importlib
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.getcwd())
+Path("formulary.py").write_text('DRUGS = {"Metformin": 500}\n\ndef max_dose(drug):\n    return DRUGS[drug]\n')
+importlib.invalidate_caches()
+import formulary
+from formulary import DRUGS as old_drugs
+print("first import", formulary.max_dose("Metformin"))
+
+Path("formulary.py").write_text('DRUGS = {"Metformin": 1000}\n\ndef max_dose(drug):\n    return DRUGS[drug]\n')
+import formulary as again
+print("second import", again.max_dose("Metformin"), f"(cached: {again is sys.modules['formulary']})")
+
+# make sure reload sees the new file even if the timestamp did not change
+for cached in Path("__pycache__").glob("formulary*") if Path("__pycache__").exists() else []:
+    cached.unlink()
+importlib.reload(formulary)
+print("after reload", formulary.max_dose("Metformin"))
+print("old from-import", old_drugs["Metformin"])
+assert formulary.DRUGS["Metformin"] == 1000 and old_drugs["Metformin"] == 500
+```
+
+Output:
+
+```text
+first import 500
+second import 500 (cached: True)
+after reload 1000
+old from-import 500
+```
+
+### MOD-E02 · Importing module content (circular imports)
+
+Create two modules that import each other: `patients.py` needs `billing.balance()` and `billing.py` needs
+`patients.PATIENT_NAMES`. Show that `from billing import balance` at the **top** of `patients.py` fails with an
+`ImportError` mentioning a partially initialized module, then fix it two ways: (1) `import billing` (module import,
+attribute used later inside a function) and (2) moving the shared data into a third module `registry.py`.
+
+Acceptance checks:
+
+```python
+# your answer must print an ImportError message containing "partially initialized module"
+# and then: "fix 1: Maria Lopez owes 100.0" and "fix 2: Maria Lopez owes 100.0"
+```
+
+```python
+import importlib
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.getcwd())
+
+def write(folder, files):
+    Path(folder).mkdir()
+    for name, code in files.items():
+        Path(folder, name).write_text(code)
+    sys.path.insert(0, str(Path(folder).resolve()))
+    importlib.invalidate_caches()
+
+def forget(*names):
+    for n in names:
+        sys.modules.pop(n, None)
+
+# broken: from-imports at the top of both modules
+write("broken", {
+    "patients.py": "from billing import balance\nPATIENT_NAMES = {101: 'Maria Lopez'}\n"
+                   "def summary(pid):\n    return f'{PATIENT_NAMES[pid]} owes {balance(pid)}'\n",
+    "billing.py": "from patients import PATIENT_NAMES\ndef balance(pid):\n    return 100.0\n"})
+try:
+    import patients  # noqa: F401
+except ImportError as e:
+    print("ImportError:", e)
+    assert "partially initialized module" in str(e)
+forget("patients", "billing")
+sys.path.pop(0)
+
+# fix 1: import the module, look the attribute up when the function runs
+write("fix1", {
+    "patients.py": "import billing\nPATIENT_NAMES = {101: 'Maria Lopez'}\n"
+                   "def summary(pid):\n    return f'{PATIENT_NAMES[pid]} owes {billing.balance(pid)}'\n",
+    "billing.py": "import patients\ndef balance(pid):\n    return 100.0 if pid in patients.PATIENT_NAMES else 0.0\n"})
+import patients
+print("fix 1:", patients.summary(101))
+forget("patients", "billing")
+sys.path.pop(0)
+
+# fix 2: shared data in a third module, no cycle at all
+write("fix2", {
+    "registry.py": "PATIENT_NAMES = {101: 'Maria Lopez'}\n",
+    "billing.py": "from registry import PATIENT_NAMES\ndef balance(pid):\n"
+                  "    return 100.0 if pid in PATIENT_NAMES else 0.0\n",
+    "patients.py": "from registry import PATIENT_NAMES\nfrom billing import balance\n"
+                   "def summary(pid):\n    return f'{PATIENT_NAMES[pid]} owes {balance(pid)}'\n"})
+import patients
+print("fix 2:", patients.summary(101))
+forget("patients", "billing", "registry")
+```
+
+Output:
+
+```text
+ImportError: cannot import name 'PATIENT_NAMES' from partially initialized module 'patients' (most likely due to a circular import) (<tmp>\broken\patients.py)
+fix 1: Maria Lopez owes 100.0
+fix 2: Maria Lopez owes 100.0
+```
+
+### MOD-E03 · The math module and other standard-library modules
+
+Write `bmi_report(heights_cm, weights_kg)` using `math` and `statistics`: BMI per patient (`kg / m**2`, rounded with
+`round(x, 1)`), plus `mean`, `median`, population `pstdev` and the 90th percentile using `statistics.quantiles(..., n=10,
+method="inclusive")`. Use `math.isclose` (not `==`) to check that the mean of the BMIs equals `fsum(bmis)/len(bmis)`,
+and `math.isfinite` to drop rows with a zero height. Return a dict.
+
+Acceptance checks:
+
+```python
+heights = [165, 180, 170, 175, 0, 160]
+weights = [68, 95, 59, 80, 70, 55]
+r = bmi_report(heights, weights)
+assert r["bmis"] == [25.0, 29.3, 20.4, 26.1, 21.5]
+assert r["mean"] == 24.46 and r["median"] == 25.0 and r["p90"] == 28.02
+assert r["pstdev"] == 3.21 and r["dropped"] == 1
+```
+
+```python
+import math
+import statistics
+
+def bmi_report(heights_cm, weights_kg):
+    bmis, dropped = [], 0
+    for h, w in zip(heights_cm, weights_kg):
+        value = w / (h / 100) ** 2 if h else math.inf
+        if not math.isfinite(value):
+            dropped += 1
+            continue
+        bmis.append(round(value, 1))
+    mean = statistics.mean(bmis)
+    assert math.isclose(mean, math.fsum(bmis) / len(bmis))
+    return {"bmis": bmis, "mean": round(mean, 2), "median": statistics.median(bmis),
+            "pstdev": round(statistics.pstdev(bmis), 2),
+            "p90": round(statistics.quantiles(bmis, n=10, method="inclusive")[-1], 2), "dropped": dropped}
+
+heights = [165, 180, 170, 175, 0, 160]
+weights = [68, 95, 59, 80, 70, 55]
+r = bmi_report(heights, weights)
+print(r)
+assert r["bmis"] == [25.0, 29.3, 20.4, 26.1, 21.5]
+assert r["mean"] == 24.46 and r["median"] == 25.0 and r["p90"] == 28.02
+assert r["pstdev"] == 3.21 and r["dropped"] == 1
+```
+
+Output:
+
+```text
+{'bmis': [25.0, 29.3, 20.4, 26.1, 21.5], 'mean': 24.46, 'median': 25.0, 'pstdev': 3.21, 'p90': 28.02, 'dropped': 1}
+```
+
+### MOD-E04 · Packages (plugin discovery)
+
+Build a plugin system: create a package `exporters/` with `__init__.py` and modules `csv_exporter.py` and
+`json_exporter.py`, each defining `FORMAT = "csv"`/`"json"` and `def export(rows) -> str`. Write `load_plugins(pkg)`
+that discovers every module in the package with `pkgutil.iter_modules` and `importlib.import_module` (no hard-coded
+module names) and returns `{FORMAT: export}`. Modules without `FORMAT` are ignored. Export the first two PATIENTS ids
+and names with both plugins.
+
+Acceptance checks:
+
+```python
+import json
+from amerimed import PATIENTS
+rows = [{"patient_id": p["patient_id"], "name": p["name"]} for p in PATIENTS[:2]]
+plugins = load_plugins("exporters")
+assert sorted(plugins) == ["csv", "json"]
+assert plugins["csv"](rows) == "patient_id,name\r\n101,Maria Lopez\r\n102,James Carter\r\n"
+assert json.loads(plugins["json"](rows)) == rows
+```
+
+```python
+import importlib
+import json
+import os
+import pkgutil
+import sys
+from pathlib import Path
+from amerimed import PATIENTS
+
+sys.path.insert(0, os.getcwd())
+pkg = Path("exporters")
+pkg.mkdir()
+(pkg / "__init__.py").write_text('"""Exporter plugins: each module defines FORMAT and export(rows)."""\n')
+(pkg / "csv_exporter.py").write_text(
+    "import csv, io\nFORMAT = 'csv'\n\ndef export(rows):\n    buf = io.StringIO()\n"
+    "    w = csv.DictWriter(buf, fieldnames=list(rows[0]))\n    w.writeheader()\n    w.writerows(rows)\n"
+    "    return buf.getvalue()\n")
+(pkg / "json_exporter.py").write_text("import json\nFORMAT = 'json'\n\ndef export(rows):\n"
+                                      "    return json.dumps(rows, indent=2)\n")
+(pkg / "helpers.py").write_text("def unused():\n    pass\n")  # no FORMAT: ignored
+importlib.invalidate_caches()
+
+def load_plugins(package_name):
+    package = importlib.import_module(package_name)
+    plugins = {}
+    for info in pkgutil.iter_modules(package.__path__):
+        module = importlib.import_module(f"{package_name}.{info.name}")
+        if hasattr(module, "FORMAT"):
+            plugins[module.FORMAT] = module.export
+    return plugins
+
+rows = [{"patient_id": p["patient_id"], "name": p["name"]} for p in PATIENTS[:2]]
+plugins = load_plugins("exporters")
+assert sorted(plugins) == ["csv", "json"]
+assert plugins["csv"](rows) == "patient_id,name\r\n101,Maria Lopez\r\n102,James Carter\r\n"
+assert json.loads(plugins["json"](rows)) == rows
+print(sorted(plugins))
+print(plugins["csv"](rows))
+```
+
+Output:
+
+```text
+['csv', 'json']
+patient_id,name
+101,Maria Lopez
+102,James Carter
+```
+
+### MOD-E05 · Aliasing modules (lazy and optional imports)
+
+Some AmeriMed servers have `pandas`, some do not. Write `get_dataframe_backend()` that tries `import pandas as pd` and
+falls back to a tiny built-in `MiniFrame` class (with `len()`, `.columns` and `.sum(col)`) when pandas is missing.
+Write `optional_import(name)` returning the module or `None` (catch `ModuleNotFoundError` only). Prove the fallback works
+by simulating a missing module: temporarily put `None` into `sys.modules["pandas"]` (this makes `import pandas` raise
+`ImportError`) and restore it afterwards.
+
+Acceptance checks:
+
+```python
+import sys
+from amerimed import ENCOUNTERS
+assert optional_import("json").__name__ == "json" and optional_import("no_such_module_xyz") is None
+backend = frame(ENCOUNTERS)                  # pandas if installed
+assert len(backend) == 10
+with pandas_hidden():
+    mini = frame(ENCOUNTERS)
+    assert type(mini).__name__ == "MiniFrame" and mini.sum("charge") == 19490.5
+assert "pandas" not in sys.modules or sys.modules["pandas"] is not None
+```
+
+```python
+import contextlib
+import importlib
+import sys
+from amerimed import ENCOUNTERS
+
+def optional_import(name):
+    try:
+        return importlib.import_module(name)
+    except ModuleNotFoundError:
+        return None
+
+class MiniFrame:
+    def __init__(self, rows):
+        self.rows = list(rows)
+        self.columns = list(self.rows[0]) if self.rows else []
+
+    def __len__(self):
+        return len(self.rows)
+
+    def sum(self, col):
+        return sum(r[col] for r in self.rows if r[col] is not None)
+
+def frame(rows):
+    try:
+        import pandas as pd
+    except ImportError:  # ModuleNotFoundError is a subclass of ImportError
+        return MiniFrame(rows)
+    return pd.DataFrame(rows)
+
+@contextlib.contextmanager
+def pandas_hidden():
+    saved = sys.modules.get("pandas", "missing")
+    sys.modules["pandas"] = None  # import pandas now raises ImportError
+    try:
+        yield
+    finally:
+        if saved == "missing":
+            del sys.modules["pandas"]
+        else:
+            sys.modules["pandas"] = saved
+
+assert optional_import("json").__name__ == "json" and optional_import("no_such_module_xyz") is None
+backend = frame(ENCOUNTERS)
+assert len(backend) == 10
+print("normal backend:", type(backend).__name__)
+with pandas_hidden():
+    mini = frame(ENCOUNTERS)
+    assert type(mini).__name__ == "MiniFrame" and mini.sum("charge") == 19490.5
+    print("fallback backend:", type(mini).__name__, mini.sum("charge"))
+assert "pandas" not in sys.modules or sys.modules["pandas"] is not None
+```
+
+Output:
+
+```text
+normal backend: DataFrame
+fallback backend: MiniFrame 19490.5
+```

@@ -34,6 +34,30 @@ def connect(**extra):
     return pymysql.connect(host=os.environ.get("MYSQL_HOST", "localhost"), port=int(os.environ.get("MYSQL_PORT", "3306")),
                            database=os.environ.get("MYSQL_DATABASE", "amerimed"), user=os.environ.get("MYSQL_USER", "root"),
                            password=os.environ["MYSQL_PASSWORD"], charset="utf8mb4", connect_timeout=5, **extra)
+
+
+def _sqlite_amerimed():
+    """Helper used by the Expert answers: SQLite stand-in for MySQL with the AmeriMed tables (`?` placeholders
+    instead of PyMySQL's `%s`)."""
+    import sqlite3
+    from amerimed import CLAIMS, ENCOUNTERS, PATIENTS
+    conn = sqlite3.connect(":memory:")
+    conn.executescript("""
+        CREATE TABLE patients (patient_id INTEGER PRIMARY KEY, name TEXT, state TEXT, insurance TEXT, email TEXT,
+                               version INTEGER NOT NULL DEFAULT 1);
+        CREATE TABLE encounters (encounter_id INTEGER PRIMARY KEY, patient_id INTEGER, date TEXT, type TEXT,
+                                 status TEXT, charge REAL);
+        CREATE TABLE claims (claim_id TEXT PRIMARY KEY, encounter_id INTEGER, payer TEXT, billed REAL, paid REAL,
+                             status TEXT);
+    """)
+    conn.executemany("INSERT INTO patients (patient_id, name, state, insurance, email) VALUES (?, ?, ?, ?, ?)",
+                     [(p["patient_id"], p["name"], p["state"], p["insurance"], p["email"]) for p in PATIENTS])
+    conn.executemany("INSERT INTO encounters VALUES (?, ?, ?, ?, ?, ?)",
+                     [(e["encounter_id"], e["patient_id"], e["date"], e["type"], e["status"], e["charge"])
+                      for e in ENCOUNTERS])
+    conn.executemany("INSERT INTO claims VALUES (?, ?, ?, ?, ?, ?)", [tuple(c.values()) for c in CLAIMS])
+    conn.commit()
+    return conn
 ```
 
 ## Beginner
@@ -932,3 +956,346 @@ print(open("encounters_export.csv").readline().strip())
 ```
 
 *Not executed during the build: needs a live service (database, network, mail server or similar).*
+
+## Expert
+
+### MY-E01 · Updates (optimistic locking with a version column)
+
+Two front-desk clerks edit the same patient at the same time; the second save must **not** silently overwrite the
+first. Add optimistic locking: every row has a `version` column; `save_patient(conn, pid, changes, expected_version)`
+runs `UPDATE patients SET ..., version = version + 1 WHERE patient_id = %s AND version = %s` and checks
+`cursor.rowcount`: 0 rows means someone else saved first, so raise `StaleWrite` with the current version. Column names in
+`changes` come from a whitelist. Simulate both clerks on the SQLite stand-in (`?` placeholders).
+
+Acceptance checks:
+
+```python
+conn = _sqlite_amerimed()
+v = load(conn, 104)["version"]
+save_patient(conn, 104, {"email": "rchen@example.com"}, v)            # clerk A
+try:
+    save_patient(conn, 104, {"state": "NV"}, v); raise AssertionError    # clerk B used the old version
+except StaleWrite as e:
+    assert e.current_version == v + 1
+assert load(conn, 104) == {"patient_id": 104, "email": "rchen@example.com", "state": "CA", "version": 2}
+```
+
+```python
+class StaleWrite(Exception):
+    def __init__(self, pid, current_version):
+        super().__init__(f"patient {pid} was changed by someone else (now version {current_version})")
+        self.current_version = current_version
+
+EDITABLE = {"name", "state", "insurance", "email"}
+
+def load(conn, pid):
+    row = conn.execute("SELECT patient_id, email, state, version FROM patients WHERE patient_id = ?",
+                       (pid,)).fetchone()
+    return dict(zip(("patient_id", "email", "state", "version"), row))
+
+def save_patient(conn, pid, changes, expected_version, ph="?"):
+    bad = set(changes) - EDITABLE
+    if bad:
+        raise ValueError(f"cannot edit {sorted(bad)}")
+    sets = ", ".join(f"{col} = {ph}" for col in changes)
+    cur = conn.execute(f"UPDATE patients SET {sets}, version = version + 1 "
+                       f"WHERE patient_id = {ph} AND version = {ph}",
+                       (*changes.values(), pid, expected_version))
+    if cur.rowcount == 0:
+        conn.rollback()
+        raise StaleWrite(pid, load(conn, pid)["version"])
+    conn.commit()
+
+conn = _sqlite_amerimed()
+v = load(conn, 104)["version"]
+save_patient(conn, 104, {"email": "rchen@example.com"}, v)
+try:
+    save_patient(conn, 104, {"state": "NV"}, v)
+    raise AssertionError
+except StaleWrite as e:
+    print("StaleWrite:", e)
+    assert e.current_version == v + 1
+assert load(conn, 104) == {"patient_id": 104, "email": "rchen@example.com", "state": "CA", "version": 2}
+```
+
+Output:
+
+```text
+StaleWrite: patient 104 was changed by someone else (now version 2)
+```
+
+### MY-E02 · Bulk inserts (chunked executemany with per-chunk commits and timing)
+
+PyMySQL's `executemany` rewrites `INSERT ... VALUES (%s, ...)` into one multi-row statement, so very large batches can
+exceed `max_allowed_packet`. Write `bulk_load(conn, rows, chunk=1000)` that inserts in chunks inside a transaction per
+chunk, returns the number of chunks and rows, and on failure reports **which chunk** failed while keeping the earlier
+chunks committed. Compare the time of 20,000 single-row inserts with commits after each row vs chunked loading.
+
+Acceptance checks:
+
+```python
+conn = _sqlite_amerimed(); conn.execute("CREATE TABLE vitals_big (id INTEGER PRIMARY KEY, pid INT, systolic INT)")
+rows = [(i, 101 + i % 8, 100 + i % 80) for i in range(20_000)]
+r = bulk_load(conn, rows, chunk=5000)
+assert r == {"chunks": 4, "rows": 20_000, "failed_chunk": None}
+bad = rows[:3] + [(1, 0, 0)]   # duplicate primary key 1 in the second chunk
+conn2 = _sqlite_amerimed(); conn2.execute("CREATE TABLE vitals_big (id INTEGER PRIMARY KEY, pid INT, systolic INT)")
+r2 = bulk_load(conn2, bad, chunk=2)
+assert r2["failed_chunk"] == 2 and conn2.execute("SELECT COUNT(*) FROM vitals_big").fetchone()[0] == 2
+assert timing_demo()["speedup"] > 5
+```
+
+```python
+import sqlite3
+import time
+
+def bulk_load(conn, rows, chunk=1000, ph="?"):
+    sql = f"INSERT INTO vitals_big (id, pid, systolic) VALUES ({ph}, {ph}, {ph})"
+    done = 0
+    for n, start in enumerate(range(0, len(rows), chunk), 1):
+        part = rows[start:start + chunk]
+        try:
+            with conn:  # commit this chunk, or roll it back on error
+                conn.executemany(sql, part)
+        except sqlite3.IntegrityError as e:
+            print(f"chunk {n} failed: {e}")
+            return {"chunks": n - 1, "rows": done, "failed_chunk": n}
+        done += len(part)
+    return {"chunks": -(-len(rows) // chunk), "rows": done, "failed_chunk": None}
+
+def new_conn(path):
+    c = sqlite3.connect(path)
+    c.execute("CREATE TABLE vitals_big (id INTEGER PRIMARY KEY, pid INT, systolic INT)")
+    return c
+
+def timing_demo(n=20_000):
+    rows = [(i, 101 + i % 8, 100 + i % 80) for i in range(n)]
+    one = new_conn("one.db")
+    t0 = time.perf_counter()
+    for r in rows:
+        with one:
+            one.execute("INSERT INTO vitals_big VALUES (?, ?, ?)", r)
+    t1 = time.perf_counter()
+    bulk_load(new_conn("bulk.db"), rows, chunk=5000)
+    t2 = time.perf_counter()
+    return {"row_by_row_s": round(t1 - t0, 2), "chunked_s": round(t2 - t1, 3), "speedup": (t1 - t0) / (t2 - t1)}
+
+conn = _sqlite_amerimed()
+conn.execute("CREATE TABLE vitals_big (id INTEGER PRIMARY KEY, pid INT, systolic INT)")
+rows = [(i, 101 + i % 8, 100 + i % 80) for i in range(20_000)]
+r = bulk_load(conn, rows, chunk=5000)
+assert r == {"chunks": 4, "rows": 20_000, "failed_chunk": None}
+bad = rows[:3] + [(1, 0, 0)]
+conn2 = _sqlite_amerimed()
+conn2.execute("CREATE TABLE vitals_big (id INTEGER PRIMARY KEY, pid INT, systolic INT)")
+r2 = bulk_load(conn2, bad, chunk=2)
+assert r2["failed_chunk"] == 2 and conn2.execute("SELECT COUNT(*) FROM vitals_big").fetchone()[0] == 2
+t = timing_demo()
+print({k: round(v, 1) if k == "speedup" else v for k, v in t.items()})
+assert t["speedup"] > 5
+```
+
+Output:
+
+```text
+chunk 2 failed: UNIQUE constraint failed: vitals_big.id
+{'row_by_row_s': 78.22, 'chunked_s': 0.051, 'speedup': 1532.8}
+```
+
+### MY-E03 · Character sets (utf8 vs utf8mb4 and collation surprises)
+
+MySQL's legacy `utf8` charset stores at most **3 bytes** per character, so emoji and some CJK characters fail or get
+mangled; `utf8mb4` is required (and `charset="utf8mb4"` in `pymysql.connect`). Write `check_text(value)` that reports
+whether a string fits `utf8mb3`, its byte length in UTF-8 and its length in characters (a `VARCHAR(n)` limit counts
+characters, not bytes). Then write `fit_varchar(value, n)` that truncates safely at `n` characters **without** splitting
+a combining sequence (keep `e` + combining accent together, using `unicodedata`).
+
+Acceptance checks:
+
+```python
+assert check_text("Maria Lopez") == {"utf8mb3_ok": True, "bytes": 11, "chars": 11}
+assert check_text("Zoë 😀") == {"utf8mb3_ok": False, "bytes": 9, "chars": 5}
+assert fit_varchar("Jose\u0301 Garci\u0301a", 4) == "Jose\u0301"
+assert fit_varchar("abc", 10) == "abc" and fit_varchar("😀😀😀", 2) == "😀😀"
+```
+
+```python
+import unicodedata
+
+def check_text(value):
+    return {"utf8mb3_ok": all(len(ch.encode("utf-8")) <= 3 for ch in value),
+            "bytes": len(value.encode("utf-8")), "chars": len(value)}
+
+def fit_varchar(value, n):
+    out, count = [], 0
+    for ch in value:
+        if unicodedata.combining(ch):  # belongs to the previous character
+            if out:
+                out.append(ch)
+            continue
+        if count == n:
+            break
+        out.append(ch)
+        count += 1
+    return "".join(out)
+
+for s in ("Maria Lopez", "Zoë 😀", "李小龙"):
+    print(repr(s), check_text(s))
+assert check_text("Maria Lopez") == {"utf8mb3_ok": True, "bytes": 11, "chars": 11}
+assert check_text("Zoë 😀") == {"utf8mb3_ok": False, "bytes": 9, "chars": 5}
+assert fit_varchar("José García", 4) == "José"
+assert fit_varchar("abc", 10) == "abc" and fit_varchar("😀😀😀", 2) == "😀😀"
+```
+
+Output:
+
+```text
+'Maria Lopez' {'utf8mb3_ok': True, 'bytes': 11, 'chars': 11}
+'Zoë 😀' {'utf8mb3_ok': False, 'bytes': 9, 'chars': 5}
+'李小龙' {'utf8mb3_ok': True, 'bytes': 9, 'chars': 3}
+```
+
+### MY-E04 · Cursors (DictCursor-style rows and streaming with SSCursor)
+
+PyMySQL's default cursor buffers the **whole** result in memory; `SSCursor` streams rows from the server. Write
+`stream_rows(conn, sql, params, batch=500)`, a generator that yields rows as dicts (like `DictCursor`, built from
+`cursor.description`) using `fetchmany(batch)` so memory stays flat, and `export_csv(conn, path)` that streams
+`encounters JOIN patients` to CSV. Count how many `fetchmany` calls were made for 10,000 rows with batch 500.
+
+Acceptance checks:
+
+```python
+conn = _sqlite_amerimed()
+rows = list(stream_rows(conn, "SELECT patient_id, name FROM patients WHERE state = ? ORDER BY patient_id", ("TX",)))
+assert rows == [{"patient_id": 101, "name": "Maria Lopez"}, {"patient_id": 105, "name": "Emily Davis"}]
+assert export_csv(conn, "visits.csv") == 10 and open("visits.csv").readline().strip() == "encounter_id,date,name,charge"
+assert fetch_calls_for(10_000, 500) == 21
+```
+
+```python
+import csv
+import sqlite3
+
+calls = {"n": 0}
+
+def stream_rows(conn, sql, params=(), batch=500):
+    cur = conn.cursor()  # with PyMySQL: conn.cursor(pymysql.cursors.SSCursor)
+    cur.execute(sql, params)
+    names = [d[0] for d in cur.description]
+    while True:
+        calls["n"] += 1
+        chunk = cur.fetchmany(batch)
+        if not chunk:
+            break
+        for row in chunk:
+            yield dict(zip(names, row))
+    cur.close()
+
+def export_csv(conn, path):
+    n = 0
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["encounter_id", "date", "name", "charge"])
+        w.writeheader()
+        for row in stream_rows(conn, "SELECT e.encounter_id, e.date, p.name, e.charge FROM encounters e "
+                                     "JOIN patients p USING (patient_id) ORDER BY e.encounter_id"):
+            w.writerow(row)
+            n += 1
+    return n
+
+def fetch_calls_for(n, batch):
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE t (x INT)")
+    conn.executemany("INSERT INTO t VALUES (?)", ((i,) for i in range(n)))
+    calls["n"] = 0
+    for _ in stream_rows(conn, "SELECT x FROM t", (), batch):
+        pass
+    return calls["n"]
+
+conn = _sqlite_amerimed()
+rows = list(stream_rows(conn, "SELECT patient_id, name FROM patients WHERE state = ? ORDER BY patient_id", ("TX",)))
+print(rows)
+assert rows == [{"patient_id": 101, "name": "Maria Lopez"}, {"patient_id": 105, "name": "Emily Davis"}]
+assert export_csv(conn, "visits.csv") == 10
+assert open("visits.csv").readline().strip() == "encounter_id,date,name,charge"
+assert fetch_calls_for(10_000, 500) == 21
+```
+
+Output:
+
+```text
+[{'patient_id': 101, 'name': 'Maria Lopez'}, {'patient_id': 105, 'name': 'Emily Davis'}]
+```
+
+### MY-E05 · Report queries (GROUP BY WITH ROLLUP and its Python equivalent)
+
+MySQL's `GROUP BY payer, status WITH ROLLUP` adds subtotal rows (with `NULL` in the rolled-up column) and a grand total.
+Write the query (as text, for MySQL), then compute the **same** result on the SQLite stand-in with `UNION ALL` of three
+grouping levels, and once more in pure Python with `itertools.groupby`, and prove all give identical rows ordered
+payer, status with subtotals after each payer and the grand total last.
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS
+a, b = rollup_sql(_sqlite_amerimed()), rollup_python(CLAIMS)
+assert a == b
+assert a[0] == ("Aetna", "Denied", 1, 980.0) and ("Aetna", None, 3, 6530.0) in a
+assert a[-1] == (None, None, 8, 19280.5)
+assert MYSQL_SQL.strip().endswith("WITH ROLLUP")
+```
+
+```python
+from itertools import groupby
+from amerimed import CLAIMS
+
+MYSQL_SQL = """
+    SELECT payer, status, COUNT(*) AS claims, SUM(billed) AS billed
+    FROM claims
+    GROUP BY payer, status WITH ROLLUP
+"""
+
+def rollup_sql(conn):
+    rows = conn.execute("""
+        SELECT payer, status, n, total FROM (
+            SELECT payer, status, COUNT(*) AS n, SUM(billed) AS total, 0 AS lvl FROM claims GROUP BY payer, status
+            UNION ALL SELECT payer, NULL, COUNT(*), SUM(billed), 1 FROM claims GROUP BY payer
+            UNION ALL SELECT NULL, NULL, COUNT(*), SUM(billed), 2 FROM claims)
+        ORDER BY lvl = 2, payer, lvl, status
+    """).fetchall()
+    return [tuple(r[:4]) for r in rows]
+
+def rollup_python(claims):
+    out = []
+    key = lambda c: c["payer"]  # noqa: E731
+    for payer, group in groupby(sorted(claims, key=lambda c: (c["payer"], c["status"])), key=key):
+        group = list(group)
+        for status, g in groupby(group, key=lambda c: c["status"]):
+            g = list(g)
+            out.append((payer, status, len(g), sum(c["billed"] for c in g)))
+        out.append((payer, None, len(group), sum(c["billed"] for c in group)))
+    out.append((None, None, len(claims), sum(c["billed"] for c in claims)))
+    return out
+
+a, b = rollup_sql(_sqlite_amerimed()), rollup_python(CLAIMS)
+for row in a:
+    print(row)
+assert a == b
+assert a[0] == ("Aetna", "Denied", 1, 980.0) and ("Aetna", None, 3, 6530.0) in a
+assert a[-1] == (None, None, 8, 19280.5)
+assert MYSQL_SQL.strip().endswith("WITH ROLLUP")
+```
+
+Output:
+
+```text
+('Aetna', 'Denied', 1, 980.0)
+('Aetna', 'Paid', 2, 5550.0)
+('Aetna', None, 3, 6530.0)
+('Cigna', 'Denied', 1, 1250.5)
+('Cigna', None, 1, 1250.5)
+('Medicaid', 'Pending', 1, 8900.0)
+('Medicaid', None, 1, 8900.0)
+('Medicare', 'Paid', 3, 2600.0)
+('Medicare', None, 3, 2600.0)
+(None, None, 8, 19280.5)
+```

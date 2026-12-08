@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 T = Topic("GEN", "24 · Iterators and Generators", "python-libraries/iterators-and-generators",
           "Subtopics: iterators (iter/next), iterator classes (__iter__/__next__), generator functions (yield), dynamic "
@@ -770,3 +770,322 @@ def _():
                 pass
 
     run([rounds("Ana", [101, 102, 103]), rounds("Ben", [104, 105])])
+
+
+# ---------------- Expert ----------------
+@T.q(E, "Generator functions (streaming a large file)", """
+A claims export is too big to load into memory. Write a generator pipeline that processes it **lazily**:
+`read_lines(path)` yields stripped lines; `parse(lines)` yields dicts from `claim_id,payer,billed,paid` lines (skipping
+the header and blank lines, and yielding an `("error", line_no, text)` tuple for bad lines instead of crashing);
+`only_valid(items, errors)` passes dicts through and appends errors to a list; `running_totals(rows)` yields
+`(payer, cumulative_paid_for_that_payer)`. Create the test file with the code below, then prove peak memory stays
+small with `tracemalloc` (under 2 MB) while you process it.
+
+```python
+payers = [("Medicare", 160.0), ("Aetna", 80.0), ("Cigna", 0.0)]
+with open("claims_big.csv", "w") as f:
+    f.write("claim_id,payer,billed,paid\\n")
+    for i in range(100_000):
+        if i in (500, 70_000):
+            f.write("garbage line\\n")
+            continue
+        payer, paid = payers[i % 3]
+        f.write(f"C-{i},{payer},200.0,{paid}\\n")
+        if i % 10_000 == 0:
+            f.write("\\n")
+```
+
+Acceptance checks:
+
+```python
+errors = []
+last = {}
+for payer, total in running_totals(only_valid(parse(read_lines("claims_big.csv")), errors)):
+    last[payer] = total
+assert last == {"Medicare": 5333440.0, "Aetna": 2666560.0, "Cigna": 0.0} and len(errors) == 2
+assert peak_mb < 2
+```""")
+def _():
+    import tracemalloc
+    from pathlib import Path
+
+    payers = [("Medicare", 160.0), ("Aetna", 80.0), ("Cigna", 0.0)]
+    with open("claims_big.csv", "w") as f:
+        f.write("claim_id,payer,billed,paid\n")
+        for i in range(100_000):
+            if i in (500, 70_000):
+                f.write("garbage line\n")
+                continue
+            payer, paid = payers[i % 3]
+            f.write(f"C-{i},{payer},200.0,{paid}\n")
+            if i % 10_000 == 0:
+                f.write("\n")
+
+    def read_lines(path):
+        with open(path) as f:
+            for line in f:  # the file object is itself a lazy iterator
+                yield line.strip()
+
+    def parse(lines):
+        for n, line in enumerate(lines, 1):
+            if n == 1 or not line:
+                continue
+            parts = line.split(",")
+            if len(parts) != 4:
+                yield ("error", n, line)
+                continue
+            cid, payer, billed, paid = parts
+            yield {"claim_id": cid, "payer": payer, "billed": float(billed), "paid": float(paid)}
+
+    def only_valid(items, errors):
+        for item in items:
+            if isinstance(item, tuple):
+                errors.append(item)
+            else:
+                yield item
+
+    def running_totals(rows):
+        totals = {}
+        for r in rows:
+            totals[r["payer"]] = totals.get(r["payer"], 0.0) + r["paid"]
+            yield r["payer"], totals[r["payer"]]
+
+    tracemalloc.start()
+    errors, last = [], {}
+    for payer, total in running_totals(only_valid(parse(read_lines("claims_big.csv")), errors)):
+        last[payer] = total
+    peak_mb = tracemalloc.get_traced_memory()[1] / 1_000_000
+    tracemalloc.stop()
+    print(last, errors, f"peak {peak_mb:.2f} MB for a {Path('claims_big.csv').stat().st_size / 1e6:.1f} MB file")
+    assert last == {"Medicare": 5333440.0, "Aetna": 2666560.0, "Cigna": 0.0} and len(errors) == 2
+    assert peak_mb < 2
+
+
+@T.q(E, "Iterator classes (__iter__/__next__ with reset and peek)", """
+Write an iterator class `PeekableQueue(iterable)` for a triage queue with `__iter__`/`__next__`, plus `peek(default)`
+(look at the next item without consuming it), `push_back(item)` (return an item to the front) and `has_next()`.
+It must work on a one-shot source such as a generator. Then use it to merge two **sorted** encounter streams by date
+without building lists (`merge_sorted(a, b, key)`).
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+q = PeekableQueue(x for x in [3, 1, 2])
+assert q.peek() == 3 and next(q) == 3 and q.peek() == 1
+q.push_back(9); assert list(q) == [9, 1, 2] and q.peek("empty") == "empty" and not q.has_next()
+odd = (e for e in ENCOUNTERS if e["encounter_id"] % 2)
+even = (e for e in ENCOUNTERS if not e["encounter_id"] % 2)
+merged = list(merge_sorted(odd, even, key=lambda e: e["date"]))
+assert [e["encounter_id"] for e in merged] == [e["encounter_id"] for e in ENCOUNTERS]
+```""")
+def _():
+    from amerimed import ENCOUNTERS
+
+    class PeekableQueue:
+        _EMPTY = object()
+
+        def __init__(self, iterable):
+            self._it = iter(iterable)
+            self._buffer = []  # items peeked or pushed back, next one at the end
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            if self._buffer:
+                return self._buffer.pop()
+            return next(self._it)  # StopIteration ends the loop
+
+        def peek(self, default=_EMPTY):
+            if not self._buffer:
+                try:
+                    self._buffer.append(next(self._it))
+                except StopIteration:
+                    if default is self._EMPTY:
+                        raise
+                    return default
+            return self._buffer[-1]
+
+        def push_back(self, item):
+            self._buffer.append(item)
+
+        def has_next(self):
+            return self.peek(self._EMPTY_SENTINEL) is not self._EMPTY_SENTINEL
+
+        _EMPTY_SENTINEL = object()
+
+    def merge_sorted(a, b, key):
+        a, b = PeekableQueue(a), PeekableQueue(b)
+        while a.has_next() and b.has_next():
+            yield next(a) if key(a.peek()) <= key(b.peek()) else next(b)
+        yield from a
+        yield from b
+
+    q = PeekableQueue(x for x in [3, 1, 2])
+    assert q.peek() == 3 and next(q) == 3 and q.peek() == 1
+    q.push_back(9)
+    assert list(q) == [9, 1, 2] and q.peek("empty") == "empty" and not q.has_next()
+    odd = (e for e in ENCOUNTERS if e["encounter_id"] % 2)
+    even = (e for e in ENCOUNTERS if not e["encounter_id"] % 2)
+    merged = list(merge_sorted(odd, even, key=lambda e: e["date"]))
+    print([e["encounter_id"] for e in merged])
+    assert [e["encounter_id"] for e in merged] == [e["encounter_id"] for e in ENCOUNTERS]
+
+
+@T.q(E, "Dynamic generators (send, throw and close)", """
+Write a **coroutine-style** generator `vitals_monitor(limit)` that receives readings with `.send(value)` and yields a
+status after each one: `"ok"`, `"alert"` when the value exceeds `limit`, and `"sustained"` when the last 3 readings
+all exceeded it. `gen.throw(ValueError)` must reset the window and yield `"reset"`; `gen.close()` must run cleanup
+that appends `"closed"` to a log. Prime it with `next()`. Drive it with heart rates.
+
+Acceptance checks:
+
+```python
+log = []
+mon = vitals_monitor(100, log)
+assert next(mon) == "ready"
+assert [mon.send(v) for v in (88, 104, 110, 120, 90)] == ["ok", "alert", "alert", "sustained", "ok"]
+mon.send(130); mon.send(140)
+assert mon.throw(ValueError("sensor swapped")) == "reset"
+assert mon.send(150) == "alert"
+mon.close()
+assert log == ["closed"]
+```""")
+def _():
+    from collections import deque
+
+    def vitals_monitor(limit, log):
+        window = deque(maxlen=3)
+        status = "ready"
+        try:
+            while True:
+                try:
+                    value = yield status
+                except ValueError:
+                    window.clear()
+                    status = "reset"
+                    continue
+                window.append(value > limit)
+                status = "sustained" if len(window) == 3 and all(window) else "alert" if value > limit else "ok"
+        finally:  # GeneratorExit from close() lands here
+            log.append("closed")
+
+    log = []
+    mon = vitals_monitor(100, log)
+    assert next(mon) == "ready"
+    statuses = [mon.send(v) for v in (88, 104, 110, 120, 90)]
+    print(statuses)
+    assert statuses == ["ok", "alert", "alert", "sustained", "ok"]
+    mon.send(130)
+    mon.send(140)
+    assert mon.throw(ValueError("sensor swapped")) == "reset"
+    assert mon.send(150) == "alert"
+    mon.close()
+    assert log == ["closed"]
+    print(log)
+
+
+@T.q(E, "Generators in loops (itertools recipes)", """
+Implement these with generators and `itertools` (no lists of the whole input): `batched(iterable, n)` (tuples of n,
+last one shorter), `sliding(iterable, n)` (overlapping windows with `collections.deque`), `chunk_by_key(rows, key)`
+(consecutive rows with the same key, like `itertools.groupby` but yielding `(key, list)`), and `roundrobin(*iterables)`.
+Use them to: send CLAIMS to a payer API in batches of 3; compute 3-visit rolling systolic averages; group consecutive
+encounters by month; and interleave each provider's encounter list.
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS, VITALS, ENCOUNTERS
+assert [len(b) for b in batched(CLAIMS, 3)] == [3, 3, 2]
+assert [round(sum(w) / 3, 1) for w in sliding((v["systolic"] for v in VITALS), 3)][:2] == [132.7, 135.0]
+assert [(m, len(rows)) for m, rows in chunk_by_key(ENCOUNTERS, lambda e: e["date"][:7])] == [("2024-01", 3), ("2024-02", 3), ("2024-03", 4)]
+assert list(roundrobin("AB", "1234", "x")) == ["A", "1", "x", "B", "2", "3", "4"]
+```""")
+def _():
+    from collections import deque
+    from itertools import groupby, islice
+    from amerimed import CLAIMS, VITALS, ENCOUNTERS
+
+    def batched(iterable, n):
+        it = iter(iterable)
+        while batch := tuple(islice(it, n)):
+            yield batch
+
+    def sliding(iterable, n):
+        window = deque(maxlen=n)
+        for item in iterable:
+            window.append(item)
+            if len(window) == n:
+                yield tuple(window)
+
+    def chunk_by_key(rows, key):
+        for k, group in groupby(rows, key=key):
+            yield k, list(group)
+
+    def roundrobin(*iterables):
+        iterators = deque(iter(it) for it in iterables)
+        while iterators:
+            it = iterators.popleft()
+            try:
+                yield next(it)
+            except StopIteration:
+                continue
+            iterators.append(it)
+
+    assert [len(b) for b in batched(CLAIMS, 3)] == [3, 3, 2]
+    assert [round(sum(w) / 3, 1) for w in sliding((v["systolic"] for v in VITALS), 3)][:2] == [132.7, 135.0]
+    assert [(m, len(rows)) for m, rows in chunk_by_key(ENCOUNTERS, lambda e: e["date"][:7])] == [
+        ("2024-01", 3), ("2024-02", 3), ("2024-03", 4)]
+    assert list(roundrobin("AB", "1234", "x")) == ["A", "1", "x", "B", "2", "3", "4"]
+    by_provider = [[e["encounter_id"] for e in ENCOUNTERS if e["provider_id"] == p] for p in (1, 2, 3, 4)]
+    print(list(roundrobin(*by_provider)))
+
+
+@T.q(E, "Generator functions (yield from and recursive trees)", """
+Write recursive generators with `yield from`: `walk(tree, path=())` yields `(path_tuple, value)` for every leaf of a
+nested dict/list structure (lists index by position); `find(tree, predicate)` yields only matching paths;
+and `flatten_codes(hierarchy)` yields ICD-10 codes depth-first from a nested category tree. Use `walk` to find every
+`None` in a nested patient document, and show that the generator is lazy (it stops after the first match with `next`).
+
+Acceptance checks:
+
+```python
+doc = {"patient": {"id": 104, "email": None, "phones": ["415-555-0104", None]},
+       "encounters": [{"id": 1005, "charge": 8900.0, "notes": None}]}
+assert list(find(doc, lambda v: v is None)) == [("patient", "email"), ("patient", "phones", 1), ("encounters", 0, "notes")]
+assert next(find(doc, lambda v: v is None)) == ("patient", "email")
+h = {"Endocrine": {"Diabetes": ["E11.9"]}, "Circulatory": ["I10"], "Injury": {"Arm": {"Wrist": ["S52.501A"]}}}
+assert list(flatten_codes(h)) == ["E11.9", "I10", "S52.501A"]
+```""")
+def _():
+    visited = []
+
+    def walk(tree, path=()):
+        if isinstance(tree, dict):
+            for k, v in tree.items():
+                yield from walk(v, path + (k,))
+        elif isinstance(tree, list):
+            for i, v in enumerate(tree):
+                yield from walk(v, path + (i,))
+        else:
+            visited.append(path)
+            yield path, tree
+
+    def find(tree, predicate):
+        return (path for path, value in walk(tree) if predicate(value))
+
+    def flatten_codes(hierarchy):
+        for _, code in walk(hierarchy):
+            yield code
+
+    doc = {"patient": {"id": 104, "email": None, "phones": ["415-555-0104", None]},
+           "encounters": [{"id": 1005, "charge": 8900.0, "notes": None}]}
+    assert list(find(doc, lambda v: v is None)) == [("patient", "email"), ("patient", "phones", 1),
+                                                    ("encounters", 0, "notes")]
+    visited.clear()
+    assert next(find(doc, lambda v: v is None)) == ("patient", "email")
+    print("leaves visited before the first match:", visited)
+    assert len(visited) == 2
+    h = {"Endocrine": {"Diabetes": ["E11.9"]}, "Circulatory": ["I10"], "Injury": {"Arm": {"Wrist": ["S52.501A"]}}}
+    assert list(flatten_codes(h)) == ["E11.9", "I10", "S52.501A"]

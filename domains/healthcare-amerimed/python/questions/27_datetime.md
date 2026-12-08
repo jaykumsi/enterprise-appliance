@@ -212,3 +212,103 @@ by ..."` for negative durations. Test several values.
 
 Build an accounts-receivable aging report as of 2024-04-30: for every unpaid claim (Pending or Denied) bucket the days since the
 encounter into 0-30, 31-60, 61-90, 90+ and total the billed amounts per bucket.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### DT-E01 · timedelta (business days and SLAs)
+
+Claims must be paid within **10 business days** of the encounter (weekends and the holidays below do not count).
+Write `add_business_days(start, n, holidays)` and `business_days_between(a, b, holidays)` (exclusive of `a`, inclusive
+of `b`), then list every CLAIMS row whose encounter was more than 10 business days before `2024-03-29` and is not yet
+paid (`status != "Paid"`), with its business-day age. Holidays: 2024-01-01, 2024-01-15, 2024-02-19.
+
+Acceptance checks:
+
+```python
+from datetime import date
+H = {date(2024, 1, 1), date(2024, 1, 15), date(2024, 2, 19)}
+assert add_business_days(date(2024, 1, 12), 1, H) == date(2024, 1, 16)      # Fri + 1 skips weekend and MLK day
+assert add_business_days(date(2024, 2, 16), 3, H) == date(2024, 2, 22)
+assert business_days_between(date(2024, 1, 5), date(2024, 1, 19), H) == 9
+assert overdue_claims(date(2024, 3, 29), H) == [("C-5003", 53), ("C-5005", 34)]
+```
+
+### DT-E02 · strptime (parsing messy dates)
+
+Dates arrive from several systems in different formats. Write `parse_any(text)` that tries, in order:
+`%Y-%m-%d`, `%m/%d/%Y`, `%d-%b-%Y` (`05-Jan-2024`), `%B %d, %Y` (`January 5, 2024`), `%Y%m%d` and an ISO timestamp
+with time (`2024-01-05T09:30:00`, returns just the date). Whitespace and case are ignored. Ambiguous all-numeric
+two-digit years (`01/05/24`) must be **rejected** with `ValueError`, as must impossible dates (`02/30/2024`). Return a
+`date`.
+
+Acceptance checks:
+
+```python
+from datetime import date
+for s in ["2024-01-05", " 01/05/2024", "05-JAN-2024", "january 5, 2024", "20240105", "2024-01-05T09:30:00"]:
+    assert parse_any(s) == date(2024, 1, 5), s
+for bad in ["01/05/24", "02/30/2024", "yesterday", ""]:
+    try:
+        parse_any(bad); raise AssertionError(bad)
+    except ValueError:
+        pass
+```
+
+### DT-E03 · Date difference (exact age and length of stay)
+
+Write `age_on(dob, on)` returning `(years, months, days)` exactly as people say it (a patient born 1984-03-12 is
+`39y 11m 22d` on 2024-03-05), handling end-of-month births by clamping to the month's last day (born Jan 31 -> on Mar 1 of a leap year is
+`0y 1m 1d`; a Feb 29 birthday falls on Feb 28 in other years).
+Then write `length_of_stay(admit, discharge)` taking datetimes and returning nights (each midnight crossed counts one
+night; same-day discharge = 0) and total hours rounded to 1 decimal.
+
+Acceptance checks:
+
+```python
+from datetime import date, datetime
+assert age_on(date(1984, 3, 12), date(2024, 3, 5)) == (39, 11, 22)
+assert age_on(date(1984, 3, 12), date(2024, 3, 12)) == (40, 0, 0)
+assert age_on(date(2024, 1, 31), date(2024, 3, 1)) == (0, 1, 1)
+assert age_on(date(2000, 2, 29), date(2023, 2, 28)) == (23, 0, 0)
+assert length_of_stay(datetime(2024, 2, 11, 22, 15), datetime(2024, 2, 14, 9, 45)) == (3, 59.5)
+assert length_of_stay(datetime(2024, 2, 11, 8, 0), datetime(2024, 2, 11, 17, 0)) == (0, 9.0)
+```
+
+### DT-E04 · Date objects and comparison (scheduling)
+
+Write `next_slots(after, count, booked, duration=30)` for a clinic that runs Monday-Friday 09:00-17:00 with lunch
+12:00-13:00. Slots start on the hour or half hour; a slot is free if it does not overlap any booked `(start, end)`
+datetime pair and fits before lunch or closing. Return the next `count` free slot start times after `after`
+(rounded **up** to the next half hour), skipping weekends.
+
+Acceptance checks:
+
+```python
+from datetime import datetime as dt
+booked = [(dt(2024, 3, 8, 15, 0), dt(2024, 3, 8, 16, 30)), (dt(2024, 3, 11, 9, 0), dt(2024, 3, 11, 9, 45))]
+slots = next_slots(dt(2024, 3, 8, 14, 10), 4, booked)
+assert slots == [dt(2024, 3, 8, 14, 30), dt(2024, 3, 8, 16, 30), dt(2024, 3, 11, 10, 0), dt(2024, 3, 11, 10, 30)]
+assert next_slots(dt(2024, 3, 8, 11, 45), 1, [])[0] == dt(2024, 3, 8, 13, 0)
+assert next_slots(dt(2024, 3, 9, 8, 0), 1, [])[0] == dt(2024, 3, 11, 9, 0)
+```
+
+### DT-E05 · strftime (calendar report)
+
+Write `month_calendar(year, month, encounters)` that renders a text calendar (Monday first) like `cal`, using
+`calendar.monthcalendar` for the grid and `strftime` for the header (`"March 2024"`), where each day with encounters
+shows `*` after the day number. Each cell is 4 characters wide (day right-aligned in 3, then the marker or a
+space) and lines have no trailing spaces. Then print January to March 2024 for ENCOUNTERS.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+lines = month_calendar(2024, 3, ENCOUNTERS).splitlines()
+assert lines[0].strip() == "March 2024"
+assert lines[1] == " Mo  Tu  We  Th  Fr  Sa  Su"
+assert lines[2] == "                  1*  2   3"
+assert lines[-1] == " 25* 26  27  28  29  30  31"
+assert "18*" in month_calendar(2024, 3, ENCOUNTERS) and "7*" in lines[3]
+```

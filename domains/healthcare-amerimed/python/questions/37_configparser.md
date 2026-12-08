@@ -231,3 +231,139 @@ Combine argparse and configparser with clear precedence: command-line flag > env
 
 Support named profiles in one INI (`[profile dev]`, `[profile prod]`) like the AWS CLI does, with a `[default]`-style fallback section, and a
 function `get(profile, key)` that falls back from the profile to the defaults.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### CFG-E01 · Typed getters and fallbacks (a validated settings class)
+
+Write `load_settings(*paths)` that reads several INI files in order (later files override earlier ones, missing files
+are skipped and reported), then builds a frozen dataclass `Settings` with typed fields: `db.host` (str), `db.port`
+(int 1-65535), `db.ssl` (bool), `billing.late_fee_rate` (float 0-1), `billing.payers` (comma-separated list, stripped)
+and `alerts.recipients` (newline-separated list). Collect **all** problems and raise one `ValueError` listing them.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+Path("base.ini").write_text("[db]\nhost = db.local\nport = 5432\nssl = no\n[billing]\nlate_fee_rate = 0.015\n"
+                            "payers = Medicare, Aetna ,Cigna\n[alerts]\nrecipients =\n  ops@amerimed.example\n  billing@amerimed.example\n")
+Path("prod.ini").write_text("[db]\nhost = db.prod\nssl = yes\n")
+s, missing = load_settings("base.ini", "prod.ini", "local.ini")
+assert (s.db_host, s.db_port, s.db_ssl) == ("db.prod", 5432, True) and missing == ["local.ini"]
+assert s.payers == ("Medicare", "Aetna", "Cigna") and s.recipients == ("ops@amerimed.example", "billing@amerimed.example")
+Path("bad.ini").write_text("[db]\nport = 99999\nssl = maybe\n[billing]\nlate_fee_rate = 2\n")
+try:
+    load_settings("base.ini", "bad.ini"); raise AssertionError
+except ValueError as e:
+    assert str(e).count(";") == 2 and "db.port" in str(e) and "db.ssl" in str(e) and "late_fee_rate" in str(e)
+```
+
+### CFG-E02 · Interpolation (extended, cross-section and environment)
+
+Use `ExtendedInterpolation` so values can reference other sections (`${paths:root}/exports`). Add a custom
+`EnvInterpolation` subclass that **also** expands `$ENV{NAME}` from a provided environment dict (default `os.environ`),
+leaving the normal `${section:option}` syntax working. (Hint: expanding in `before_get` is not enough, because
+nested references are resolved from raw values; expand in `before_read` instead.) Detect interpolation loops and missing references with clear
+errors. Write the resolved config to a new file with `raw` values preserved.
+
+Acceptance checks:
+
+```python
+import configparser
+cfg = load('''
+[paths]
+root = $ENV{AMERIMED_HOME}
+exports = ${root}/exports
+[billing]
+outbox = ${paths:exports}/claims
+[loop]
+a = ${b}
+b = ${a}
+''', env={"AMERIMED_HOME": "/srv/amerimed"})
+assert cfg["billing"]["outbox"] == "/srv/amerimed/exports/claims"
+assert cfg.get("paths", "exports", raw=True) == "${root}/exports"
+try:
+    cfg["loop"]["a"]; raise AssertionError
+except configparser.InterpolationDepthError:
+    pass
+try:
+    load("[x]\nv = $ENV{NOPE}", env={})["x"]["v"]; raise AssertionError
+except configparser.InterpolationMissingOptionError:
+    pass
+```
+
+### CFG-E03 · Writing a config file (safe edits that keep comments)
+
+`ConfigParser.write()` **drops comments**. Write `set_option(path, section, option, value)` that edits an INI file
+line by line so comments, blank lines and the original order are preserved: replace the value if the option exists in
+that section (keeping its inline comment), append the option at the end of the section if missing, and create the
+section at the end of the file if needed. Re-read the result with `configparser` to prove it is still valid.
+
+Acceptance checks:
+
+```python
+import configparser
+from pathlib import Path
+Path("app.ini").write_text("# AmeriMed settings\n[db]\nhost = db.local  ; primary\n\n# billing rules\n[billing]\nrate = 0.8\n")
+set_option("app.ini", "db", "host", "db.prod"); set_option("app.ini", "db", "port", "5432")
+set_option("app.ini", "alerts", "email", "ops@amerimed.example")
+assert Path("app.ini").read_text() == ("# AmeriMed settings\n[db]\nhost = db.prod  ; primary\nport = 5432\n\n"
+                                       "# billing rules\n[billing]\nrate = 0.8\n\n[alerts]\nemail = ops@amerimed.example\n")
+cp = configparser.ConfigParser(inline_comment_prefixes=(";",)); cp.read("app.ini")
+assert cp["db"]["host"] == "db.prod" and cp["db"]["port"] == "5432"
+```
+
+### CFG-E04 · The DEFAULT section (per-site overrides and converters)
+
+Each AmeriMed site has a section; shared values live in `[DEFAULT]`. Use `ConfigParser(converters=...)` to add
+`getlist` (comma-separated) and `getduration` (`"90s"`, `"15m"`, `"2h"` -> seconds) getters. Write `site_table(cp)`
+returning, per site, the effective `timezone`, `open_hours` (list) and `session_timeout` (seconds), and mark which
+values came from DEFAULT vs the site itself (compare `cp.items(section, raw=True)` with `cp.defaults()`).
+
+Acceptance checks:
+
+```python
+cp = make_parser('''
+[DEFAULT]
+timezone = America/Chicago
+open_hours = Mon, Tue, Wed, Thu, Fri
+session_timeout = 15m
+[austin]
+[newyork]
+timezone = America/New_York
+session_timeout = 2h
+[sandiego]
+timezone = America/Los_Angeles
+open_hours = Mon, Wed, Fri
+''')
+t = site_table(cp)
+assert t["austin"] == {"timezone": ("America/Chicago", "default"), "open_hours": (["Mon", "Tue", "Wed", "Thu", "Fri"], "default"), "session_timeout": (900, "default")}
+assert t["newyork"]["session_timeout"] == (7200, "site") and t["sandiego"]["open_hours"] == (["Mon", "Wed", "Fri"], "site")
+assert cp.getduration("newyork", "session_timeout") == 7200 and "DEFAULT" not in cp.sections()
+```
+
+### CFG-E05 · Reading a config file (secrets and permissions)
+
+Database passwords must not live in the main INI file. Write `resolve_secrets(cp, secrets_dir)` that replaces any
+value of the form `file:NAME` with the stripped contents of `secrets_dir/NAME` (the Docker/Kubernetes secrets
+pattern), refuses names containing path separators or `..`, refuses secret files readable by others **on POSIX**
+(mode & 0o077, skip this check on Windows), and returns a dict `{section: {option: value}}` with secrets resolved, plus
+a `redacted()` copy where resolved secrets show as `"****"` for logging.
+
+Acceptance checks:
+
+```python
+import configparser
+from pathlib import Path
+Path("secrets").mkdir(); Path("secrets/db_password").write_text("s3cr3t\n")
+cp = configparser.ConfigParser(); cp.read_string("[db]\nuser = billing\npassword = file:db_password\n")
+conf, redacted = resolve_secrets(cp, "secrets")
+assert conf["db"] == {"user": "billing", "password": "s3cr3t"} and redacted["db"]["password"] == "****"
+cp.read_string("[db]\npassword = file:../etc/passwd\n")
+try:
+    resolve_secrets(cp, "secrets"); raise AssertionError
+except ValueError:
+    pass
+```

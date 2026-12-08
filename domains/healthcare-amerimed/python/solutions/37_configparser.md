@@ -1177,3 +1177,430 @@ Output:
 localhost DEBUG INFO us-central
 ['dev', 'prod']
 ```
+
+## Expert
+
+### CFG-E01 · Typed getters and fallbacks (a validated settings class)
+
+Write `load_settings(*paths)` that reads several INI files in order (later files override earlier ones, missing files
+are skipped and reported), then builds a frozen dataclass `Settings` with typed fields: `db.host` (str), `db.port`
+(int 1-65535), `db.ssl` (bool), `billing.late_fee_rate` (float 0-1), `billing.payers` (comma-separated list, stripped)
+and `alerts.recipients` (newline-separated list). Collect **all** problems and raise one `ValueError` listing them.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+Path("base.ini").write_text("[db]\nhost = db.local\nport = 5432\nssl = no\n[billing]\nlate_fee_rate = 0.015\n"
+                            "payers = Medicare, Aetna ,Cigna\n[alerts]\nrecipients =\n  ops@amerimed.example\n  billing@amerimed.example\n")
+Path("prod.ini").write_text("[db]\nhost = db.prod\nssl = yes\n")
+s, missing = load_settings("base.ini", "prod.ini", "local.ini")
+assert (s.db_host, s.db_port, s.db_ssl) == ("db.prod", 5432, True) and missing == ["local.ini"]
+assert s.payers == ("Medicare", "Aetna", "Cigna") and s.recipients == ("ops@amerimed.example", "billing@amerimed.example")
+Path("bad.ini").write_text("[db]\nport = 99999\nssl = maybe\n[billing]\nlate_fee_rate = 2\n")
+try:
+    load_settings("base.ini", "bad.ini"); raise AssertionError
+except ValueError as e:
+    assert str(e).count(";") == 2 and "db.port" in str(e) and "db.ssl" in str(e) and "late_fee_rate" in str(e)
+```
+
+```python
+import configparser
+from dataclasses import dataclass
+from pathlib import Path
+
+@dataclass(frozen=True)
+class Settings:
+    db_host: str
+    db_port: int
+    db_ssl: bool
+    late_fee_rate: float
+    payers: tuple
+    recipients: tuple
+
+def load_settings(*paths):
+    cp = configparser.ConfigParser()
+    read = cp.read(paths)
+    missing = [p for p in paths if str(Path(p)) not in {str(Path(r)) for r in read}]
+    problems, values = [], {}
+
+    def get(name, fn, check=None, msg=""):
+        section, option = name.split(".")
+        try:
+            v = fn(section, option)
+        except (ValueError, configparser.Error) as e:
+            problems.append(f"{name}: {e}")
+            return None
+        if check and not check(v):
+            problems.append(f"{name}: {v!r} {msg}")
+        return v
+
+    values["db_host"] = get("db.host", cp.get)
+    values["db_port"] = get("db.port", cp.getint, lambda v: 1 <= v <= 65535, "is not a valid port")
+    values["db_ssl"] = get("db.ssl", cp.getboolean)
+    values["late_fee_rate"] = get("billing.late_fee_rate", cp.getfloat, lambda v: 0 <= v <= 1, "must be 0-1")
+    values["payers"] = tuple(p.strip() for p in (get("billing.payers", cp.get) or "").split(",") if p.strip())
+    values["recipients"] = tuple(r.strip() for r in (get("alerts.recipients", cp.get) or "").splitlines()
+                                 if r.strip())
+    if problems:
+        raise ValueError("; ".join(problems))
+    return Settings(**values), missing
+
+Path("base.ini").write_text("[db]\nhost = db.local\nport = 5432\nssl = no\n[billing]\nlate_fee_rate = 0.015\n"
+                            "payers = Medicare, Aetna ,Cigna\n[alerts]\nrecipients =\n  ops@amerimed.example\n"
+                            "  billing@amerimed.example\n")
+Path("prod.ini").write_text("[db]\nhost = db.prod\nssl = yes\n")
+s, missing = load_settings("base.ini", "prod.ini", "local.ini")
+print(s, missing)
+assert (s.db_host, s.db_port, s.db_ssl) == ("db.prod", 5432, True) and missing == ["local.ini"]
+assert s.payers == ("Medicare", "Aetna", "Cigna")
+assert s.recipients == ("ops@amerimed.example", "billing@amerimed.example")
+Path("bad.ini").write_text("[db]\nport = 99999\nssl = maybe\n[billing]\nlate_fee_rate = 2\n")
+try:
+    load_settings("base.ini", "bad.ini")
+    raise AssertionError
+except ValueError as e:
+    print("ValueError:", e)
+    assert str(e).count(";") == 2 and "db.port" in str(e) and "db.ssl" in str(e) and "late_fee_rate" in str(e)
+```
+
+Output:
+
+```text
+_.<locals>.Settings(db_host='db.prod', db_port=5432, db_ssl=True, late_fee_rate=0.015, payers=('Medicare', 'Aetna', 'Cigna'), recipients=('ops@amerimed.example', 'billing@amerimed.example')) ['local.ini']
+ValueError: db.port: 99999 is not a valid port; db.ssl: Not a boolean: maybe; billing.late_fee_rate: 2.0 must be 0-1
+```
+
+### CFG-E02 · Interpolation (extended, cross-section and environment)
+
+Use `ExtendedInterpolation` so values can reference other sections (`${paths:root}/exports`). Add a custom
+`EnvInterpolation` subclass that **also** expands `$ENV{NAME}` from a provided environment dict (default `os.environ`),
+leaving the normal `${section:option}` syntax working. (Hint: expanding in `before_get` is not enough, because
+nested references are resolved from raw values; expand in `before_read` instead.) Detect interpolation loops and missing references with clear
+errors. Write the resolved config to a new file with `raw` values preserved.
+
+Acceptance checks:
+
+```python
+import configparser
+cfg = load('''
+[paths]
+root = $ENV{AMERIMED_HOME}
+exports = ${root}/exports
+[billing]
+outbox = ${paths:exports}/claims
+[loop]
+a = ${b}
+b = ${a}
+''', env={"AMERIMED_HOME": "/srv/amerimed"})
+assert cfg["billing"]["outbox"] == "/srv/amerimed/exports/claims"
+assert cfg.get("paths", "exports", raw=True) == "${root}/exports"
+try:
+    cfg["loop"]["a"]; raise AssertionError
+except configparser.InterpolationDepthError:
+    pass
+try:
+    load("[x]\nv = $ENV{NOPE}", env={})["x"]["v"]; raise AssertionError
+except configparser.InterpolationMissingOptionError:
+    pass
+```
+
+```python
+import configparser
+    import os
+    import re
+
+    class EnvInterpolation(configparser.ExtendedInterpolation):
+        def __init__(self, env=None):
+            super().__init__()
+            self.env = os.environ if env is None else env
+
+        def before_read(self, parser, section, option, value):
+            # expand $ENV{...} once, while the file is read, so ${section:option} references see the result
+            def sub(m):
+                if m[1] not in self.env:
+                    raise configparser.InterpolationMissingOptionError(option, section, value, f"ENV:{m[1]}")
+                return self.env[m[1]].replace("$", "$$")
+            return re.sub(r"\$ENV\{(\w+)\}", sub, value)
+
+    def load(text, env=None):
+        cp = configparser.ConfigParser(interpolation=EnvInterpolation(env))
+        cp.read_string(text)
+        return cp
+
+    cfg = load('''
+[paths]
+root = $ENV{AMERIMED_HOME}
+exports = ${root}/exports
+[billing]
+outbox = ${paths:exports}/claims
+[loop]
+a = ${b}
+b = ${a}
+''', env={"AMERIMED_HOME": "/srv/amerimed"})
+    assert cfg["billing"]["outbox"] == "/srv/amerimed/exports/claims"
+    assert cfg.get("paths", "exports", raw=True) == "${root}/exports"
+    try:
+        cfg["loop"]["a"]
+        raise AssertionError
+    except configparser.InterpolationDepthError as e:
+        print("loop:", type(e).__name__)
+    try:
+        load("[x]\nv = $ENV{NOPE}", env={})["x"]["v"]
+        raise AssertionError
+    except configparser.InterpolationMissingOptionError as e:
+        print("missing:", type(e).__name__)
+    print(cfg["billing"]["outbox"])
+```
+
+Output:
+
+```text
+loop: InterpolationDepthError
+missing: InterpolationMissingOptionError
+/srv/amerimed/exports/claims
+```
+
+### CFG-E03 · Writing a config file (safe edits that keep comments)
+
+`ConfigParser.write()` **drops comments**. Write `set_option(path, section, option, value)` that edits an INI file
+line by line so comments, blank lines and the original order are preserved: replace the value if the option exists in
+that section (keeping its inline comment), append the option at the end of the section if missing, and create the
+section at the end of the file if needed. Re-read the result with `configparser` to prove it is still valid.
+
+Acceptance checks:
+
+```python
+import configparser
+from pathlib import Path
+Path("app.ini").write_text("# AmeriMed settings\n[db]\nhost = db.local  ; primary\n\n# billing rules\n[billing]\nrate = 0.8\n")
+set_option("app.ini", "db", "host", "db.prod"); set_option("app.ini", "db", "port", "5432")
+set_option("app.ini", "alerts", "email", "ops@amerimed.example")
+assert Path("app.ini").read_text() == ("# AmeriMed settings\n[db]\nhost = db.prod  ; primary\nport = 5432\n\n"
+                                       "# billing rules\n[billing]\nrate = 0.8\n\n[alerts]\nemail = ops@amerimed.example\n")
+cp = configparser.ConfigParser(inline_comment_prefixes=(";",)); cp.read("app.ini")
+assert cp["db"]["host"] == "db.prod" and cp["db"]["port"] == "5432"
+```
+
+```python
+import configparser
+import re
+from pathlib import Path
+
+def set_option(path, section, option, value):
+    lines = Path(path).read_text().splitlines()
+    current, section_end, done = None, None, False
+    for i, line in enumerate(lines):
+        m = re.match(r"\s*\[([^\]]+)\]", line)
+        if m:
+            current = m[1]
+            continue
+        if current == section:
+            opt = re.match(rf"(\s*{re.escape(option)}\s*[=:]\s*)([^;#]*?)(\s*[;#].*)?$", line)
+            if opt and not done:
+                lines[i] = f"{opt[1]}{value}{opt[3] or ''}"
+                done = True
+            if line.strip() and not line.lstrip().startswith(("#", ";")):
+                section_end = i
+    if not done:
+        if section_end is None and section in [re.match(r"\s*\[([^\]]+)\]", l)[1]
+                                               for l in lines if re.match(r"\s*\[([^\]]+)\]", l)]:
+            section_end = next(i for i, l in enumerate(lines) if l.strip() == f"[{section}]")
+        if section_end is not None:
+            lines.insert(section_end + 1, f"{option} = {value}")
+        else:
+            if lines and lines[-1].strip():
+                lines.append("")
+            lines += [f"[{section}]", f"{option} = {value}"]
+    Path(path).write_text("\n".join(lines) + "\n")
+
+Path("app.ini").write_text("# AmeriMed settings\n[db]\nhost = db.local  ; primary\n\n# billing rules\n[billing]\n"
+                           "rate = 0.8\n")
+set_option("app.ini", "db", "host", "db.prod")
+set_option("app.ini", "db", "port", "5432")
+set_option("app.ini", "alerts", "email", "ops@amerimed.example")
+print(Path("app.ini").read_text())
+assert Path("app.ini").read_text() == ("# AmeriMed settings\n[db]\nhost = db.prod  ; primary\nport = 5432\n\n"
+                                       "# billing rules\n[billing]\nrate = 0.8\n\n[alerts]\n"
+                                       "email = ops@amerimed.example\n")
+cp = configparser.ConfigParser(inline_comment_prefixes=(";",))
+cp.read("app.ini")
+assert cp["db"]["host"] == "db.prod" and cp["db"]["port"] == "5432"
+```
+
+Output:
+
+```text
+# AmeriMed settings
+[db]
+host = db.prod  ; primary
+port = 5432
+
+# billing rules
+[billing]
+rate = 0.8
+
+[alerts]
+email = ops@amerimed.example
+```
+
+### CFG-E04 · The DEFAULT section (per-site overrides and converters)
+
+Each AmeriMed site has a section; shared values live in `[DEFAULT]`. Use `ConfigParser(converters=...)` to add
+`getlist` (comma-separated) and `getduration` (`"90s"`, `"15m"`, `"2h"` -> seconds) getters. Write `site_table(cp)`
+returning, per site, the effective `timezone`, `open_hours` (list) and `session_timeout` (seconds), and mark which
+values came from DEFAULT vs the site itself (compare `cp.items(section, raw=True)` with `cp.defaults()`).
+
+Acceptance checks:
+
+```python
+cp = make_parser('''
+[DEFAULT]
+timezone = America/Chicago
+open_hours = Mon, Tue, Wed, Thu, Fri
+session_timeout = 15m
+[austin]
+[newyork]
+timezone = America/New_York
+session_timeout = 2h
+[sandiego]
+timezone = America/Los_Angeles
+open_hours = Mon, Wed, Fri
+''')
+t = site_table(cp)
+assert t["austin"] == {"timezone": ("America/Chicago", "default"), "open_hours": (["Mon", "Tue", "Wed", "Thu", "Fri"], "default"), "session_timeout": (900, "default")}
+assert t["newyork"]["session_timeout"] == (7200, "site") and t["sandiego"]["open_hours"] == (["Mon", "Wed", "Fri"], "site")
+assert cp.getduration("newyork", "session_timeout") == 7200 and "DEFAULT" not in cp.sections()
+```
+
+```python
+import configparser
+    import re
+
+    def duration(text):
+        m = re.fullmatch(r"\s*(\d+)\s*([smh])\s*", text)
+        if not m:
+            raise ValueError(f"bad duration {text!r}")
+        return int(m[1]) * {"s": 1, "m": 60, "h": 3600}[m[2]]
+
+    def make_parser(text):
+        cp = configparser.ConfigParser(converters={"list": lambda v: [x.strip() for x in v.split(",") if x.strip()],
+                                                   "duration": duration})
+        cp.read_string(text)
+        return cp
+
+    def site_table(cp):
+        defaults = cp.defaults()
+        table = {}
+        for site in cp.sections():
+            own = {k for k, v in cp.items(site, raw=True) if k not in defaults or defaults[k] != v}
+            row = {}
+            for key, getter in (("timezone", cp.get), ("open_hours", cp.getlist), ("session_timeout", cp.getduration)):
+                row[key] = (getter(site, key), "site" if key in own else "default")
+            table[site] = row
+        return table
+
+    cp = make_parser('''
+[DEFAULT]
+timezone = America/Chicago
+open_hours = Mon, Tue, Wed, Thu, Fri
+session_timeout = 15m
+[austin]
+[newyork]
+timezone = America/New_York
+session_timeout = 2h
+[sandiego]
+timezone = America/Los_Angeles
+open_hours = Mon, Wed, Fri
+''')
+    t = site_table(cp)
+    for site, row in t.items():
+        print(site, row)
+    assert t["austin"] == {"timezone": ("America/Chicago", "default"),
+                           "open_hours": (["Mon", "Tue", "Wed", "Thu", "Fri"], "default"),
+                           "session_timeout": (900, "default")}
+    assert t["newyork"]["session_timeout"] == (7200, "site")
+    assert t["sandiego"]["open_hours"] == (["Mon", "Wed", "Fri"], "site")
+    assert cp.getduration("newyork", "session_timeout") == 7200 and "DEFAULT" not in cp.sections()
+```
+
+Output:
+
+```text
+austin {'timezone': ('America/Chicago', 'default'), 'open_hours': (['Mon', 'Tue', 'Wed', 'Thu', 'Fri'], 'default'), 'session_timeout': (900, 'default')}
+newyork {'timezone': ('America/New_York', 'site'), 'open_hours': (['Mon', 'Tue', 'Wed', 'Thu', 'Fri'], 'default'), 'session_timeout': (7200, 'site')}
+sandiego {'timezone': ('America/Los_Angeles', 'site'), 'open_hours': (['Mon', 'Wed', 'Fri'], 'site'), 'session_timeout': (900, 'default')}
+```
+
+### CFG-E05 · Reading a config file (secrets and permissions)
+
+Database passwords must not live in the main INI file. Write `resolve_secrets(cp, secrets_dir)` that replaces any
+value of the form `file:NAME` with the stripped contents of `secrets_dir/NAME` (the Docker/Kubernetes secrets
+pattern), refuses names containing path separators or `..`, refuses secret files readable by others **on POSIX**
+(mode & 0o077, skip this check on Windows), and returns a dict `{section: {option: value}}` with secrets resolved, plus
+a `redacted()` copy where resolved secrets show as `"****"` for logging.
+
+Acceptance checks:
+
+```python
+import configparser
+from pathlib import Path
+Path("secrets").mkdir(); Path("secrets/db_password").write_text("s3cr3t\n")
+cp = configparser.ConfigParser(); cp.read_string("[db]\nuser = billing\npassword = file:db_password\n")
+conf, redacted = resolve_secrets(cp, "secrets")
+assert conf["db"] == {"user": "billing", "password": "s3cr3t"} and redacted["db"]["password"] == "****"
+cp.read_string("[db]\npassword = file:../etc/passwd\n")
+try:
+    resolve_secrets(cp, "secrets"); raise AssertionError
+except ValueError:
+    pass
+```
+
+```python
+import configparser
+import os
+import stat
+from pathlib import Path
+
+def resolve_secrets(cp, secrets_dir):
+    conf, redacted = {}, {}
+    base = Path(secrets_dir).resolve()
+    for section in cp.sections():
+        conf[section], redacted[section] = {}, {}
+        for option, value in cp.items(section):
+            shown = value
+            if value.startswith("file:"):
+                name = value[5:]
+                if not name or "/" in name or "\\" in name or ".." in name:
+                    raise ValueError(f"{section}.{option}: illegal secret name {name!r}")
+                path = base / name
+                if os.name == "posix" and path.stat().st_mode & 0o077:
+                    raise PermissionError(f"{path} must not be readable by group/others "
+                                          f"(mode {stat.filemode(path.stat().st_mode)})")
+                value, shown = path.read_text().strip(), "****"
+            conf[section][option], redacted[section][option] = value, shown
+    return conf, redacted
+
+Path("secrets").mkdir()
+Path("secrets/db_password").write_text("s3cr3t\n")
+if os.name == "posix":
+    os.chmod("secrets/db_password", 0o600)
+cp = configparser.ConfigParser()
+cp.read_string("[db]\nuser = billing\npassword = file:db_password\n")
+conf, redacted = resolve_secrets(cp, "secrets")
+print(redacted)
+assert conf["db"] == {"user": "billing", "password": "s3cr3t"} and redacted["db"]["password"] == "****"
+cp.read_string("[db]\npassword = file:../etc/passwd\n")
+try:
+    resolve_secrets(cp, "secrets")
+    raise AssertionError
+except ValueError as e:
+    print("ValueError:", e)
+```
+
+Output:
+
+```text
+{'db': {'user': 'billing', 'password': '****'}}
+ValueError: db.password: illegal secret name '../etc/passwd'
+```

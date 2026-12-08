@@ -241,3 +241,109 @@ type(other)` (or returning `NotImplemented` for different types).
 Refactor a deep, fragile hierarchy `Staff -> ClinicalStaff -> Nurse -> ICUNurse -> NightICUNurse` into a flat `Staff` class
 composed of a `Role` and a `Shift` object (composition over inheritance). Show that adding "Day ER Nurse" no longer needs a new
 class, and print badges for several combinations.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### INH-E01 · Multiple inheritance (MRO and cooperative super)
+
+Build staff classes with **cooperative** multiple inheritance: `Staff(name, **kw)`, `Clinician(license, **kw)`,
+`Manager(reports, **kw)` and `ClinicalManager(Clinician, Manager)`. Every `__init__` takes `**kw` and calls
+`super().__init__(**kw)` so each base runs exactly once. Each class adds to `describe()` via `super().describe()`.
+Show the MRO, prove `Staff.__init__` runs once (count calls), and explain why `describe()` lists "manages" before
+"license" even though `Clinician` comes first in the MRO.
+
+Acceptance checks:
+
+```python
+cm = ClinicalManager(name="Dr. Priya Nair", license="TX-1234", reports=["Reed", "Kim"])
+assert [c.__name__ for c in ClinicalManager.__mro__] == ["ClinicalManager", "Clinician", "Manager", "Staff", "object"]
+assert Staff.init_calls == 1
+assert cm.describe() == "Dr. Priya Nair | manages 2 | license TX-1234 | clinical lead"
+assert isinstance(cm, Manager) and isinstance(cm, Clinician)
+```
+
+### INH-E02 · Overriding (abstract base classes)
+
+Use `abc.ABC` to define `Notifier` with an abstract `send(to, message) -> bool` and a concrete template method
+`notify(patient, message)` that picks the contact field (`contact_field` class attribute), skips patients without it
+(returns `"skipped"`), calls `send` and returns `"sent"`/`"failed"`. Implement `EmailNotifier` and `SmsNotifier`
+(SMS fails for messages over 160 characters). Show that instantiating `Notifier` or a subclass that forgets `send`
+raises `TypeError`. Notify every patient with both.
+
+Acceptance checks:
+
+```python
+from amerimed import PATIENTS
+email, sms = EmailNotifier(), SmsNotifier()
+assert [email.notify(p, "Reminder") for p in PATIENTS].count("skipped") == 1
+assert sms.notify(PATIENTS[5], "Reminder") == "skipped"            # David Wilson has no phone
+assert sms.notify(PATIENTS[0], "x" * 161) == "failed" and sms.notify(PATIENTS[0], "Hi") == "sent"
+assert email.outbox[0] == ("maria.lopez@example.com", "Reminder")
+for cls in (Notifier, Broken):
+    try:
+        cls(); raise AssertionError
+    except TypeError:
+        pass
+```
+
+### INH-E03 · Multi-level inheritance (extending built-ins)
+
+Subclass `dict` as `CaseInsensitiveDict` so `d["ICD10"]`, `d["icd10"]` and `"Icd10" in d` all work, while
+remembering the original key spelling for iteration. **Trap:** `dict.__init__`, `update`, `get`, `setdefault` and `pop`
+do not call your `__setitem__`/`__getitem__`; override them (or inherit from `collections.UserDict`). Then make a
+second level `AuditedDict(CaseInsensitiveDict)` that records every write.
+
+Acceptance checks:
+
+```python
+d = CaseInsensitiveDict({"Insurance": "Medicare"}, State="TX")
+assert d["insurance"] == "Medicare" and d.get("STATE") == "TX" and "state" in d
+d.update({"STATE": "NY"}); assert d["state"] == "NY" and len(d) == 2
+assert list(d) == ["Insurance", "STATE"]
+assert d.setdefault("REGION", "North") == "North" and d.pop("region") == "North" and "Region" not in d
+a = AuditedDict(); a["Phone"] = "1"; a.update(phone="2")
+assert a.writes == [("Phone", "1"), ("phone", "2")] and a["PHONE"] == "2"
+```
+
+### INH-E04 · The super() function (mixins)
+
+Write reusable mixins and combine them with a base `Record` class: `TimestampMixin` (adds `created_at` in `__init__`
+from an injectable clock), `ValidateMixin` (calls every `validate_<field>` method in `__init__` and collects errors into
+a `ValueError`), `JsonMixin` (`to_json()` with sorted keys, dates as ISO strings). `PatientRecord(TimestampMixin,
+ValidateMixin, JsonMixin, Record)` must work with each mixin calling `super()` so the order of mixins does not break
+initialisation.
+
+Acceptance checks:
+
+```python
+import datetime as dt, json
+clock = lambda: dt.datetime(2024, 4, 1, 9, 30)
+p = PatientRecord(clock=clock, patient_id=101, name="Maria Lopez", state="TX")
+assert json.loads(p.to_json()) == {"created_at": "2024-04-01T09:30:00", "name": "Maria Lopez", "patient_id": 101, "state": "TX"}
+try:
+    PatientRecord(clock=clock, patient_id=-1, name="", state="Texas"); raise AssertionError
+except ValueError as e:
+    assert str(e) == "name: blank; patient_id: must be positive; state: must be 2 letters"
+```
+
+### INH-E05 · Composition vs inheritance
+
+A junior developer made `class Hospital(list)` so a hospital "is a list of wards". Explain in comments why that leaks
+the whole list API (`hospital.sort()`, `hospital.clear()`, `hospital + [...]`), then redesign with **composition**:
+`Hospital` *has* wards, exposes only `add_ward`, `find_bed()`, `occupancy()` and iteration, and delegates to `Ward`
+objects. `find_bed(prefer)` returns the first ward with space, trying the preferred ward first.
+
+Acceptance checks:
+
+```python
+h = Hospital("AmeriMed")
+h.add_ward(Ward("ICU", 2)); h.add_ward(Ward("ER", 3)); h.add_ward(Ward("Peds", 1))
+for pid in (101, 102):
+    h.admit(pid, prefer="ICU")
+assert h.admit(103, prefer="ICU") == "ER"
+assert h.occupancy() == {"ICU": "2/2", "ER": "1/3", "Peds": "0/1"}
+assert not hasattr(h, "sort") and not hasattr(h, "clear")
+assert [w.name for w in h] == ["ICU", "ER", "Peds"]
+```

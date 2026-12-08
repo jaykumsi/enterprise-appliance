@@ -685,7 +685,7 @@ except ValueError as e:
 Output:
 
 ```text
-{'ICU': 5} [('ICU', 5)] {'b', 'a'} (('ER', 8),) (1, 2)
+{'ICU': 5} [('ICU', 5)] {'a', 'b'} (('ER', 8),) (1, 2)
 cannot make dict from ['ICU', 'ER', 'Ward']: items must be pairs
 ```
 
@@ -915,4 +915,283 @@ Output:
 ```text
 True
 fastest: dict()
+```
+
+## Expert
+
+### CONV-E01 · List of dicts <-> dict of lists (columnar)
+
+Analytics tools want columns; APIs send rows. Write `to_columns(rows)` (list of dicts -> dict of lists) that handles
+rows with **different keys** (missing values become `None`, column order = first time a key is seen) and
+`to_rows(columns)` that reverses it and raises `ValueError` if the columns have different lengths. A round trip of
+ENCOUNTERS must give back identical rows.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+cols = to_columns(ENCOUNTERS)
+assert list(cols) == ["encounter_id", "patient_id", "provider_id", "date", "type", "status", "charge"]
+assert cols["charge"][-1] is None and len(cols["date"]) == 10
+assert to_rows(cols) == ENCOUNTERS
+assert to_columns([{"a": 1}, {"b": 2}]) == {"a": [1, None], "b": [None, 2]}
+try:
+    to_rows({"a": [1, 2], "b": [1]}); raise AssertionError
+except ValueError:
+    pass
+```
+
+```python
+from amerimed import ENCOUNTERS
+
+def to_columns(rows):
+    keys = list(dict.fromkeys(k for r in rows for k in r))  # ordered, unique
+    return {k: [r.get(k) for r in rows] for k in keys}
+
+def to_rows(columns):
+    lengths = {len(v) for v in columns.values()}
+    if len(lengths) > 1:
+        raise ValueError(f"columns have different lengths: {sorted(lengths)}")
+    return [dict(zip(columns, values)) for values in zip(*columns.values())]
+
+cols = to_columns(ENCOUNTERS)
+assert list(cols) == ["encounter_id", "patient_id", "provider_id", "date", "type", "status", "charge"]
+assert cols["charge"][-1] is None and len(cols["date"]) == 10
+assert to_rows(cols) == ENCOUNTERS
+assert to_columns([{"a": 1}, {"b": 2}]) == {"a": [1, None], "b": [None, 2]}
+try:
+    to_rows({"a": [1, 2], "b": [1]})
+    raise AssertionError
+except ValueError as e:
+    print(e)
+print({k: v[:3] for k, v in cols.items()})
+```
+
+Output:
+
+```text
+columns have different lengths: [1, 2]
+{'encounter_id': [1001, 1002, 1003], 'patient_id': [101, 102, 103], 'provider_id': [2, 1, 3], 'date': ['2024-01-05', '2024-01-09', '2024-01-15'], 'type': ['Outpatient', 'Inpatient', 'Emergency'], 'status': ['Closed', 'Closed', 'Closed'], 'charge': [180.0, 5400.0, 1250.5]}
+```
+
+### CONV-E02 · List of tuples to dict (handling duplicate keys)
+
+`dict(list_of_pairs)` silently keeps the **last** value for a repeated key. DIAGNOSES has encounter 1004 twice.
+Write `pairs_to_dict(pairs, on_duplicate)` where `on_duplicate` is `"error"` (raise `KeyError` naming the key),
+`"first"`, `"last"` or `"list"` (every key maps to a list of values). Show what `dict(DIAGNOSES)` loses.
+
+Acceptance checks:
+
+```python
+from amerimed import DIAGNOSES
+assert dict(DIAGNOSES)[1004] == "E11.9"
+assert pairs_to_dict(DIAGNOSES, "first")[1004] == "I10"
+assert pairs_to_dict(DIAGNOSES, "last") == dict(DIAGNOSES)
+assert pairs_to_dict(DIAGNOSES, "list")[1004] == ["I10", "E11.9"] and pairs_to_dict(DIAGNOSES, "list")[1001] == ["E11.9"]
+try:
+    pairs_to_dict(DIAGNOSES, "error"); raise AssertionError
+except KeyError as e:
+    assert "1004" in str(e)
+```
+
+```python
+from amerimed import DIAGNOSES
+
+def pairs_to_dict(pairs, on_duplicate):
+    out = {}
+    for k, v in pairs:
+        if on_duplicate == "list":
+            out.setdefault(k, []).append(v)
+        elif k not in out or on_duplicate == "last":
+            out[k] = v
+        elif on_duplicate == "error":
+            raise KeyError(f"duplicate key {k}")
+    return out
+
+print("dict() lost:", [p for p in DIAGNOSES if dict(DIAGNOSES)[p[0]] != p[1]])
+assert dict(DIAGNOSES)[1004] == "E11.9"
+assert pairs_to_dict(DIAGNOSES, "first")[1004] == "I10"
+assert pairs_to_dict(DIAGNOSES, "last") == dict(DIAGNOSES)
+assert pairs_to_dict(DIAGNOSES, "list")[1004] == ["I10", "E11.9"]
+assert pairs_to_dict(DIAGNOSES, "list")[1001] == ["E11.9"]
+try:
+    pairs_to_dict(DIAGNOSES, "error")
+    raise AssertionError
+except KeyError as e:
+    print("KeyError:", e)
+    assert "1004" in str(e)
+```
+
+Output:
+
+```text
+dict() lost: [(1004, 'I10')]
+KeyError: 'duplicate key 1004'
+```
+
+### CONV-E03 · List of tuples to tuple of lists (zip and unzip)
+
+`zip(*rows)` "unzips" a list of tuples into columns, but it silently truncates to the shortest row. Write
+`unzip(rows, fill=None, strict=False)`: with `strict=True` raise `ValueError` on ragged rows (use `zip(..., strict=True)`),
+otherwise pad short rows with `fill` (use `itertools.zip_longest`). Return a tuple of lists. Use it to split
+VITALS into `(dates, systolic, diastolic)` and to compute the mean pulse pressure (systolic - diastolic) with `map`.
+
+Acceptance checks:
+
+```python
+from amerimed import VITALS
+rows = [(v["date"], v["systolic"], v["diastolic"]) for v in VITALS]
+dates, sys_, dia = unzip(rows)
+assert dates[0] == "2024-01-05" and len(sys_) == 8
+assert round(sum(map(lambda s, d: s - d, sys_, dia)) / len(sys_), 2) == 49.12
+assert unzip([(1, 2), (3,)]) == ([1, 3], [2, None])
+assert unzip([]) == ()
+try:
+    unzip([(1, 2), (3,)], strict=True); raise AssertionError
+except ValueError:
+    pass
+```
+
+```python
+from itertools import zip_longest
+from amerimed import VITALS
+
+def unzip(rows, fill=None, strict=False):
+    if strict:
+        return tuple(list(col) for col in zip(*rows, strict=True))
+    return tuple(list(col) for col in zip_longest(*rows, fillvalue=fill))
+
+rows = [(v["date"], v["systolic"], v["diastolic"]) for v in VITALS]
+dates, sys_, dia = unzip(rows)
+mean_pp = round(sum(map(lambda s, d: s - d, sys_, dia)) / len(sys_), 2)
+print(dates[:3], mean_pp)
+assert dates[0] == "2024-01-05" and len(sys_) == 8
+assert mean_pp == 49.12
+assert unzip([(1, 2), (3,)]) == ([1, 3], [2, None])
+assert unzip([]) == ()
+try:
+    unzip([(1, 2), (3,)], strict=True)
+    raise AssertionError
+except ValueError as e:
+    print("ValueError:", e)
+```
+
+Output:
+
+```text
+['2024-01-05', '2024-01-09', '2024-01-15'] 49.12
+ValueError: zip() argument 2 is shorter than argument 1
+```
+
+### CONV-E04 · Dict to list of tuples (pivot)
+
+Write `pivot(rows, index, columns, value, agg=sum, fill=0)` that turns long rows into a wide table returned as
+`(header, list_of_tuples)`: one tuple per index value (sorted), one column per distinct `columns` value (sorted),
+cells aggregated with `agg` over the non-None values (empty cells get `fill`). Pivot ENCOUNTERS to
+provider_id x type with total charge, and with `agg=len` for counts.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+header, table = pivot(ENCOUNTERS, "provider_id", "type", "charge")
+assert header == ("provider_id", "Emergency", "Inpatient", "Outpatient")
+assert table == [(1, 2100.0, 5400.0, 320.0), (2, 0, 0, 540.0), (3, 2230.5, 0, 0), (4, 0, 8900.0, 0)]
+_, counts = pivot(ENCOUNTERS, "provider_id", "type", "encounter_id", agg=len)
+assert counts[1] == (2, 0, 0, 4)
+```
+
+```python
+from amerimed import ENCOUNTERS
+
+def pivot(rows, index, columns, value, agg=sum, fill=0):
+    cols = sorted({r[columns] for r in rows})
+    cells = {}
+    for r in rows:
+        cells.setdefault((r[index], r[columns]), [])
+        if r[value] is not None:
+            cells[(r[index], r[columns])].append(r[value])
+    table = [(i, *(agg(cells[(i, c)]) if (i, c) in cells else fill for c in cols))
+             for i in sorted({r[index] for r in rows})]
+    return (index, *cols), table
+
+header, table = pivot(ENCOUNTERS, "provider_id", "type", "charge")
+print(header)
+for row in table:
+    print(row)
+assert header == ("provider_id", "Emergency", "Inpatient", "Outpatient")
+assert table == [(1, 2100.0, 5400.0, 320.0), (2, 0, 0, 540.0), (3, 2230.5, 0, 0), (4, 0, 8900.0, 0)]
+_, counts = pivot(ENCOUNTERS, "provider_id", "type", "encounter_id", agg=len)
+assert counts[1] == (2, 0, 0, 4)
+```
+
+Output:
+
+```text
+('provider_id', 'Emergency', 'Inpatient', 'Outpatient')
+(1, 2100.0, 5400.0, 320.0)
+(2, 0, 0, 540.0)
+(3, 2230.5, 0, 0)
+(4, 0, 8900.0, 0)
+```
+
+### CONV-E05 · Nested conversions (tree from flat rows)
+
+A reporting tool needs a nested JSON-ready structure. Write `nest(rows, keys)` that converts flat rows into nested
+dicts by the given key fields, with the remaining fields in a list at the leaves, and `unnest(tree, keys)` that converts
+back to flat rows. Nest ENCOUNTERS by `["type", "status"]`; the round trip must return the same set of rows.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+tree = nest(ENCOUNTERS, ["type", "status"])
+assert sorted(tree) == ["Emergency", "Inpatient", "Outpatient"]
+assert [e["encounter_id"] for e in tree["Outpatient"]["Open"]] == [1008, 1010]
+assert "type" not in tree["Outpatient"]["Open"][0]
+back = unnest(tree, ["type", "status"])
+key = lambda r: r["encounter_id"]
+assert sorted(back, key=key) == sorted(ENCOUNTERS, key=key)
+```
+
+```python
+from amerimed import ENCOUNTERS
+
+def nest(rows, keys):
+    tree = {}
+    for r in rows:
+        node = tree
+        for k in keys[:-1]:
+            node = node.setdefault(r[k], {})
+        node.setdefault(r[keys[-1]], []).append({f: v for f, v in r.items() if f not in keys})
+    return tree
+
+def unnest(tree, keys, prefix=None):
+    prefix = prefix or {}
+    k, rest = keys[0], keys[1:]
+    out = []
+    for value, child in tree.items():
+        if rest:
+            out += unnest(child, rest, {**prefix, k: value})
+        else:
+            out += [{**prefix, k: value, **leaf} for leaf in child]
+    return out
+
+tree = nest(ENCOUNTERS, ["type", "status"])
+assert sorted(tree) == ["Emergency", "Inpatient", "Outpatient"]
+assert [e["encounter_id"] for e in tree["Outpatient"]["Open"]] == [1008, 1010]
+assert "type" not in tree["Outpatient"]["Open"][0]
+back = unnest(tree, ["type", "status"])
+
+def key(r):
+    return r["encounter_id"]
+
+assert sorted(back, key=key) == sorted(ENCOUNTERS, key=key)
+print({t: {s: [e["encounter_id"] for e in v] for s, v in d.items()} for t, d in tree.items()})
+```
+
+Output:
+
+```text
+{'Outpatient': {'Closed': [1001, 1004, 1006], 'Open': [1008, 1010]}, 'Inpatient': {'Closed': [1002], 'Open': [1005]}, 'Emergency': {'Closed': [1003, 1007, 1009]}}
 ```

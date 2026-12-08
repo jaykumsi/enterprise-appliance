@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 DDL = """CREATE TABLE IF NOT EXISTS patients (
     patient_id  INTEGER PRIMARY KEY,
@@ -761,3 +761,364 @@ def _():
         return [r["name"] for r in rows]
 
     print(asyncio.run(main()))  # async drivers help when one process serves many concurrent requests (web APIs)
+
+
+# ---------------- Expert ----------------
+def _sqlite_amerimed(path=":memory:"):
+    """Helper used by the Expert answers: an SQLite database with the AmeriMed tables, used as a stand-in for
+    PostgreSQL. The DB-API calls are the same; only the placeholder (`?` instead of `%s`) differs."""
+    import sqlite3
+    from amerimed import CLAIMS, ENCOUNTERS, PATIENTS
+    conn = sqlite3.connect(path)
+    conn.executescript("""
+        CREATE TABLE patients (patient_id INTEGER PRIMARY KEY, name TEXT NOT NULL, state TEXT, insurance TEXT,
+                               email TEXT);
+        CREATE TABLE encounters (encounter_id INTEGER PRIMARY KEY, patient_id INTEGER REFERENCES patients,
+                                 date TEXT, type TEXT, status TEXT, charge REAL);
+        CREATE TABLE claims (claim_id TEXT PRIMARY KEY, encounter_id INTEGER REFERENCES encounters, payer TEXT,
+                             billed REAL, paid REAL, status TEXT);
+    """)
+    conn.executemany("INSERT INTO patients VALUES (?, ?, ?, ?, ?)",
+                     [(p["patient_id"], p["name"], p["state"], p["insurance"], p["email"]) for p in PATIENTS])
+    conn.executemany("INSERT INTO encounters VALUES (?, ?, ?, ?, ?, ?)",
+                     [(e["encounter_id"], e["patient_id"], e["date"], e["type"], e["status"], e["charge"])
+                      for e in ENCOUNTERS])
+    conn.executemany("INSERT INTO claims VALUES (?, ?, ?, ?, ?, ?)", [tuple(c.values()) for c in CLAIMS])
+    conn.commit()
+    return conn
+
+
+@T.q(E, "Transactions and rollback (savepoints for partial batch failure)", """
+A nightly import loads 1,000 claim adjustments. A few rows are bad (unknown claim, negative amount). Requirement: good
+rows are committed, bad rows are skipped and reported, and **the whole batch** is rolled back if more than 5% fail.
+Implement it with one transaction and a `SAVEPOINT` per row (`SAVEPOINT row`, `ROLLBACK TO SAVEPOINT row`,
+`RELEASE SAVEPOINT row`): the exact SQL works on PostgreSQL with psycopg2. Test on the SQLite stand-in from the helpers.
+
+Acceptance checks:
+
+```python
+conn = _sqlite_amerimed()
+rows = [("C-5001", 10.0), ("C-9999", 5.0), ("C-5002", -1.0), ("C-5003", 100.0)]
+report = apply_adjustments(conn, rows, max_fail_ratio=0.6)
+assert report == {"applied": 2, "failed": [("C-9999", "unknown claim"), ("C-5002", "negative amount")], "committed": True}
+assert conn.execute("SELECT paid FROM claims WHERE claim_id = 'C-5001'").fetchone()[0] == 154.0
+conn2 = _sqlite_amerimed()
+assert apply_adjustments(conn2, rows, max_fail_ratio=0.05)["committed"] is False
+assert conn2.execute("SELECT paid FROM claims WHERE claim_id = 'C-5001'").fetchone()[0] == 144.0
+```""")
+def _():
+    class BadRow(Exception):
+        pass
+
+    def apply_adjustments(conn, rows, max_fail_ratio=0.05):
+        conn.isolation_level = None  # manage the transaction explicitly (psycopg2: autocommit=False does this)
+        cur = conn.cursor()
+        cur.execute("BEGIN")
+        applied, failed = 0, []
+        for claim_id, amount in rows:
+            cur.execute("SAVEPOINT row")
+            try:
+                if amount < 0:
+                    raise BadRow("negative amount")
+                cur.execute("UPDATE claims SET paid = paid + ? WHERE claim_id = ?", (amount, claim_id))
+                if cur.rowcount != 1:
+                    raise BadRow("unknown claim")
+                cur.execute("RELEASE SAVEPOINT row")
+                applied += 1
+            except BadRow as e:
+                cur.execute("ROLLBACK TO SAVEPOINT row")
+                cur.execute("RELEASE SAVEPOINT row")
+                failed.append((claim_id, str(e)))
+        committed = len(failed) / max(len(rows), 1) <= max_fail_ratio
+        cur.execute("COMMIT" if committed else "ROLLBACK")
+        return {"applied": applied, "failed": failed, "committed": committed}
+
+    conn = _sqlite_amerimed()
+    rows = [("C-5001", 10.0), ("C-9999", 5.0), ("C-5002", -1.0), ("C-5003", 100.0)]
+    report = apply_adjustments(conn, rows, max_fail_ratio=0.6)
+    print(report)
+    assert report == {"applied": 2, "failed": [("C-9999", "unknown claim"), ("C-5002", "negative amount")],
+                      "committed": True}
+    assert conn.execute("SELECT paid FROM claims WHERE claim_id = 'C-5001'").fetchone()[0] == 154.0
+    conn2 = _sqlite_amerimed()
+    assert apply_adjustments(conn2, rows, max_fail_ratio=0.05)["committed"] is False
+    assert conn2.execute("SELECT paid FROM claims WHERE claim_id = 'C-5001'").fetchone()[0] == 144.0
+
+
+@T.q(E, "Safe SQL (dynamic filters, sorting and paging without injection)", """
+A reporting screen lets users filter encounters by any of `status`, `type`, `patient_id`, a charge range, sort by a
+column chosen from a dropdown, and page through results. Write `build_query(filters, sort, page, per_page,
+placeholder="%s")` that returns `(sql, params)`: values are **always** parameters, column names come only from a
+whitelist (anything else raises `ValueError`), sort direction is `asc`/`desc` only, and paging uses `LIMIT/OFFSET` with
+validated ints. On PostgreSQL you would also wrap identifiers with `psycopg2.sql.Identifier`; here prove it on SQLite.
+
+Acceptance checks:
+
+```python
+sql, params = build_query({"status": "Closed", "min_charge": 500}, "charge desc", page=1, per_page=3, placeholder="?")
+assert sql == "SELECT encounter_id, charge FROM encounters WHERE status = ? AND charge >= ? ORDER BY charge DESC LIMIT 3 OFFSET 0"
+assert [r[0] for r in _sqlite_amerimed().execute(sql, params)] == [1002, 1007, 1003]
+for bad in ({"status; DROP TABLE x": 1}, "charge; DROP TABLE encounters", "name asc"):
+    try:
+        build_query(bad if isinstance(bad, dict) else {}, bad if isinstance(bad, str) else "date asc", 1, 10); raise AssertionError
+    except ValueError:
+        pass
+assert build_query({"status": "x'; DROP TABLE encounters; --"}, "date asc", 1, 10)[1] == ["x'; DROP TABLE encounters; --"]
+```""")
+def _():
+    COLUMNS = {"encounter_id", "patient_id", "date", "type", "status", "charge"}
+    FILTERS = {"status": "status = {}", "type": "type = {}", "patient_id": "patient_id = {}",
+               "min_charge": "charge >= {}", "max_charge": "charge <= {}"}
+
+    def build_query(filters, sort, page, per_page, placeholder="%s"):
+        where, params = [], []
+        for key, value in filters.items():
+            if key not in FILTERS:
+                raise ValueError(f"unknown filter {key!r}")
+            where.append(FILTERS[key].format(placeholder))
+            params.append(value)
+        column, _, direction = sort.partition(" ")
+        if column not in COLUMNS or direction.lower() not in ("asc", "desc"):
+            raise ValueError(f"bad sort {sort!r}")
+        page, per_page = int(page), int(per_page)
+        if page < 1 or not 1 <= per_page <= 500:
+            raise ValueError("bad paging")
+        sql = "SELECT encounter_id, charge FROM encounters"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += f" ORDER BY {column} {direction.upper()} LIMIT {per_page} OFFSET {(page - 1) * per_page}"
+        return sql, params
+
+    sql, params = build_query({"status": "Closed", "min_charge": 500}, "charge desc", page=1, per_page=3,
+                              placeholder="?")
+    print(sql, params)
+    assert sql == ("SELECT encounter_id, charge FROM encounters WHERE status = ? AND charge >= ? "
+                   "ORDER BY charge DESC LIMIT 3 OFFSET 0")
+    assert [r[0] for r in _sqlite_amerimed().execute(sql, params)] == [1002, 1007, 1003]
+    for bad in ({"status; DROP TABLE x": 1}, "charge; DROP TABLE encounters", "name asc"):
+        try:
+            build_query(bad if isinstance(bad, dict) else {}, bad if isinstance(bad, str) else "date asc", 1, 10)
+            raise AssertionError
+        except ValueError as e:
+            print("ValueError:", e)
+    assert build_query({"status": "x'; DROP TABLE encounters; --"}, "date asc", 1, 10)[1] == [
+        "x'; DROP TABLE encounters; --"]
+
+
+@T.q(E, "Inserting and updating (idempotent upserts with RETURNING)", """
+The claims feed is re-sent several times a day. Write `upsert_claims(conn, rows)` using
+`INSERT ... ON CONFLICT (claim_id) DO UPDATE SET ... WHERE <something changed> RETURNING claim_id, (xmax = 0)`-style
+logic so that: new claims are inserted, changed claims are updated, **unchanged** claims are not touched (no write), and
+the function returns counts of inserted/updated/unchanged. On SQLite use `RETURNING claim_id` and compare before/after
+(SQLite has no `xmax`). Running the same feed twice must report everything unchanged the second time.
+
+Acceptance checks:
+
+```python
+conn = _sqlite_amerimed()
+feed = [("C-5001", 1001, "Medicare", 180.0, 144.0, "Paid"),        # unchanged
+        ("C-5005", 1005, "Medicaid", 8900.0, 8010.0, "Paid"),       # updated
+        ("C-5009", 1010, "Cigna", 95.0, 0.0, "Pending")]            # new
+assert upsert_claims(conn, feed) == {"inserted": 1, "updated": 1, "unchanged": 1}
+assert upsert_claims(conn, feed) == {"inserted": 0, "updated": 0, "unchanged": 3}
+assert conn.execute("SELECT status FROM claims WHERE claim_id = 'C-5005'").fetchone()[0] == "Paid"
+```""")
+def _():
+    SQL = """
+        INSERT INTO claims (claim_id, encounter_id, payer, billed, paid, status) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (claim_id) DO UPDATE SET
+            encounter_id = excluded.encounter_id, payer = excluded.payer, billed = excluded.billed,
+            paid = excluded.paid, status = excluded.status
+        WHERE (claims.encounter_id, claims.payer, claims.billed, claims.paid, claims.status)
+              IS NOT (excluded.encounter_id, excluded.payer, excluded.billed, excluded.paid, excluded.status)
+        RETURNING claim_id
+    """
+
+    def upsert_claims(conn, rows):
+        counts = {"inserted": 0, "updated": 0, "unchanged": 0}
+        existing = {r[0] for r in conn.execute("SELECT claim_id FROM claims")}
+        with conn:  # one transaction
+            for row in rows:
+                touched = conn.execute(SQL, row).fetchall()
+                if not touched:
+                    counts["unchanged"] += 1  # the WHERE clause skipped the update
+                elif row[0] in existing:
+                    counts["updated"] += 1
+                else:
+                    counts["inserted"] += 1
+        return counts
+
+    conn = _sqlite_amerimed()
+    feed = [("C-5001", 1001, "Medicare", 180.0, 144.0, "Paid"),
+            ("C-5005", 1005, "Medicaid", 8900.0, 8010.0, "Paid"),
+            ("C-5009", 1010, "Cigna", 95.0, 0.0, "Pending")]
+    first, second = upsert_claims(conn, feed), upsert_claims(conn, feed)
+    print(first, second)
+    assert first == {"inserted": 1, "updated": 1, "unchanged": 1}
+    assert second == {"inserted": 0, "updated": 0, "unchanged": 3}
+    assert conn.execute("SELECT status FROM claims WHERE claim_id = 'C-5005'").fetchone()[0] == "Paid"
+
+
+@T.q(E, "Fetching (keyset pagination vs OFFSET on a large table)", """
+Load 50,000 synthetic encounters and compare two ways of paging through them 500 at a time: `LIMIT/OFFSET` and
+**keyset** pagination (`WHERE encounter_id > ? ORDER BY encounter_id LIMIT ?`). Show that keyset is faster for deep pages
+and, more importantly, **correct** when rows are inserted while paging: inserting a row with a small id between page 1
+and page 2 makes OFFSET return a duplicate row, while keyset does not. Use `fetchmany` with `cursor.arraysize`.
+
+Acceptance checks:
+
+```python
+r = paging_demo()
+assert r["keyset_total"] == r["offset_total"] == 50_000
+assert r["offset_duplicates"] == 1 and r["keyset_duplicates"] == 0
+assert r["deep_page_keyset_ms"] < r["deep_page_offset_ms"]
+```""")
+def _():
+    import sqlite3
+    import time
+
+    def make(n=50_000):
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE enc (encounter_id INTEGER PRIMARY KEY, charge REAL)")
+        conn.executemany("INSERT INTO enc VALUES (?, ?)", ((i * 2, i % 900) for i in range(1, n + 1)))
+        return conn
+
+    def offset_pages(conn, size, after_first=None):
+        page, seen = 0, []
+        while True:
+            rows = conn.execute("SELECT encounter_id FROM enc ORDER BY encounter_id LIMIT ? OFFSET ?",
+                                (size, page * size)).fetchall()
+            if not rows:
+                return seen
+            seen += [r[0] for r in rows]
+            if page == 0 and after_first:
+                after_first(conn)
+            page += 1
+
+    def keyset_pages(conn, size, after_first=None):
+        last, seen, first = -1, [], True
+        cur = conn.cursor()
+        cur.arraysize = size
+        while True:
+            cur.execute("SELECT encounter_id FROM enc WHERE encounter_id > ? ORDER BY encounter_id LIMIT ?", (last, size))
+            rows = cur.fetchmany()
+            if not rows:
+                return seen
+            seen += [r[0] for r in rows]
+            last = rows[-1][0]
+            if first and after_first:
+                after_first(conn)
+            first = False
+
+    def time_page(conn, sql, params):
+        start = time.perf_counter()
+        conn.execute(sql, params).fetchall()
+        return (time.perf_counter() - start) * 1000
+
+    def paging_demo():
+        insert = lambda c: c.execute("INSERT INTO enc VALUES (1, 0)")  # odd id that sorts into page 1  # noqa: E731
+        a, b = make(), make()
+        off, key = offset_pages(a, 500, insert), keyset_pages(b, 500, insert)
+        conn = make()
+        deep_offset = time_page(conn, "SELECT * FROM enc ORDER BY encounter_id LIMIT 500 OFFSET 45000", ())
+        deep_keyset = time_page(conn, "SELECT * FROM enc WHERE encounter_id > ? ORDER BY encounter_id LIMIT 500",
+                                (90000,))
+        return {"offset_total": len(set(off)) - (1 in off), "keyset_total": len(set(key)) - (1 in key),
+                "offset_duplicates": len(off) - len(set(off)), "keyset_duplicates": len(key) - len(set(key)),
+                "deep_page_offset_ms": round(deep_offset, 2), "deep_page_keyset_ms": round(deep_keyset, 2)}
+
+    r = paging_demo()
+    print(r)
+    assert r["keyset_total"] == r["offset_total"] == 50_000
+    assert r["offset_duplicates"] == 1 and r["keyset_duplicates"] == 0
+    assert r["deep_page_keyset_ms"] < r["deep_page_offset_ms"]
+
+
+@T.q(E, "Error classes (retrying serialization failures and deadlocks)", """
+Under `SERIALIZABLE` isolation PostgreSQL may abort a transaction with `psycopg2.errors.SerializationFailure`
+(SQLSTATE `40001`) or `DeadlockDetected` (`40P01`); the right response is to **roll back and retry the whole
+transaction**. Write a decorator `@retry_transaction(max_attempts=4)` that calls `fn(conn)` inside a transaction, commits
+on success, rolls back and retries (with exponential backoff and jitter, sleep injectable) only on those two error
+classes, and re-raises anything else immediately. Test it with a fake connection whose work function fails twice with
+real `psycopg2.errors` exception classes.
+
+Acceptance checks:
+
+```python
+conn = FakeConn()
+calls = []
+@retry_transaction(max_attempts=4, sleep=lambda s: None)
+def transfer(conn):
+    calls.append(1)
+    if len(calls) < 3:
+        raise (psycopg2.errors.SerializationFailure if len(calls) == 1 else psycopg2.errors.DeadlockDetected)()
+    return "done"
+assert transfer(conn) == "done" and conn.log == ["rollback", "rollback", "commit"]
+@retry_transaction(sleep=lambda s: None)
+def broken(conn):
+    raise psycopg2.errors.UniqueViolation()
+try:
+    broken(FakeConn()); raise AssertionError
+except psycopg2.errors.UniqueViolation:
+    pass
+```""")
+def _():
+    import functools
+    import random
+    import time
+    import psycopg2.errors
+
+    RETRYABLE = (psycopg2.errors.SerializationFailure, psycopg2.errors.DeadlockDetected)
+
+    def retry_transaction(max_attempts=4, base=0.05, sleep=time.sleep):
+        def deco(fn):
+            @functools.wraps(fn)
+            def wrapper(conn, *args, **kwargs):
+                for attempt in range(1, max_attempts + 1):
+                    try:
+                        result = fn(conn, *args, **kwargs)
+                        conn.commit()
+                        return result
+                    except RETRYABLE:
+                        conn.rollback()
+                        if attempt == max_attempts:
+                            raise
+                        sleep(base * 2 ** (attempt - 1) * random.uniform(0.5, 1.5))
+                    except Exception:
+                        conn.rollback()
+                        raise
+            return wrapper
+        return deco
+
+    class FakeConn:
+        def __init__(self):
+            self.log = []
+
+        def commit(self):
+            self.log.append("commit")
+
+        def rollback(self):
+            self.log.append("rollback")
+
+    conn = FakeConn()
+    calls = []
+
+    @retry_transaction(max_attempts=4, sleep=lambda s: None)
+    def transfer(conn):
+        calls.append(1)
+        if len(calls) < 3:
+            raise (psycopg2.errors.SerializationFailure if len(calls) == 1 else psycopg2.errors.DeadlockDetected)()
+        return "done"
+
+    assert transfer(conn) == "done" and conn.log == ["rollback", "rollback", "commit"]
+
+    @retry_transaction(sleep=lambda s: None)
+    def broken(conn):
+        raise psycopg2.errors.UniqueViolation()
+
+    try:
+        broken(FakeConn())
+        raise AssertionError
+    except psycopg2.errors.UniqueViolation:
+        print("UniqueViolation re-raised immediately")
+    print(conn.log)

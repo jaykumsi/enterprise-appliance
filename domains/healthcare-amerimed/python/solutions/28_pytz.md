@@ -1017,3 +1017,304 @@ Output:
 2024-03-04 09:00-09:30 CST
 start_utc must be an aware UTC datetime
 ```
+
+## Expert
+
+### TZ-E01 · Creating a date at a time zone (DST gaps and overlaps)
+
+Daylight saving time creates local times that **do not exist** (2024-03-10 02:30 in Chicago) and times that happen
+**twice** (2024-11-03 01:30). Write `localize_strict(naive, tz_name)` with pytz that raises
+`pytz.NonExistentTimeError` / `pytz.AmbiguousTimeError` (`is_dst=None`), and `localize_safe(naive, tz_name)` that
+shifts a non-existent time forward by the gap and picks the **first** (DST) occurrence of an ambiguous time. Show the
+same with `zoneinfo` using `fold`.
+
+Acceptance checks:
+
+```python
+import pytz
+from datetime import datetime
+gap, dup = datetime(2024, 3, 10, 2, 30), datetime(2024, 11, 3, 1, 30)
+for naive, err in ((gap, pytz.NonExistentTimeError), (dup, pytz.AmbiguousTimeError)):
+    try:
+        localize_strict(naive, "America/Chicago"); raise AssertionError
+    except err:
+        pass
+assert localize_safe(gap, "America/Chicago").isoformat() == "2024-03-10T03:30:00-05:00"
+assert localize_safe(dup, "America/Chicago").isoformat() == "2024-11-03T01:30:00-05:00"
+assert zone_both(dup, "America/Chicago") == ("-05:00", "-06:00")
+```
+
+```python
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+import pytz
+
+def localize_strict(naive, tz_name):
+    return pytz.timezone(tz_name).localize(naive, is_dst=None)
+
+def localize_safe(naive, tz_name):
+    tz = pytz.timezone(tz_name)
+    try:
+        return tz.localize(naive, is_dst=None)
+    except pytz.NonExistentTimeError:
+        before = tz.localize(naive - timedelta(hours=1), is_dst=False)
+        gap = tz.normalize(before + timedelta(hours=1)).utcoffset() - before.utcoffset()
+        return tz.localize(naive + gap, is_dst=True)
+    except pytz.AmbiguousTimeError:
+        return tz.localize(naive, is_dst=True)  # first occurrence (still daylight time)
+
+def zone_both(naive, tz_name):
+    z = ZoneInfo(tz_name)
+    first, second = naive.replace(tzinfo=z, fold=0), naive.replace(tzinfo=z, fold=1)
+    fmt = lambda d: d.isoformat()[-6:]  # noqa: E731
+    return fmt(first), fmt(second)
+
+gap, dup = datetime(2024, 3, 10, 2, 30), datetime(2024, 11, 3, 1, 30)
+for naive, err in ((gap, pytz.NonExistentTimeError), (dup, pytz.AmbiguousTimeError)):
+    try:
+        localize_strict(naive, "America/Chicago")
+        raise AssertionError
+    except err as e:
+        print(type(e).__name__, e)
+print(localize_safe(gap, "America/Chicago"), localize_safe(dup, "America/Chicago"))
+assert localize_safe(gap, "America/Chicago").isoformat() == "2024-03-10T03:30:00-05:00"
+assert localize_safe(dup, "America/Chicago").isoformat() == "2024-11-03T01:30:00-05:00"
+assert zone_both(dup, "America/Chicago") == ("-05:00", "-06:00")
+```
+
+Output:
+
+```text
+NonExistentTimeError 2024-03-10 02:30:00
+AmbiguousTimeError 2024-11-03 01:30:00
+2024-03-10 03:30:00-05:00 2024-11-03 01:30:00-05:00
+```
+
+### TZ-E02 · Converting a time zone to another (shift handover across sites)
+
+AmeriMed sites are in `America/New_York` (NY, FL), `America/Chicago` (TX, IL) and `America/Los_Angeles` (CA). A
+telehealth doctor in New York covers every site from 07:00 to 19:00 **New York time**. For a given date, write
+`coverage(date)` returning, per site time zone, the local start and end times of that shift as `"HH:MM"` strings and
+the UTC offsets. Then check which ENCOUNTERS dates (treat each encounter as 10:00 local time at the **patient's state**
+zone) fall inside that doctor's shift with `inside_shift(encounter)`.
+
+Acceptance checks:
+
+```python
+from datetime import date
+from amerimed import ENCOUNTERS
+c = coverage(date(2024, 3, 7))
+assert c["America/Chicago"] == ("06:00", "18:00", "-06:00")
+assert c["America/Los_Angeles"] == ("04:00", "16:00", "-08:00")
+c2 = coverage(date(2024, 3, 11))
+assert c2["America/New_York"] == ("07:00", "19:00", "-04:00")
+assert all(inside_shift(e) for e in ENCOUNTERS)
+```
+
+```python
+from datetime import date, datetime, time
+from zoneinfo import ZoneInfo
+from amerimed import ENCOUNTERS, PATIENTS
+
+STATE_TZ = {"NY": "America/New_York", "FL": "America/New_York", "TX": "America/Chicago",
+            "IL": "America/Chicago", "CA": "America/Los_Angeles"}
+NY = ZoneInfo("America/New_York")
+
+def coverage(day):
+    start = datetime.combine(day, time(7), NY)
+    end = datetime.combine(day, time(19), NY)
+    out = {}
+    for tz_name in sorted(set(STATE_TZ.values())):
+        z = ZoneInfo(tz_name)
+        s, e = start.astimezone(z), end.astimezone(z)
+        out[tz_name] = (s.strftime("%H:%M"), e.strftime("%H:%M"), s.isoformat()[-6:])
+    return out
+
+state = {p["patient_id"]: p["state"] for p in PATIENTS}
+
+def inside_shift(enc):
+    z = ZoneInfo(STATE_TZ[state[enc["patient_id"]]])
+    local = datetime.combine(date.fromisoformat(enc["date"]), time(10), z)
+    day = date.fromisoformat(enc["date"])
+    return datetime.combine(day, time(7), NY) <= local <= datetime.combine(day, time(19), NY)
+
+for k, v in coverage(date(2024, 3, 7)).items():
+    print(k, v)
+c = coverage(date(2024, 3, 7))
+assert c["America/Chicago"] == ("06:00", "18:00", "-06:00")
+assert c["America/Los_Angeles"] == ("04:00", "16:00", "-08:00")
+c2 = coverage(date(2024, 3, 11))
+assert c2["America/New_York"] == ("07:00", "19:00", "-04:00")
+assert all(inside_shift(e) for e in ENCOUNTERS)
+```
+
+Output:
+
+```text
+America/Chicago ('06:00', '18:00', '-06:00')
+America/Los_Angeles ('04:00', '16:00', '-08:00')
+America/New_York ('07:00', '19:00', '-05:00')
+```
+
+### TZ-E03 · pytz pitfalls (never pass a pytz zone to the datetime constructor)
+
+`datetime(2024, 1, 5, 9, 0, tzinfo=pytz.timezone("America/Chicago"))` gives the strange offset `-05:51` (Local Mean
+Time from the 1800s). Demonstrate the bug, then show the three correct ways: `tz.localize(naive)`, zoneinfo in the
+constructor, and building from UTC with `astimezone`. Also show that adding `timedelta(days=1)` across a DST change to a
+pytz-aware datetime needs `tz.normalize`, while zoneinfo datetimes do wall-clock arithmetic.
+
+Acceptance checks:
+
+```python
+r = pitfalls()
+assert r["bug_offset"] == "-05:51"
+assert r["localize"] == r["zoneinfo"] == r["from_utc"] == "2024-01-05T09:00:00-06:00"
+assert r["pytz_plus_day_raw"] == "2024-03-10T09:00:00-06:00"
+assert r["pytz_plus_day_normalized"] == "2024-03-10T10:00:00-05:00"
+assert r["zoneinfo_plus_day"] == "2024-03-10T09:00:00-05:00"
+```
+
+```python
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+import pytz
+
+def pitfalls():
+    tz = pytz.timezone("America/Chicago")
+    bug = datetime(2024, 1, 5, 9, 0, tzinfo=tz)
+    localize = tz.localize(datetime(2024, 1, 5, 9, 0))
+    zi = datetime(2024, 1, 5, 9, 0, tzinfo=ZoneInfo("America/Chicago"))
+    from_utc = datetime(2024, 1, 5, 15, 0, tzinfo=timezone.utc).astimezone(tz)
+    before_dst = tz.localize(datetime(2024, 3, 9, 9, 0))
+    raw = before_dst + timedelta(days=1)  # keeps the old -06:00 offset: wrong
+    zi_before = datetime(2024, 3, 9, 9, 0, tzinfo=ZoneInfo("America/Chicago"))
+    return {"bug_offset": bug.isoformat()[-6:], "localize": localize.isoformat(), "zoneinfo": zi.isoformat(),
+            "from_utc": from_utc.isoformat(), "pytz_plus_day_raw": raw.isoformat(),
+            "pytz_plus_day_normalized": tz.normalize(raw).isoformat(),
+            "zoneinfo_plus_day": (zi_before + timedelta(days=1)).isoformat()}
+
+r = pitfalls()
+for k, v in r.items():
+    print(f"{k:26} {v}")
+assert r["bug_offset"] == "-05:51"
+assert r["localize"] == r["zoneinfo"] == r["from_utc"] == "2024-01-05T09:00:00-06:00"
+assert r["pytz_plus_day_raw"] == "2024-03-10T09:00:00-06:00"
+assert r["pytz_plus_day_normalized"] == "2024-03-10T10:00:00-05:00"
+assert r["zoneinfo_plus_day"] == "2024-03-10T09:00:00-05:00"
+```
+
+Output:
+
+```text
+bug_offset                 -05:51
+localize                   2024-01-05T09:00:00-06:00
+zoneinfo                   2024-01-05T09:00:00-06:00
+from_utc                   2024-01-05T09:00:00-06:00
+pytz_plus_day_raw          2024-03-10T09:00:00-06:00
+pytz_plus_day_normalized   2024-03-10T10:00:00-05:00
+zoneinfo_plus_day          2024-03-10T09:00:00-05:00
+```
+
+### TZ-E04 · Storing and comparing aware datetimes (UTC in, local out)
+
+Medication administration times are recorded at different sites. Store every event in UTC (aware), sort them, and
+detect **dose interval violations**: Warfarin doses for one patient must be at least 22 hours apart. The events arrive
+as local strings with a site zone; one crosses the DST change. Write `to_utc(local_str, tz_name)` and
+`violations(events, min_hours)` that returns `(event_a, event_b, hours_apart)` for each violation, reporting local
+times back in the site zone.
+
+Acceptance checks:
+
+```python
+events = [("2024-03-09 08:00", "America/Chicago"), ("2024-03-10 07:30", "America/Chicago"),
+          ("2024-03-11 06:00", "America/New_York"), ("2024-03-12 06:00", "America/Chicago")]
+v = violations(events, 22)
+assert v == [("2024-03-10 07:30 CDT", "2024-03-11 06:00 EDT", 21.5)]
+assert to_utc("2024-03-10 07:30", "America/Chicago").isoformat() == "2024-03-10T12:30:00+00:00"
+```
+
+```python
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+def to_utc(local_str, tz_name):
+    naive = datetime.strptime(local_str, "%Y-%m-%d %H:%M")
+    return naive.replace(tzinfo=ZoneInfo(tz_name)).astimezone(timezone.utc)
+
+def violations(events, min_hours):
+    stamped = sorted((to_utc(s, z), z) for s, z in events)
+    out = []
+    for (a, za), (b, zb) in zip(stamped, stamped[1:]):
+        hours = (b - a).total_seconds() / 3600
+        if hours < min_hours:
+            fmt = lambda t, z: t.astimezone(ZoneInfo(z)).strftime("%Y-%m-%d %H:%M %Z")  # noqa: E731
+            out.append((fmt(a, za), fmt(b, zb), round(hours, 2)))
+    return out
+
+events = [("2024-03-09 08:00", "America/Chicago"), ("2024-03-10 07:30", "America/Chicago"),
+          ("2024-03-11 06:00", "America/New_York"), ("2024-03-12 06:00", "America/Chicago")]
+v = violations(events, 22)
+print(v)
+assert v == [("2024-03-10 07:30 CDT", "2024-03-11 06:00 EDT", 21.5)]
+assert to_utc("2024-03-10 07:30", "America/Chicago").isoformat() == "2024-03-10T12:30:00+00:00"
+```
+
+Output:
+
+```text
+[('2024-03-10 07:30 CDT', '2024-03-11 06:00 EDT', 21.5)]
+```
+
+### TZ-E05 · Converting time zones (daily cut-off reports)
+
+Each site's "day" runs midnight to midnight **local** time, but the database stores UTC. Write
+`utc_window(day, tz_name)` returning the UTC start and end for that local day (the end is the next local midnight, so
+DST days are 23 or 25 hours long), `hours(window)`, and `bucket(utc_events, tz_name)` that groups UTC timestamps into local dates.
+Check the window lengths for Chicago on 2024-03-10 and 2024-11-03.
+
+Acceptance checks:
+
+```python
+from datetime import date, datetime, timezone
+s, e = utc_window(date(2024, 3, 10), "America/Chicago")
+assert (s.isoformat(), e.isoformat()) == ("2024-03-10T06:00:00+00:00", "2024-03-11T05:00:00+00:00")
+assert hours(utc_window(date(2024, 3, 10), "America/Chicago")) == 23
+assert hours(utc_window(date(2024, 11, 3), "America/Chicago")) == 25
+ev = [datetime(2024, 3, 10, 5, 59, tzinfo=timezone.utc), datetime(2024, 3, 10, 6, 0, tzinfo=timezone.utc),
+      datetime(2024, 3, 11, 4, 59, tzinfo=timezone.utc)]
+assert bucket(ev, "America/Chicago") == {"2024-03-09": 1, "2024-03-10": 2}
+```
+
+```python
+from collections import Counter
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+def utc_window(day, tz_name):
+    z = ZoneInfo(tz_name)
+    start = datetime.combine(day, time(0), z)
+    end = datetime.combine(day + timedelta(days=1), time(0), z)
+    return start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+
+def hours(window):
+    return (window[1] - window[0]).total_seconds() / 3600
+
+def bucket(utc_events, tz_name):
+    z = ZoneInfo(tz_name)
+    return dict(Counter(t.astimezone(z).date().isoformat() for t in utc_events))
+
+s, e = utc_window(date(2024, 3, 10), "America/Chicago")
+print(s, e, hours((s, e)), hours(utc_window(date(2024, 11, 3), "America/Chicago")))
+assert (s.isoformat(), e.isoformat()) == ("2024-03-10T06:00:00+00:00", "2024-03-11T05:00:00+00:00")
+assert hours(utc_window(date(2024, 3, 10), "America/Chicago")) == 23
+assert hours(utc_window(date(2024, 11, 3), "America/Chicago")) == 25
+ev = [datetime(2024, 3, 10, 5, 59, tzinfo=timezone.utc), datetime(2024, 3, 10, 6, 0, tzinfo=timezone.utc),
+      datetime(2024, 3, 11, 4, 59, tzinfo=timezone.utc)]
+assert bucket(ev, "America/Chicago") == {"2024-03-09": 1, "2024-03-10": 2}
+```
+
+Output:
+
+```text
+2024-03-10 06:00:00+00:00 2024-03-11 05:00:00+00:00 23.0 25.0
+```

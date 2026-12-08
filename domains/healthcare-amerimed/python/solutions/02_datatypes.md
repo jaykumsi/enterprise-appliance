@@ -926,3 +926,251 @@ Output:
 mean=133.9 sd=17.1
 [(102, 152), (106, 165)]
 ```
+
+## Expert
+
+### DTYPE-E01 · Numeric types (float vs Decimal)
+
+Finance says the total billed from CLAIMS must be exact to the cent. Show that summing the `billed` floats in a
+different order can give a different result, then write `money_totals(claims)` that returns
+`(billed, paid, collection_rate)` as `Decimal`s: amounts to 2 places, rate = paid / billed to 4 places, rounded
+half-up. Convert each float through `str()`, never `Decimal(float)` directly.
+
+Acceptance checks:
+
+```python
+from decimal import Decimal
+from amerimed import CLAIMS
+billed, paid, rate = money_totals(CLAIMS)
+assert billed == Decimal("19280.50") and paid == Decimal("7060.00")
+assert rate == Decimal("0.3662")
+assert str(billed) == "19280.50"
+assert money_totals([]) == (Decimal("0.00"), Decimal("0.00"), Decimal("0.0000"))
+```
+
+```python
+from decimal import Decimal, ROUND_HALF_UP
+from amerimed import CLAIMS
+
+print(0.1 + 0.2 == 0.3, sum([0.1] * 10) == 1.0)  # float rounding in action
+
+def money_totals(claims):
+    cent, basis = Decimal("0.01"), Decimal("0.0001")
+    billed = sum((Decimal(str(c["billed"])) for c in claims), Decimal("0")).quantize(cent)
+    paid = sum((Decimal(str(c["paid"])) for c in claims), Decimal("0")).quantize(cent)
+    rate = (paid / billed).quantize(basis, ROUND_HALF_UP) if billed else Decimal("0.0000")
+    return billed, paid, rate
+
+billed, paid, rate = money_totals(CLAIMS)
+assert billed == Decimal("19280.50") and paid == Decimal("7060.00")
+assert rate == Decimal("0.3662")
+assert str(billed) == "19280.50"
+assert money_totals([]) == (Decimal("0.00"), Decimal("0.00"), Decimal("0.0000"))
+print(billed, paid, rate)
+```
+
+Output:
+
+```text
+False True
+19280.50 7060.00 0.3662
+```
+
+### DTYPE-E02 · Type checking and casting
+
+A CSV import delivers every value as text. Write `infer(text)` that converts one raw value to the most specific type:
+`""`, `"NULL"`, `"n/a"` (any case, surrounding spaces ignored) -> `None`; `"true"`/`"false"` (any case) -> `bool`;
+whole numbers -> `int`; decimals and exponents -> `float`; `YYYY-MM-DD` -> `datetime.date`; everything else stays `str`.
+**Trap:** values with a leading zero such as ZIP codes (`"07030"`) and phone numbers must stay strings.
+
+Acceptance checks:
+
+```python
+import datetime as dt
+assert infer(" NULL ") is None and infer("") is None and infer("N/A") is None
+assert infer("TRUE") is True and infer("false") is False
+assert infer("42") == 42 and type(infer("42")) is int and infer("-7") == -7
+assert infer("98.6") == 98.6 and infer("1e3") == 1000.0
+assert infer("2024-01-05") == dt.date(2024, 1, 5)
+assert infer("07030") == "07030" and infer("0") == 0 and infer("0.5") == 0.5
+assert infer("2024-13-45") == "2024-13-45" and infer("Maria") == "Maria"
+```
+
+```python
+import datetime as dt
+import re
+
+def infer(text):
+    s = text.strip()
+    if s.lower() in ("", "null", "n/a", "none"):
+        return None
+    if s.lower() in ("true", "false"):
+        return s.lower() == "true"
+    if re.fullmatch(r"-?0\d+", s):  # leading zero: an identifier, not a number
+        return s
+    if re.fullmatch(r"-?\d+", s):
+        return int(s)
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        try:
+            return dt.date.fromisoformat(s)
+        except ValueError:
+            return s
+    try:
+        return float(s)
+    except ValueError:
+        return s
+
+assert infer(" NULL ") is None and infer("") is None and infer("N/A") is None
+assert infer("TRUE") is True and infer("false") is False
+assert infer("42") == 42 and type(infer("42")) is int and infer("-7") == -7
+assert infer("98.6") == 98.6 and infer("1e3") == 1000.0
+assert infer("2024-01-05") == dt.date(2024, 1, 5)
+assert infer("07030") == "07030" and infer("0") == 0 and infer("0.5") == 0.5
+assert infer("2024-13-45") == "2024-13-45" and infer("Maria") == "Maria"
+for raw in ["42", "98.6", "true", "07030", "2024-01-05", "NULL", "nan"]:
+    print(repr(raw), "->", repr(infer(raw)))
+```
+
+Output:
+
+```text
+'42' -> 42
+'98.6' -> 98.6
+'true' -> True
+'07030' -> '07030'
+'2024-01-05' -> datetime.date(2024, 1, 5)
+'NULL' -> None
+'nan' -> nan
+```
+
+### DTYPE-E03 · bool and None
+
+Write `count_truthy(rows, field)` that returns a dict with four counts for a field across rows:
+`missing` (key absent), `none` (value is `None`), `falsy` (present, not None, but falsy such as `0`, `0.0`, `""`) and
+`truthy`. The point: `if not value` cannot tell `None` from `0`. Run it on ENCOUNTERS `charge`, PATIENTS `email`
+and CLAIMS `paid`.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS, PATIENTS, CLAIMS
+assert count_truthy(ENCOUNTERS, "charge") == {"missing": 0, "none": 1, "falsy": 0, "truthy": 9}
+assert count_truthy(PATIENTS, "email") == {"missing": 0, "none": 1, "falsy": 0, "truthy": 7}
+assert count_truthy(CLAIMS, "paid") == {"missing": 0, "none": 0, "falsy": 3, "truthy": 5}
+assert count_truthy([{}, {"x": False}], "x") == {"missing": 1, "none": 0, "falsy": 1, "truthy": 0}
+```
+
+```python
+from amerimed import ENCOUNTERS, PATIENTS, CLAIMS
+
+def count_truthy(rows, field):
+    counts = {"missing": 0, "none": 0, "falsy": 0, "truthy": 0}
+    for r in rows:
+        if field not in r:
+            counts["missing"] += 1
+        elif r[field] is None:
+            counts["none"] += 1
+        elif not r[field]:
+            counts["falsy"] += 1
+        else:
+            counts["truthy"] += 1
+    return counts
+
+assert count_truthy(ENCOUNTERS, "charge") == {"missing": 0, "none": 1, "falsy": 0, "truthy": 9}
+assert count_truthy(PATIENTS, "email") == {"missing": 0, "none": 1, "falsy": 0, "truthy": 7}
+assert count_truthy(CLAIMS, "paid") == {"missing": 0, "none": 0, "falsy": 3, "truthy": 5}
+assert count_truthy([{}, {"x": False}], "x") == {"missing": 1, "none": 0, "falsy": 1, "truthy": 0}
+print(count_truthy(CLAIMS, "paid"))
+```
+
+Output:
+
+```text
+{'missing': 0, 'none': 0, 'falsy': 3, 'truthy': 5}
+```
+
+### DTYPE-E04 · Sequence, mapping and set types
+
+Write `type_report(value)` that walks any nested structure (dict, list, tuple, set, frozenset and scalars) and returns
+a `collections.Counter` of type names for every value it contains, including the outer value itself. Dict keys count
+too. **Trap:** `bool` is a subclass of `int`; report it as `bool`. Then report on `{"patients": PATIENTS[:2]}`.
+
+Acceptance checks:
+
+```python
+from amerimed import PATIENTS
+r = type_report({"ids": [101, 102], "flags": (True, None), "codes": frozenset({"I10"})})
+assert r == {"dict": 1, "str": 4, "list": 1, "int": 2, "tuple": 1, "bool": 1, "NoneType": 1, "frozenset": 1}
+p = type_report({"patients": PATIENTS[:2]})
+assert p["dict"] == 3 and p["int"] == 2 and p["list"] == 1 and p["str"] == 1 + 2 * 17
+```
+
+```python
+from collections import Counter
+from amerimed import PATIENTS
+
+def type_report(value):
+    counts = Counter()
+    stack = [value]
+    while stack:
+        v = stack.pop()
+        counts[type(v).__name__] += 1  # type(v), not isinstance, so True counts as bool
+        if isinstance(v, dict):
+            stack.extend(v.keys())
+            stack.extend(v.values())
+        elif isinstance(v, (list, tuple, set, frozenset)):
+            stack.extend(v)
+    return counts
+
+r = type_report({"ids": [101, 102], "flags": (True, None), "codes": frozenset({"I10"})})
+assert r == {"dict": 1, "str": 4, "list": 1, "int": 2, "tuple": 1, "bool": 1, "NoneType": 1, "frozenset": 1}
+p = type_report({"patients": PATIENTS[:2]})
+assert p["dict"] == 3 and p["int"] == 2 and p["list"] == 1 and p["str"] == 1 + 2 * 17
+print(dict(p))
+```
+
+Output:
+
+```text
+{'dict': 3, 'list': 1, 'str': 35, 'int': 2}
+```
+
+### DTYPE-E05 · Numeric types (int, float, complex)
+
+Ward rooms are laid out on a grid. Store each room's position as a `complex` number (`x + yj`).
+Write `nearest_rooms(rooms, start, k)` returning the `k` closest room names by straight-line distance (`abs`),
+breaking ties by name, and `route_length(rooms, order)` returning the total distance of walking the rooms in order,
+rounded to 2 decimals. Use only complex arithmetic (no `math.hypot`).
+
+Acceptance checks:
+
+```python
+rooms = {"ICU": 0 + 0j, "ER": 3 + 4j, "Lab": -3 + 4j, "Pharmacy": 6 + 8j, "Peds": 1 - 1j}
+assert nearest_rooms(rooms, "ICU", 3) == ["Peds", "ER", "Lab"]
+assert route_length(rooms, ["ICU", "ER", "Pharmacy"]) == 10.0
+assert route_length(rooms, ["Lab", "ER", "Peds"]) == 11.39
+assert route_length(rooms, ["ICU"]) == 0
+```
+
+```python
+def nearest_rooms(rooms, start, k):
+    here = rooms[start]
+    others = [name for name in rooms if name != start]
+    return sorted(others, key=lambda n: (abs(rooms[n] - here), n))[:k]
+
+def route_length(rooms, order):
+    return round(sum(abs(rooms[b] - rooms[a]) for a, b in zip(order, order[1:])), 2)
+
+rooms = {"ICU": 0 + 0j, "ER": 3 + 4j, "Lab": -3 + 4j, "Pharmacy": 6 + 8j, "Peds": 1 - 1j}
+assert nearest_rooms(rooms, "ICU", 3) == ["Peds", "ER", "Lab"]
+assert route_length(rooms, ["ICU", "ER", "Pharmacy"]) == 10.0
+assert route_length(rooms, ["Lab", "ER", "Peds"]) == 11.39
+assert route_length(rooms, ["ICU"]) == 0
+print(nearest_rooms(rooms, "ICU", 3), route_length(rooms, ["Lab", "ER", "Peds"]))
+```
+
+Output:
+
+```text
+['Peds', 'ER', 'Lab'] 11.39
+```

@@ -225,3 +225,130 @@ your code doesn't depend on the library's quirks. Show both paths produce the sa
 
 Generate a human-readable data dictionary (Markdown table) from your validator configuration (column, rule, error code) so the rules
 are documented automatically. Use the declarative spec approach.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### CSVV-E01 · Building a validator from a schema
+
+Hard-coding checks does not scale. Write `validator_from_schema(schema)` that builds a `CSVValidator` from a plain dict
+`{field: {"type": int|float|str, "required": bool, "choices": [...], "pattern": regex, "min": x, "max": y}}` plus
+`"__unique__": [fields]`. **Trap:** csvvalidator throws away the `ValueError` message, so register **one value check
+per rule** with its own code (`EX_REQUIRED_<field>`, `EX_TYPE_<field>`, `EX_CHOICES_<field>`, `EX_PATTERN_<field>`,
+`EX_RANGE_<field>`). Optional fields accept an empty string; a value of the wrong type should only raise the type
+code (the other rules pass). Return problem codes per row number, sorted.
+
+Acceptance checks:
+
+```python
+import csv
+from amerimed import PATIENTS
+schema = {"patient_id": {"type": int, "required": True, "min": 100, "max": 999},
+          "name": {"type": str, "required": True},
+          "gender": {"type": str, "required": True, "choices": ["M", "F", "X"]},
+          "state": {"type": str, "required": True, "pattern": r"[A-Z]{2}"},
+          "email": {"type": str, "required": False, "pattern": r"[^@\s]+@[^@\s]+\.[a-z]+"},
+          "__unique__": ["patient_id"]}
+bad = [{"patient_id": "101", "name": "Dup", "gender": "F", "state": "TX", "email": ""},
+       {"patient_id": "abc", "name": "", "gender": "Q", "state": "Texas", "email": "nope"},
+       {"patient_id": "1500", "name": "Big", "gender": "M", "state": "ny", "email": "big@example.com"}]
+fields = ["patient_id", "name", "gender", "state", "email"]
+with open("p.csv", "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=fields)
+    w.writeheader()
+    w.writerows({k: p[k] or "" for k in fields} for p in PATIENTS)
+    w.writerows(bad)
+assert validate_file(validator_from_schema(schema), "p.csv") == {
+    10: ["EX_UNIQUE"],
+    11: ["EX_CHOICES_gender", "EX_PATTERN_email", "EX_PATTERN_state", "EX_REQUIRED_name", "EX_TYPE_patient_id"],
+    12: ["EX_PATTERN_state", "EX_RANGE_patient_id"]}
+```
+
+### CSVV-E02 · Record checks (cross-field and referential rules)
+
+Validate a claims CSV with **record checks** that raise `csvvalidator.RecordError(code, message)`:
+`EX_PAID_GT_BILLED` (paid > billed), `EX_DENIED_PAID` (Denied but paid > 0), `EX_PAID_ZERO` (status Paid but paid is 0),
+and `EX_NO_ENCOUNTER` (encounter_id not in ENCOUNTERS: a referential check using a set captured in a closure).
+One record check may raise only one error, so register one check per rule. Return `{claim_id: [codes]}`.
+
+Acceptance checks:
+
+```python
+import csv
+from amerimed import CLAIMS
+extra = [{"claim_id": "C-9001", "encounter_id": 1008, "payer": "Cigna", "billed": 210.0, "paid": 300.0, "status": "Paid"},
+         {"claim_id": "C-9002", "encounter_id": 1003, "payer": "Cigna", "billed": 10.0, "paid": 5.0, "status": "Denied"},
+         {"claim_id": "C-9003", "encounter_id": 4242, "payer": "Aetna", "billed": 50.0, "paid": 0.0, "status": "Paid"}]
+with open("claims.csv", "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=list(CLAIMS[0])); w.writeheader(); w.writerows(CLAIMS + extra)
+assert claim_problems("claims.csv") == {"C-9001": ["EX_PAID_GT_BILLED"], "C-9002": ["EX_DENIED_PAID"],
+                                        "C-9003": ["EX_NO_ENCOUNTER", "EX_PAID_ZERO"]}
+```
+
+### CSVV-E03 · Subclassing CSVValidator (assert and finally_assert methods)
+
+csvvalidator calls every method whose name starts with `assert` on each record (as a dict) and every method starting
+with `finally_assert` once at the end. A failing `assert` can carry a `(code, message)` tuple. Subclass
+`CSVValidator` as `VitalsValidator` that: checks systolic > diastolic per row (`EX_BP_ORDER`); keeps running state to
+flag a patient with more than 2 readings on the same date (`EX_DUP_READING`); and at the end asserts the file had at
+least 5 rows (`EX_TOO_FEW_ROWS`) and that fewer than 25% of heart rates were blank (`EX_HR_MISSING`).
+
+Acceptance checks:
+
+```python
+import csv
+from amerimed import VITALS
+def write(path, rows):
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(VITALS[0])); w.writeheader()
+        w.writerows({k: "" if v is None else v for k, v in r.items()} for r in rows)
+write("ok.csv", VITALS)
+assert run("ok.csv") == []
+bad = VITALS[:3] + [dict(VITALS[0], systolic=70, diastolic=90)] * 2 + [dict(VITALS[0], heart_rate=None)] * 2
+write("bad.csv", bad)
+assert run("bad.csv") == [(5, "EX_BP_ORDER"), (6, "EX_BP_ORDER"), (6, "EX_DUP_READING"), (7, "EX_DUP_READING"),
+                          (8, "EX_DUP_READING"), (None, "EX_HR_MISSING")]
+write("tiny.csv", VITALS[:2])
+assert run("tiny.csv") == [(None, "EX_TOO_FEW_ROWS")]
+```
+
+### CSVV-E04 · Validation log (summaries, limits and exit codes)
+
+Write a command-style function `validate_cli(path, validator, max_problems=50, log_path="validation.log")` that:
+runs `validate(..., limit=max_problems)` so a terrible file stops early; writes a log with a summary table
+(`code count first_rows`) sorted by count desc, then the first 3 examples per code (row, field, value); and returns an
+exit code: 0 = clean, 1 = problems found, 2 = stopped at the limit (the file may contain more). Use
+`summarize=True` in a second pass only if the limit was not hit, to cross-check the counts.
+
+Test files (columns `patient_id,name,state`): `good.csv` holds the 8 PATIENTS; `many_bad.csv` holds the same 8
+plus 30 rows with ids 200-229, names `P0`-`P29` and state `texas`. `make_validator()` checks that patient_id is an
+int (`EX_ID`) and state is two capital letters (`EX_STATE`).
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+assert validate_cli("many_bad.csv", make_validator(), max_problems=10) == 2
+assert validate_cli("many_bad.csv", make_validator(), max_problems=100) == 1
+log = Path("validation.log").read_text().splitlines()
+assert log[0] == "code         count  first_rows" and log[1].startswith("EX_STATE        30  10, 11, 12")
+assert validate_cli("good.csv", make_validator()) == 0
+```
+
+### CSVV-E05 · Value checks vs plain Python (equivalence testing)
+
+Implement the same PRESCRIPTIONS rules twice: once with csvvalidator (`add_value_check`, `add_value_predicate`,
+`add_unique_check`, `add_record_length_check`) and once in plain Python with the `csv` module. Rules: rx_id unique int;
+patient_id must exist in PATIENTS; dose_mg a positive int; days between 1 and 365; drug from a formulary list;
+every row has exactly 5 fields. Generate 200 random rows (fixed `random.seed(7)`, ~20% broken) and prove both
+implementations report **exactly the same set** of `(row, code)` pairs.
+
+Acceptance checks:
+
+```python
+make_random_file("rx.csv", 200, seed=7)
+lib, plain = with_library("rx.csv"), with_plain_python("rx.csv")
+assert lib == plain and len(lib) > 20
+assert {code for _, code in lib} <= {"EX_RX_ID", "EX_PATIENT", "EX_DOSE", "EX_DAYS", "EX_DRUG", "EX_UNIQUE", "EX_LENGTH"}
+```

@@ -216,3 +216,106 @@ entry. Show each.
 
 Write a function that snapshots the current environment to JSON (python version, platform, list of installed distributions with versions sorted) and a
 diff function comparing two snapshots. Compare the real snapshot with a modified copy.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### VENV-E01 · Creating environments (venv.EnvBuilder and proving isolation)
+
+Create a virtual environment **from Python** with `venv.EnvBuilder(with_pip=False)` (fast, no network), find its
+interpreter path on both Windows (`Scripts/python.exe`) and POSIX (`bin/python`), and prove isolation by running code
+inside it with `subprocess`: `sys.prefix != sys.base_prefix`, `pyvenv.cfg` exists, and a package installed in your
+current environment (`requests`) **cannot** be imported there. Also show that running the venv's interpreter directly
+works without "activating" it.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+info = make_and_probe("envs/clinic")
+assert info["in_venv"] and info["cfg_exists"] and not info["has_requests"]
+assert Path(info["python"]).exists() and info["prefix"].endswith("clinic")
+```
+
+### VENV-E02 · requirements.txt (parsing and auditing against the installed environment)
+
+Write `parse_requirements(text)` that understands comments, blank lines, extras (`requests[socks]`), environment
+markers (`; python_version >= "3.10"`, evaluate only `python_version` and `sys_platform` simply), exact pins `==`,
+minimums `>=` and `-r other.txt` includes (from a dict of files). Then `audit(reqs)` compares each requirement with
+`importlib.metadata.version` and reports `ok`, `missing`, `too_old` or `wrong_pin`. Compare versions numerically
+(`"1.10" > "1.9"`).
+
+Acceptance checks:
+
+```python
+files = {"requirements.txt": "# app\nrequests[socks]>=2.0\npandas==0.0.1  # wrong on purpose\n-r dev.txt\n"
+                             "pywin32>=1; sys_platform == 'never'\n",
+         "dev.txt": "pytest>=999\nnot-a-real-package-xyz\n"}
+reqs = parse_requirements("requirements.txt", files)
+assert [r["name"] for r in reqs] == ["requests", "pandas", "pytest", "not-a-real-package-xyz"]
+assert reqs[0]["extras"] == ["socks"]
+report = audit(reqs)
+assert report == {"requests": "ok", "pandas": "wrong_pin", "pytest": "too_old", "not-a-real-package-xyz": "missing"}
+assert vkey("1.10") > vkey("1.9") and vkey("2.0") == vkey("2.0.0")
+```
+
+### VENV-E03 · Freezing (a lock file with hashes and a diff between environments)
+
+Without calling `pip`, write `freeze()` that lists every installed distribution as `name==version` (names normalised
+per PEP 503: lower-case, runs of `-_.` become `-`), sorted, from `importlib.metadata.distributions()`. Save it as a lock
+file whose first line is `# sha256: <hash of the remaining lines>` and write `verify_lock(path)` that detects edits.
+Then write `diff_locks(old, new)` returning added, removed and changed packages.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+lines = freeze()
+assert lines == sorted(lines) and any(l.startswith("requests==") for l in lines)
+write_lock("env.lock", lines); assert verify_lock("env.lock")
+Path("env.lock").write_text(Path("env.lock").read_text().replace("requests==", "requests==0"))
+assert not verify_lock("env.lock")
+d = diff_locks(["a==1.0", "b==2.0", "c==1.0"], ["b==2.1", "c==1.0", "d==0.1"])
+assert d == {"added": ["d==0.1"], "removed": ["a==1.0"], "changed": ["b: 2.0 -> 2.1"]}
+assert normalise("Zope.Interface__x") == "zope-interface-x"
+```
+
+### VENV-E04 · Installing packages (a mini 'pip check' for dependency conflicts)
+
+Write `check_requirements(package)` that walks the **dependency tree** of an installed distribution using
+`importlib.metadata.requires()`: parse each requirement's name and version specifiers (`>=`, `<`, `==`, `!=`, `~=` and
+comma-combined like `>=1.21.1,<3`), skip requirements whose marker contains `extra ==` (optional extras), recursively
+check that each dependency is installed and satisfies its specifiers, and return a list of problems plus the set of
+packages visited. Run it on `requests`, and write `check_list(requirement_strings)` for a list that includes an unsatisfied pin.
+
+Acceptance checks:
+
+```python
+from importlib.metadata import version
+problems, visited = check_requirements("requests")
+assert problems == [] and {"requests", "urllib3", "idna", "certifi", "charset-normalizer"} <= visited
+assert satisfies("2.31.0", ">=2.0,<3") and not satisfies("3.0", ">=2.0,<3") and satisfies("1.4.2", "~=1.4")
+assert not satisfies("1.5", "!=1.5") and not satisfies("2.0", "~=1.4")
+assert check_list(["requests>=99", "no-such-pkg-xyz"]) == [f"requests {version('requests')} does not satisfy >=99",
+                                                           "no-such-pkg-xyz is not installed"]
+```
+
+### VENV-E05 · Inspecting the active environment (a diagnostics report for bug tickets)
+
+When a student says "it works on my machine", ask for a diagnostics report. Write `env_report(packages)` returning a
+dict with: Python version and implementation, executable, whether a venv is active (compare `sys.prefix` with
+`sys.base_prefix`, **not** only the `VIRTUAL_ENV` variable, which is unset when the venv python is run directly),
+platform, the `site-packages` folders in use, and the versions of the requested packages (`"not installed"` when
+absent). Render it as a Markdown table with `to_markdown(report)`.
+
+Acceptance checks:
+
+```python
+import sys
+r = env_report(["requests", "pandas", "no-such-pkg-xyz"])
+assert r["python"].startswith("3.") and r["packages"]["no-such-pkg-xyz"] == "not installed"
+assert r["in_venv"] == (sys.prefix != sys.base_prefix) and r["site_packages"]
+md = to_markdown(r)
+assert md.splitlines()[0] == "| Item | Value |" and "| requests |" in md
+```

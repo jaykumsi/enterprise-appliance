@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 T = Topic("XSD", "36 · XML Schema Validation (xmlschema)", "python-libraries/xmlschema",
           "Subtopics: writing XSD schemas (elements, attributes, simple and complex types, restrictions, occurrence), "
@@ -687,3 +687,363 @@ def _():
         print("loaded (include ignored)")
     except (xmlschema.XMLResourceError, xmlschema.XMLSchemaException) as e:
         print("refused:", type(e).__name__)
+
+
+# ---------------- Expert ----------------
+@T.q(E, "Identity constraints (xs:key, xs:keyref and xs:unique)", """
+Write an XSD for a `<hospital>` document with `<patients>` and `<encounters>` where: every patient `id` is unique
+(`xs:key`), every encounter's `patient` attribute must refer to an existing patient (`xs:keyref`), and encounter ids
+are unique (`xs:unique`). Validate a good document and one with a duplicate patient, a dangling reference and a
+duplicate encounter id. Return `(problem, constraint_name, value)` tuples parsed from the error reasons, in the
+order xmlschema reports them.
+
+Acceptance checks:
+
+```python
+import xmlschema
+from amerimed import PATIENTS, ENCOUNTERS
+schema = xmlschema.XMLSchema(HOSPITAL_XSD)
+assert schema.is_valid(build_doc(PATIENTS[:3], ENCOUNTERS[:3]))
+bad = build_doc(PATIENTS[:3] + PATIENTS[:1],
+                ENCOUNTERS[:3] + [dict(ENCOUNTERS[0], encounter_id=1100, patient_id=999), ENCOUNTERS[1]])
+assert constraint_errors(schema, bad) == [("duplicate", "patientKey", "101"), ("duplicate", "encounterId", "1002"),
+                                          ("missing", "patientKey", "999")]
+```""")
+def _():
+    import xml.etree.ElementTree as ET
+    import xmlschema
+    from amerimed import PATIENTS, ENCOUNTERS
+
+    HOSPITAL_XSD = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="hospital">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="patients"><xs:complexType><xs:sequence>
+          <xs:element name="patient" maxOccurs="unbounded"><xs:complexType>
+            <xs:attribute name="id" type="xs:int" use="required"/>
+            <xs:attribute name="name" type="xs:string" use="required"/>
+          </xs:complexType></xs:element>
+        </xs:sequence></xs:complexType></xs:element>
+        <xs:element name="encounters"><xs:complexType><xs:sequence>
+          <xs:element name="encounter" maxOccurs="unbounded"><xs:complexType>
+            <xs:attribute name="id" type="xs:int" use="required"/>
+            <xs:attribute name="patient" type="xs:int" use="required"/>
+          </xs:complexType></xs:element>
+        </xs:sequence></xs:complexType></xs:element>
+      </xs:sequence>
+    </xs:complexType>
+    <xs:key name="patientKey"><xs:selector xpath="patients/patient"/><xs:field xpath="@id"/></xs:key>
+    <xs:keyref name="encounterPatient" refer="patientKey">
+      <xs:selector xpath="encounters/encounter"/><xs:field xpath="@patient"/>
+    </xs:keyref>
+    <xs:unique name="encounterId"><xs:selector xpath="encounters/encounter"/><xs:field xpath="@id"/></xs:unique>
+  </xs:element>
+</xs:schema>"""
+
+    def build_doc(patients, encounters):
+        root = ET.Element("hospital")
+        ps, es = ET.SubElement(root, "patients"), ET.SubElement(root, "encounters")
+        for p in patients:
+            ET.SubElement(ps, "patient", id=str(p["patient_id"]), name=p["name"])
+        for e in encounters:
+            ET.SubElement(es, "encounter", id=str(e["encounter_id"]), patient=str(e["patient_id"]))
+        return ET.tostring(root, encoding="unicode")
+
+    def constraint_errors(schema, xml_text):
+        import re
+        out = []
+        for err in schema.iter_errors(xml_text):
+            print(err.reason)  # e.g. "duplicated value (101,) for XsdKey(name='patientKey')"
+            value = re.search(r"\(([^,)]+),?\)", err.reason).group(1)
+            name = re.search(r"name='(\w+)'", err.reason).group(1)
+            out.append(("duplicate" if "duplicated" in err.reason else "missing", name, value))
+        return out
+
+    schema = xmlschema.XMLSchema(HOSPITAL_XSD)
+    assert schema.is_valid(build_doc(PATIENTS[:3], ENCOUNTERS[:3]))
+    bad = build_doc(PATIENTS[:3] + PATIENTS[:1],
+                    ENCOUNTERS[:3] + [dict(ENCOUNTERS[0], encounter_id=1100, patient_id=999), ENCOUNTERS[1]])
+    found = constraint_errors(schema, bad)
+    assert found == [("duplicate", "patientKey", "101"), ("duplicate", "encounterId", "1002"),
+                     ("missing", "patientKey", "999")]
+
+
+@T.q(E, "XSD 1.1 assertions (cross-field rules)", """
+XSD 1.0 cannot compare two fields, but XSD 1.1 can with `xs:assert`. Write an XSD 1.1 schema for `<claim>` (with
+child elements `billed`, `paid`, `status`, optional `denialCode`) asserting: `paid le billed`; if `status = 'Denied'`
+then `paid = 0` and `denialCode` exists; `status` is an enumeration. Validate with `xmlschema.XMLSchema11` every
+CLAIMS row (converted to XML) plus two bad claims, and report which claim ids fail.
+
+Acceptance checks:
+
+```python
+import xmlschema
+from amerimed import CLAIMS
+schema = xmlschema.XMLSchema11(CLAIM_XSD)
+bad = [dict(CLAIMS[0], claim_id="C-9001", paid=999.0), dict(CLAIMS[2], claim_id="C-9002", paid=10.0)]
+assert failing(schema, CLAIMS + bad) == ["C-5003", "C-5008", "C-9001", "C-9002"]
+assert failing(schema, [dict(c, denialCode="CO-97") if c["status"] == "Denied" else c for c in CLAIMS]) == []
+```""")
+def _():
+    import xml.etree.ElementTree as ET
+    import xmlschema
+    from amerimed import CLAIMS
+
+    CLAIM_XSD = """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:vc="http://www.w3.org/2007/XMLSchema-versioning" vc:minVersion="1.1">
+  <xs:element name="claim">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="billed" type="xs:decimal"/>
+        <xs:element name="paid" type="xs:decimal"/>
+        <xs:element name="status">
+          <xs:simpleType><xs:restriction base="xs:string">
+            <xs:enumeration value="Paid"/><xs:enumeration value="Denied"/><xs:enumeration value="Pending"/>
+          </xs:restriction></xs:simpleType>
+        </xs:element>
+        <xs:element name="denialCode" type="xs:string" minOccurs="0"/>
+      </xs:sequence>
+      <xs:attribute name="id" type="xs:string" use="required"/>
+      <xs:assert test="paid le billed"/>
+      <xs:assert test="if (status = 'Denied') then (paid = 0 and exists(denialCode)) else true()"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"""
+
+    def claim_xml(c):
+        root = ET.Element("claim", id=c["claim_id"])
+        for f in ("billed", "paid", "status", "denialCode"):
+            if f in c:
+                ET.SubElement(root, f).text = str(c[f])
+        return ET.tostring(root, encoding="unicode")
+
+    def failing(schema, claims):
+        return [c["claim_id"] for c in claims if not schema.is_valid(claim_xml(c))]
+
+    schema = xmlschema.XMLSchema11(CLAIM_XSD)
+    bad = [dict(CLAIMS[0], claim_id="C-9001", paid=999.0), dict(CLAIMS[2], claim_id="C-9002", paid=10.0)]
+    for err in schema.iter_errors(claim_xml(bad[0])):
+        print(err.reason)
+    assert failing(schema, CLAIMS + bad) == ["C-5003", "C-5008", "C-9001", "C-9002"]
+    assert failing(schema, [dict(c, denialCode="CO-97") if c["status"] == "Denied" else c for c in CLAIMS]) == []
+
+
+@T.q(E, "Decoding XML to dicts (lax mode and round-trip encoding)", """
+Use `schema.decode(xml, validation="lax")` to get **both** the data and the errors from a partly invalid feed of
+encounters, keep only the valid encounters, and convert XSD types properly (`xs:date` -> `str` by default, decimal ->
+`Decimal`; pass `decimal_type=float`). Then rebuild an XML document from the cleaned dict with `schema.encode` and prove
+it is valid. Use the schema and data below.
+
+```python
+ENC_XSD = '''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="encounters"><xs:complexType><xs:sequence>
+    <xs:element name="encounter" maxOccurs="unbounded"><xs:complexType><xs:sequence>
+      <xs:element name="date" type="xs:date"/>
+      <xs:element name="charge" type="xs:decimal" minOccurs="0"/>
+    </xs:sequence><xs:attribute name="id" type="xs:int" use="required"/></xs:complexType></xs:element>
+  </xs:sequence></xs:complexType></xs:element>
+</xs:schema>'''
+```
+
+The feed contains ENCOUNTERS 1001-1004 (charge omitted when `None`) plus `<encounter id="x9">` with date `2024-02-30`.
+
+Acceptance checks:
+
+```python
+import xmlschema
+schema = xmlschema.XMLSchema(ENC_XSD)
+data, errors = decode_lax(schema, feed)
+assert len(errors) == 2
+good = clean(data)
+assert [e["@id"] for e in good["encounter"]] == [1001, 1002, 1003, 1004]
+assert good["encounter"][2]["charge"] == 1250.5
+assert schema.is_valid(schema.encode(good))
+```""")
+def _():
+    import xml.etree.ElementTree as ET
+    import xmlschema
+    from amerimed import ENCOUNTERS
+
+    ENC_XSD = '''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="encounters"><xs:complexType><xs:sequence>
+    <xs:element name="encounter" maxOccurs="unbounded"><xs:complexType><xs:sequence>
+      <xs:element name="date" type="xs:date"/>
+      <xs:element name="charge" type="xs:decimal" minOccurs="0"/>
+    </xs:sequence><xs:attribute name="id" type="xs:int" use="required"/></xs:complexType></xs:element>
+  </xs:sequence></xs:complexType></xs:element>
+</xs:schema>'''
+
+    root = ET.Element("encounters")
+    for e in ENCOUNTERS[:4]:
+        el = ET.SubElement(root, "encounter", id=str(e["encounter_id"]))
+        ET.SubElement(el, "date").text = e["date"]
+        if e["charge"] is not None:
+            ET.SubElement(el, "charge").text = str(e["charge"])
+    bad = ET.SubElement(root, "encounter", id="x9")
+    ET.SubElement(bad, "date").text = "2024-02-30"
+    feed = ET.tostring(root, encoding="unicode")
+
+    schema = xmlschema.XMLSchema(ENC_XSD)
+
+    def decode_lax(schema, xml_text):
+        return schema.decode(xml_text, validation="lax", decimal_type=float)
+
+    def clean(data):
+        def ok(e):
+            return isinstance(e.get("@id"), int) and isinstance(e.get("date"), str)
+        return {**data, "encounter": [e for e in data["encounter"] if ok(e)]}
+
+    data, errors = decode_lax(schema, feed)
+    for err in errors:
+        print("lax error:", err.reason)
+    assert len(errors) == 2
+    good = clean(data)
+    print(good["encounter"][:2])
+    assert [e["@id"] for e in good["encounter"]] == [1001, 1002, 1003, 1004]
+    assert good["encounter"][2]["charge"] == 1250.5
+    assert schema.is_valid(schema.encode(good))
+
+
+@T.q(E, "Validating with XMLSchema (error report with line numbers)", """
+Write `xml_report(schema, path)` that validates a **file** and returns a list of
+`"line N: /path/to/element: reason"` strings so staff can find each error in an editor. Without `lxml`, xmlschema
+errors carry no line numbers, so build your own index of element path -> line with `xml.parsers.expat`
+(`CurrentLineNumber` in the start-element handler) and match it to `error.path` (ignore `[1]` indexes when comparing).
+
+Test file `patients.xml`: `<patients>` on line 1, then PATIENTS 101-105 with each patient on five lines
+(`<patient id=...>`, `<name>`, `<dob>`, `<state>`, `</patient>`), where patient 3 has dob `25/07/1992`, patient 4 has
+state `ca` and patient 5 has id `abc`. Use this schema:
+
+```python
+PAT_XSD = '''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="patients"><xs:complexType><xs:sequence>
+    <xs:element name="patient" maxOccurs="unbounded"><xs:complexType><xs:sequence>
+      <xs:element name="name" type="xs:string"/>
+      <xs:element name="dob" type="xs:date"/>
+      <xs:element name="state"><xs:simpleType><xs:restriction base="xs:string">
+        <xs:pattern value="[A-Z]{2}"/></xs:restriction></xs:simpleType></xs:element>
+    </xs:sequence><xs:attribute name="id" type="xs:int" use="required"/></xs:complexType></xs:element>
+  </xs:sequence></xs:complexType></xs:element>
+</xs:schema>'''
+```
+
+Acceptance checks:
+
+```python
+import xmlschema
+report = xml_report(xmlschema.XMLSchema(PAT_XSD), "patients.xml")
+assert [r.split(":")[0] for r in report] == ["line 14", "line 20", "line 22"]
+assert "/patients/patient[3]/dob" in report[0] and "/patients/patient[4]/state" in report[1]
+```""")
+def _():
+    import xmlschema
+    from amerimed import PATIENTS
+
+    PAT_XSD = '''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="patients"><xs:complexType><xs:sequence>
+    <xs:element name="patient" maxOccurs="unbounded"><xs:complexType><xs:sequence>
+      <xs:element name="name" type="xs:string"/>
+      <xs:element name="dob" type="xs:date"/>
+      <xs:element name="state"><xs:simpleType><xs:restriction base="xs:string">
+        <xs:pattern value="[A-Z]{2}"/></xs:restriction></xs:simpleType></xs:element>
+    </xs:sequence><xs:attribute name="id" type="xs:int" use="required"/></xs:complexType></xs:element>
+  </xs:sequence></xs:complexType></xs:element>
+</xs:schema>'''
+
+    rows = [dict(p) for p in PATIENTS[:5]]
+    rows[2]["dob"] = "25/07/1992"
+    rows[3]["state"] = "ca"
+    rows[4]["patient_id"] = "abc"
+    lines = ["<patients>"]
+    for p in rows:
+        lines += [f'  <patient id="{p["patient_id"]}">', f"    <name>{p['name']}</name>",
+                  f"    <dob>{p['dob']}</dob>", f"    <state>{p['state']}</state>", "  </patient>"]
+    lines.append("</patients>")
+    with open("patients.xml", "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+    def line_index(path):
+        import xml.parsers.expat
+        parser = xml.parsers.expat.ParserCreate()
+        stack, counts, index = [], [{}], {}
+
+        def start(name, attrs):
+            seen = counts[-1]
+            seen[name] = seen.get(name, 0) + 1
+            stack.append(f"{name}[{seen[name]}]")
+            counts.append({})
+            index["/" + "/".join(stack).replace("[1]", "")] = parser.CurrentLineNumber
+
+        def end(name):
+            stack.pop()
+            counts.pop()
+
+        parser.StartElementHandler, parser.EndElementHandler = start, end
+        with open(path, "rb") as f:
+            parser.ParseFile(f)
+        return index
+
+    def xml_report(schema, path):
+        lines = line_index(path)
+        return [f"line {lines.get(err.path.replace('[1]', ''), '?')}: {err.path}: {err.reason}"
+                for err in schema.iter_errors(path)]
+
+    report = xml_report(xmlschema.XMLSchema(PAT_XSD), "patients.xml")
+    print("\n".join(report))
+    assert [r.split(":")[0] for r in report] == ["line 14", "line 20", "line 22"]
+    assert "/patients/patient[3]/dob" in report[0] and "/patients/patient[4]/state" in report[1]
+
+
+@T.q(E, "Schema composition (xs:import with namespaces)", """
+Large schemas are split across files. Create `common.xsd` (target namespace `https://amerimed.example/common`,
+defining reusable simple types `StateCode` and `Money`) and `claims.xsd` (target namespace
+`https://amerimed.example/claims`) that `xs:import`s it and uses `c:Money` for `billed`/`paid`. Load `claims.xsd` from
+disk (so the relative `schemaLocation` resolves), validate a namespaced claims document and show that a negative amount
+fails because of the Money type's `minInclusive` restriction (the reason says "greater or equal than").
+
+Acceptance checks:
+
+```python
+import xmlschema
+from amerimed import CLAIMS
+schema = xmlschema.XMLSchema("claims.xsd")
+assert schema.is_valid(claims_doc(CLAIMS[:3]))
+errors = list(schema.iter_errors(claims_doc([dict(CLAIMS[0], paid=-1)])))
+assert len(errors) == 1 and "greater or equal" in errors[0].reason
+assert "https://amerimed.example/common" in schema.maps.namespaces
+```""")
+def _():
+    import xmlschema
+    from pathlib import Path
+    from amerimed import CLAIMS
+
+    Path("common.xsd").write_text('''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           targetNamespace="https://amerimed.example/common" elementFormDefault="qualified">
+  <xs:simpleType name="StateCode"><xs:restriction base="xs:string"><xs:pattern value="[A-Z]{2}"/></xs:restriction></xs:simpleType>
+  <xs:simpleType name="Money"><xs:restriction base="xs:decimal">
+    <xs:minInclusive value="0"/><xs:fractionDigits value="2"/></xs:restriction></xs:simpleType>
+</xs:schema>''')
+    Path("claims.xsd").write_text('''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:c="https://amerimed.example/common" xmlns="https://amerimed.example/claims"
+           targetNamespace="https://amerimed.example/claims" elementFormDefault="qualified">
+  <xs:import namespace="https://amerimed.example/common" schemaLocation="common.xsd"/>
+  <xs:element name="claims"><xs:complexType><xs:sequence>
+    <xs:element name="claim" maxOccurs="unbounded"><xs:complexType><xs:sequence>
+      <xs:element name="payer" type="xs:string"/>
+      <xs:element name="billed" type="c:Money"/>
+      <xs:element name="paid" type="c:Money"/>
+    </xs:sequence><xs:attribute name="id" type="xs:string" use="required"/></xs:complexType></xs:element>
+  </xs:sequence></xs:complexType></xs:element>
+</xs:schema>''')
+
+    def claims_doc(claims):
+        body = "".join(f'<claim id="{c["claim_id"]}"><payer>{c["payer"]}</payer><billed>{c["billed"]:.2f}</billed>'
+                       f'<paid>{c["paid"]:.2f}</paid></claim>' for c in claims)
+        return f'<claims xmlns="https://amerimed.example/claims">{body}</claims>'
+
+    schema = xmlschema.XMLSchema("claims.xsd")
+    assert schema.is_valid(claims_doc(CLAIMS[:3]))
+    errors = list(schema.iter_errors(claims_doc([dict(CLAIMS[0], paid=-1)])))
+    print(errors[0].reason)
+    assert len(errors) == 1 and "greater or equal" in errors[0].reason
+    assert "https://amerimed.example/common" in schema.maps.namespaces

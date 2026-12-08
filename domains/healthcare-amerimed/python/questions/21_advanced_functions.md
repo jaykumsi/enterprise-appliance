@@ -225,3 +225,122 @@ and a `take(n, gen_fn)` helper. Show two independent sequences.
 
 Write a wrapper `deprecated(replacement)` that issues a `DeprecationWarning` once per function (not every call), keeping the
 original function's metadata. Show the warning count after three calls.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### AFN-E01 · Functions that return functions (memoization)
+
+Write `memoize(fn)` from scratch (no `functools.lru_cache`) that caches results by `(args, sorted kwargs)`, exposes
+`.cache_info()` returning `(hits, misses, size)` and `.cache_clear()`, raises `TypeError` with a clear message for
+unhashable arguments, and supports a `maxsize` (evict oldest). Use it to speed up a slow `risk_score(patient_id)` and
+a recursive `ways(n)` (number of ways to climb `n` stairs taking 1 or 2 steps).
+
+Acceptance checks:
+
+```python
+calls = []
+@memoize
+def risk_score(pid, *, model="v1"):
+    calls.append(pid); return pid % 7
+assert [risk_score(101), risk_score(101), risk_score(101, model="v2")] == [3, 3, 3] and calls == [101, 101]
+assert risk_score.cache_info() == (1, 2, 2)
+assert ways(80) == 37889062373143906
+try:
+    risk_score([101]); raise AssertionError
+except TypeError as e:
+    assert "unhashable" in str(e)
+```
+
+### AFN-E02 · Closures (late binding trap)
+
+This code is supposed to build one alert function per threshold but every function uses the **last** threshold:
+
+```python
+alerts = [lambda v: v > t for t in (120, 140, 160)]
+```
+
+Show the bug, explain it (closures capture variables, not values), and fix it two ways: a default argument and a
+factory function. Then write `make_alerts(thresholds)` returning a dict `{threshold: fn}` and use it to label every
+VITALS systolic reading with the highest threshold it exceeds.
+
+Acceptance checks:
+
+```python
+from amerimed import VITALS
+buggy = [lambda v: v > t for t in (120, 140, 160)]
+assert [f(130) for f in buggy] == [False, False, False]
+fixed = make_alerts((120, 140, 160))
+assert [fixed[t](130) for t in (120, 140, 160)] == [True, False, False]
+assert highest_band([v["systolic"] for v in VITALS], fixed) == [120, 140, None, 120, 140, None, 160, 120]
+```
+
+### AFN-E03 · Passing a function as a parameter (strategy and dependency injection)
+
+Write `export_report(rows, *, formatter, writer, clock)` where every external dependency is a function parameter:
+`formatter(rows) -> str`, `writer(name, text) -> None` and `clock() -> datetime`. The file name is
+`report_YYYYMMDD_HHMM.<ext>` where the extension comes from `formatter.ext`. Provide `csv_formatter` and
+`markdown_formatter` (set the `.ext` attribute on the functions). Test with a fake writer and a fixed clock, no real
+files.
+
+Acceptance checks:
+
+```python
+import datetime as dt
+from amerimed import CLAIMS
+files = {}
+name = export_report(CLAIMS[:2], formatter=markdown_formatter, writer=files.__setitem__,
+                     clock=lambda: dt.datetime(2024, 4, 1, 9, 5))
+assert name == "report_20240401_0905.md"
+assert files[name].splitlines()[:3] == ["| claim_id | encounter_id | payer | billed | paid | status |",
+                                        "|---|---|---|---|---|---|", "| C-5001 | 1001 | Medicare | 180.0 | 144.0 | Paid |"]
+name2 = export_report(CLAIMS, formatter=csv_formatter, writer=files.__setitem__, clock=lambda: dt.datetime(2024, 4, 1))
+assert name2.endswith(".csv") and files[name2].count("\n") == 9
+```
+
+### AFN-E04 · Function wrappers (functools.partial and signatures)
+
+Use `functools.partial` and `inspect.signature` to build a tiny **command registry**: `register(name, fn, **preset)`
+stores a partial with preset keyword arguments; `call(name, **kwargs)` validates the remaining arguments against the
+partial's signature with `sig.bind` (unknown or missing arguments raise `TypeError` with a readable message) and calls
+it; `help_text(name)` shows the remaining parameters. Register `filter_encounters(rows, status, min_charge=0)` as
+`open_encounters` with `rows=ENCOUNTERS, status="Open"`.
+
+Acceptance checks:
+
+```python
+register("open_encounters", filter_encounters, rows=ENCOUNTERS, status="Open")
+assert [e["encounter_id"] for e in call("open_encounters", min_charge=200)] == [1005, 1008]
+assert help_text("open_encounters") == "open_encounters(*, rows=..., status='Open', min_charge=0)"
+try:
+    call("open_encounters", colour="red"); raise AssertionError
+except TypeError as e:
+    assert "colour" in str(e)
+```
+
+### AFN-E05 · Nested functions (generic event handler registry)
+
+Write `make_event_bus()` returning `(on, emit, off)` that share private state through closures. `on(event)` is a
+**decorator factory** that registers a handler (several handlers per event, called in registration order); handlers
+can register with a `priority` keyword (higher first). `emit(event, **data)` calls handlers, collects their return
+values, and if a handler raises, the error is recorded and the other handlers still run. `off(event, handler)`
+unregisters.
+
+Acceptance checks:
+
+```python
+on, emit, off = make_event_bus()
+seen = []
+@on("admit")
+def log(pid): seen.append(f"log {pid}"); return "logged"
+@on("admit", priority=10)
+def bed(pid): seen.append(f"bed {pid}"); return "bed"
+@on("admit")
+def broken(pid): raise RuntimeError("pager down")
+results, errors = emit("admit", pid=104)
+assert seen == ["bed 104", "log 104"] and results == ["bed", "logged"]
+assert errors == [("broken", "RuntimeError: pager down")]
+off("admit", broken)
+assert emit("admit", pid=105)[1] == [] and emit("discharge", pid=1) == ([], [])
+```

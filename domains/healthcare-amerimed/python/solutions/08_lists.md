@@ -972,3 +972,262 @@ Output:
 ```text
 [101, 102, 103, 202, 105, 106, 107, 108]
 ```
+
+## Expert
+
+### LIST-E01 · Methods (sort stability, multi-key)
+
+Write `rank_encounters(encounters)` that sorts ENCOUNTERS by: status (Open first), then charge **descending** with
+missing charges last, then date ascending. Do it two ways: (a) one `sorted` call with a tuple key, and (b) several
+stable `list.sort` passes from the least to the most important key. Both must give the same order.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+a, b = rank_one_pass(ENCOUNTERS), rank_multi_pass(ENCOUNTERS)
+assert [e["encounter_id"] for e in a] == [1005, 1008, 1010, 1002, 1007, 1003, 1009, 1004, 1001, 1006]
+assert a == b
+assert ENCOUNTERS[0]["encounter_id"] == 1001  # the input list is not changed
+```
+
+```python
+from amerimed import ENCOUNTERS
+
+def rank_one_pass(rows):
+    return sorted(rows, key=lambda e: (e["status"] != "Open", e["charge"] is None, -(e["charge"] or 0), e["date"]))
+
+def rank_multi_pass(rows):
+    out = list(rows)
+    out.sort(key=lambda e: e["date"])
+    out.sort(key=lambda e: e["charge"] or 0, reverse=True)
+    out.sort(key=lambda e: e["charge"] is None)
+    out.sort(key=lambda e: e["status"] != "Open")
+    return out
+
+a, b = rank_one_pass(ENCOUNTERS), rank_multi_pass(ENCOUNTERS)
+print([e["encounter_id"] for e in a])
+assert [e["encounter_id"] for e in a] == [1005, 1008, 1010, 1002, 1007, 1003, 1009, 1004, 1001, 1006]
+assert a == b
+assert ENCOUNTERS[0]["encounter_id"] == 1001
+```
+
+Output:
+
+```text
+[1005, 1008, 1010, 1002, 1007, 1003, 1009, 1004, 1001, 1006]
+```
+
+### LIST-E02 · Nested lists
+
+A ward is a grid of beds: `ward = [[101, None, 103], [None, None, 106], [107, 108, None]]` (`None` = empty).
+Write `find_block(ward, size)` returning the `(row, col)` of the first horizontal run of `size` empty beds (row by
+row, left to right) or `None`; `transpose(ward)` without `zip`; and `rotate(ward)` (90° clockwise) as new lists.
+**Trap:** `[[None] * 3] * 3` creates three references to one row; write `empty_ward(r, c)` that does not.
+
+Acceptance checks:
+
+```python
+ward = [[101, None, 103], [None, None, 106], [107, 108, None]]
+assert find_block(ward, 2) == (1, 0) and find_block(ward, 3) is None and find_block(ward, 1) == (0, 1)
+assert transpose(ward) == [[101, None, 107], [None, None, 108], [103, 106, None]]
+assert rotate(ward) == [[107, None, 101], [108, None, None], [None, 106, 103]]
+w = empty_ward(2, 3); w[0][0] = 999
+assert w == [[999, None, None], [None, None, None]]
+assert ward[0] == [101, None, 103]
+```
+
+```python
+def find_block(ward, size):
+    for r, row in enumerate(ward):
+        run = 0
+        for c, bed in enumerate(row):
+            run = run + 1 if bed is None else 0
+            if run == size:
+                return r, c - size + 1
+    return None
+
+def transpose(ward):
+    return [[ward[r][c] for r in range(len(ward))] for c in range(len(ward[0]))]
+
+def rotate(ward):
+    return [row[::-1] for row in transpose(ward)]
+
+def empty_ward(rows, cols):
+    return [[None] * cols for _ in range(rows)]  # a new inner list each time
+
+ward = [[101, None, 103], [None, None, 106], [107, 108, None]]
+assert find_block(ward, 2) == (1, 0) and find_block(ward, 3) is None and find_block(ward, 1) == (0, 1)
+assert transpose(ward) == [[101, None, 107], [None, None, 108], [103, 106, None]]
+assert rotate(ward) == [[107, None, 101], [108, None, None], [None, 106, 103]]
+w = empty_ward(2, 3)
+w[0][0] = 999
+assert w == [[999, None, None], [None, None, None]]
+bad = [[None] * 3] * 2
+bad[0][0] = 999
+print("shared rows:", bad)
+assert ward[0] == [101, None, 103]
+print(rotate(ward))
+```
+
+Output:
+
+```text
+shared rows: [[999, None, None], [999, None, None]]
+[[107, None, 101], [108, None, None], [None, 106, 103]]
+```
+
+### LIST-E03 · Slicing
+
+Write `windows(values, size, step=1)` returning overlapping slices, then `moving_average(values, size)` (rounded to
+1 decimal), and `find_spike(values, size, jump)` returning the indexes where a reading is more than `jump` above the
+average of the `size` readings before it. Use slicing only (no index arithmetic inside loops beyond the slice bounds).
+Apply them to all VITALS systolic readings in date order.
+
+Acceptance checks:
+
+```python
+from amerimed import VITALS
+s = [v["systolic"] for v in sorted(VITALS, key=lambda v: v["date"])]
+assert windows([1, 2, 3, 4, 5], 3, 2) == [[1, 2, 3], [3, 4, 5]]
+assert windows([1, 2], 3) == []
+assert moving_average(s, 3) == [132.7, 135.0, 131.3, 128.7, 138.7, 132.3]
+assert find_spike(s, 3, 25) == [6]
+```
+
+```python
+from amerimed import VITALS
+
+def windows(values, size, step=1):
+    return [values[i:i + size] for i in range(0, len(values) - size + 1, step)]
+
+def moving_average(values, size):
+    return [round(sum(w) / size, 1) for w in windows(values, size)]
+
+def find_spike(values, size, jump):
+    return [i for i in range(size, len(values)) if values[i] - sum(values[i - size:i]) / size > jump]
+
+s = [v["systolic"] for v in sorted(VITALS, key=lambda v: v["date"])]
+print(s, moving_average(s, 3), find_spike(s, 3, 25))
+assert windows([1, 2, 3, 4, 5], 3, 2) == [[1, 2, 3], [3, 4, 5]]
+assert windows([1, 2], 3) == []
+assert moving_average(s, 3) == [132.7, 135.0, 131.3, 128.7, 138.7, 132.3]
+assert find_spike(s, 3, 25) == [6]
+```
+
+Output:
+
+```text
+[128, 152, 118, 135, 141, 110, 165, 122] [132.7, 135.0, 131.3, 128.7, 138.7, 132.3] [6]
+```
+
+### LIST-E04 · Comprehensions
+
+Write a single nested list comprehension that produces, for every PROVIDER, a row
+`[provider_name, n_encounters, n_distinct_patients, total_charge, denied_claims]`, sorted by total charge descending.
+Missing charges count as 0. Helper dicts built with comprehensions are allowed; loops with `append` are not.
+
+Acceptance checks:
+
+```python
+rows = provider_summary()
+assert rows[0] == ["Dr. Samuel Ortiz", 1, 1, 8900.0, 0]
+assert rows[1] == ["Dr. Priya Nair", 3, 3, 7820.0, 0]
+assert rows[2] == ["Dr. Laura Kim", 2, 2, 2230.5, 2]
+assert rows[3] == ["Dr. Thomas Reed", 4, 4, 540.0, 0]
+```
+
+```python
+from amerimed import ENCOUNTERS, PROVIDERS, CLAIMS
+
+def provider_summary():
+    denied = {c["encounter_id"] for c in CLAIMS if c["status"] == "Denied"}
+    rows = [[p["name"],
+             len(mine),
+             len({e["patient_id"] for e in mine}),
+             sum(e["charge"] or 0 for e in mine),
+             sum(e["encounter_id"] in denied for e in mine)]
+            for p in PROVIDERS
+            for mine in [[e for e in ENCOUNTERS if e["provider_id"] == p["provider_id"]]]]
+    return sorted(rows, key=lambda r: -r[3])
+
+rows = provider_summary()
+for r in rows:
+    print(r)
+assert rows[0] == ["Dr. Samuel Ortiz", 1, 1, 8900.0, 0]
+assert rows[1] == ["Dr. Priya Nair", 3, 3, 7820.0, 0]
+assert rows[2] == ["Dr. Laura Kim", 2, 2, 2230.5, 2]
+assert rows[3] == ["Dr. Thomas Reed", 4, 4, 540.0, 0]
+```
+
+Output:
+
+```text
+['Dr. Samuel Ortiz', 1, 1, 8900.0, 0]
+['Dr. Priya Nair', 3, 3, 7820.0, 0]
+['Dr. Laura Kim', 2, 2, 2230.5, 2]
+['Dr. Thomas Reed', 4, 4, 540.0, 0]
+```
+
+### LIST-E05 · Modification while iterating
+
+Removing items from a list while looping over it skips elements. Show the bug with a loop that removes every
+encounter with charge < 1000 (it misses one), then write three correct versions: a comprehension, iterating over a
+copy (`rows[:]`), and an in-place index loop that walks backwards with `del`. The in-place version must keep the same
+list object (`id` unchanged).
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+expected = [1002, 1003, 1005, 1007]
+rows = [e for e in ENCOUNTERS if e["charge"] is not None]
+assert [e["encounter_id"] for e in buggy(list(rows))] != expected
+assert [e["encounter_id"] for e in keep_comprehension(rows)] == expected
+assert [e["encounter_id"] for e in remove_copy(list(rows))] == expected
+r = list(rows); before = id(r)
+assert [e["encounter_id"] for e in remove_backwards(r)] == expected and id(r) == before
+```
+
+```python
+from amerimed import ENCOUNTERS
+
+def buggy(rows):
+    for e in rows:
+        if e["charge"] < 1000:
+            rows.remove(e)  # shifts the next item into this slot, so it is skipped
+    return rows
+
+def keep_comprehension(rows):
+    return [e for e in rows if e["charge"] >= 1000]
+
+def remove_copy(rows):
+    for e in rows[:]:
+        if e["charge"] < 1000:
+            rows.remove(e)
+    return rows
+
+def remove_backwards(rows):
+    for i in range(len(rows) - 1, -1, -1):
+        if rows[i]["charge"] < 1000:
+            del rows[i]
+    return rows
+
+expected = [1002, 1003, 1005, 1007]
+rows = [e for e in ENCOUNTERS if e["charge"] is not None]
+print("buggy:", [e["encounter_id"] for e in buggy(list(rows))])
+assert [e["encounter_id"] for e in buggy(list(rows))] != expected
+assert [e["encounter_id"] for e in keep_comprehension(rows)] == expected
+assert [e["encounter_id"] for e in remove_copy(list(rows))] == expected
+r = list(rows)
+before = id(r)
+assert [e["encounter_id"] for e in remove_backwards(r)] == expected and id(r) == before
+print("fixed:", expected)
+```
+
+Output:
+
+```text
+buggy: [1002, 1003, 1005, 1007, 1009]
+fixed: [1002, 1003, 1005, 1007]
+```

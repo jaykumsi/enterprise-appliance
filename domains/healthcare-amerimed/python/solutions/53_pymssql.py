@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 DDL = """IF OBJECT_ID('dbo.patients') IS NULL
 CREATE TABLE dbo.patients (
@@ -685,3 +685,306 @@ def _():
               FROM claims c JOIN encounters e USING (encounter_id) WHERE c.status <> 'Paid')
         GROUP BY bucket ORDER BY bucket""").fetchall()
     print(rows)
+
+
+# ---------------- Expert ----------------
+def _sqlite_amerimed():
+    """Helper used by the Expert answers: SQLite stand-in with the AmeriMed tables (no SQL Server needed)."""
+    import sqlite3
+    from amerimed import CLAIMS, ENCOUNTERS, PATIENTS
+    conn = sqlite3.connect(":memory:")
+    conn.executescript("""
+        CREATE TABLE patients (patient_id INTEGER PRIMARY KEY, name TEXT, state TEXT, insurance TEXT, email TEXT);
+        CREATE TABLE encounters (encounter_id INTEGER PRIMARY KEY, patient_id INTEGER, date TEXT, type TEXT,
+                                 status TEXT, charge REAL);
+        CREATE TABLE claims (claim_id TEXT PRIMARY KEY, encounter_id INTEGER, payer TEXT, billed REAL, paid REAL,
+                             status TEXT);
+    """)
+    conn.executemany("INSERT INTO patients VALUES (?, ?, ?, ?, ?)",
+                     [(p["patient_id"], p["name"], p["state"], p["insurance"], p["email"]) for p in PATIENTS])
+    conn.executemany("INSERT INTO encounters VALUES (?, ?, ?, ?, ?, ?)",
+                     [(e["encounter_id"], e["patient_id"], e["date"], e["type"], e["status"], e["charge"])
+                      for e in ENCOUNTERS])
+    conn.executemany("INSERT INTO claims VALUES (?, ?, ?, ?, ?, ?)", [tuple(c.values()) for c in CLAIMS])
+    conn.commit()
+    return conn
+
+
+@T.q(E, "MERGE upserts (generating T-SQL safely)", """
+Write `merge_sql(table, key_cols, update_cols, n_rows)` that generates a T-SQL `MERGE` statement for **many** rows in one
+call: the source is a `VALUES` list with `%s` placeholders (`(%s, %s, ...), (...)`) aliased `AS src (cols...)`,
+`WHEN MATCHED AND (any column differs) THEN UPDATE`, `WHEN NOT MATCHED BY TARGET THEN INSERT`, an
+`OUTPUT $action, inserted.<key>` clause, and the mandatory terminating `;`. Identifiers are bracket-quoted and must be
+plain names (validate). Return `(sql, flatten(rows))`-ready text. Then check the logic by applying the same rows on the
+SQLite stand-in with `ON CONFLICT`.
+
+Acceptance checks:
+
+```python
+sql = merge_sql("claims", ["claim_id"], ["paid", "status"], 2)
+assert sql.startswith("MERGE [claims] AS tgt USING (VALUES (%s, %s, %s), (%s, %s, %s)) AS src ([claim_id], [paid], [status])")
+assert "WHEN MATCHED AND (tgt.[paid] <> src.[paid] OR tgt.[status] <> src.[status])" in sql
+assert sql.rstrip().endswith("OUTPUT $action, inserted.[claim_id];") and sql.count("%s") == 6
+try:
+    merge_sql("claims; DROP TABLE x", ["claim_id"], ["paid"], 1); raise AssertionError
+except ValueError:
+    pass
+assert apply_on_sqlite([("C-5005", 8010.0, "Paid"), ("C-5010", 0.0, "Pending")]) == {"C-5005": "Paid", "C-5010": "Pending"}
+```""")
+def _():
+    import re
+
+    def ident(name):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            raise ValueError(f"bad identifier {name!r}")
+        return f"[{name}]"
+
+    def merge_sql(table, key_cols, update_cols, n_rows):
+        cols = key_cols + update_cols
+        row = "(" + ", ".join(["%s"] * len(cols)) + ")"
+        on = " AND ".join(f"tgt.{ident(k)} = src.{ident(k)}" for k in key_cols)
+        differs = " OR ".join(f"tgt.{ident(c)} <> src.{ident(c)}" for c in update_cols)
+        sets = ", ".join(f"tgt.{ident(c)} = src.{ident(c)}" for c in update_cols)
+        col_list = ", ".join(ident(c) for c in cols)
+        return (f"MERGE {ident(table)} AS tgt USING (VALUES {', '.join([row] * n_rows)}) AS src ({col_list})\n"
+                f"ON {on}\n"
+                f"WHEN MATCHED AND ({differs}) THEN UPDATE SET {sets}\n"
+                f"WHEN NOT MATCHED BY TARGET THEN INSERT ({col_list}) VALUES ({', '.join(f'src.{ident(c)}' for c in cols)})\n"
+                f"OUTPUT $action, inserted.{ident(key_cols[0])};")
+
+    def apply_on_sqlite(rows):
+        conn = _sqlite_amerimed()
+        conn.executemany("INSERT INTO claims (claim_id, paid, status) VALUES (?, ?, ?) "
+                         "ON CONFLICT (claim_id) DO UPDATE SET paid = excluded.paid, status = excluded.status", rows)
+        return dict(conn.execute("SELECT claim_id, status FROM claims WHERE claim_id IN (?, ?)",
+                                 [r[0] for r in rows]).fetchall())
+
+    sql = merge_sql("claims", ["claim_id"], ["paid", "status"], 2)
+    print(sql)
+    assert sql.startswith("MERGE [claims] AS tgt USING (VALUES (%s, %s, %s), (%s, %s, %s)) AS src "
+                          "([claim_id], [paid], [status])")
+    assert "WHEN MATCHED AND (tgt.[paid] <> src.[paid] OR tgt.[status] <> src.[status])" in sql
+    assert sql.rstrip().endswith("OUTPUT $action, inserted.[claim_id];") and sql.count("%s") == 6
+    try:
+        merge_sql("claims; DROP TABLE x", ["claim_id"], ["paid"], 1)
+        raise AssertionError
+    except ValueError as e:
+        print("ValueError:", e)
+    assert apply_on_sqlite([("C-5005", 8010.0, "Paid"), ("C-5010", 0.0, "Pending")]) == {"C-5005": "Paid",
+                                                                                          "C-5010": "Pending"}
+
+
+@T.q(E, "Parameters (the 2,100-parameter limit and OPENJSON)", """
+SQL Server allows at most **2,100 parameters** per statement, so `WHERE encounter_id IN (%s, %s, ...)` breaks for large
+id lists. Write `ids_query(ids)` returning `(sql, params)`: up to 2,000 ids use a normal `IN` list; more ids are sent as
+**one** JSON parameter and unpacked with `OPENJSON(%s) WITH (id int '$')`. Prove the strategy on the SQLite stand-in by
+translating `OPENJSON(?)` to SQLite's equivalent `json_each(?)` (`value` column), and show both paths return the same
+encounters.
+
+Acceptance checks:
+
+```python
+import json
+small_sql, small_params = ids_query([1001, 1003])
+assert small_sql.endswith("IN (%s, %s)") and small_params == [1001, 1003]
+big = list(range(1000, 6000))
+big_sql, big_params = ids_query(big)
+assert "OPENJSON(%s)" in big_sql and len(big_params) == 1 and json.loads(big_params[0])[:2] == [1000, 1001]
+assert run_on_sqlite(small_sql, small_params) == [1001, 1003]
+assert run_on_sqlite(big_sql, big_params) == list(range(1001, 1011))
+```""")
+def _():
+    import json
+
+    LIMIT = 2000
+
+    def ids_query(ids):
+        base = "SELECT encounter_id FROM encounters WHERE encounter_id IN "
+        if len(ids) <= LIMIT:
+            return base + "(" + ", ".join(["%s"] * len(ids)) + ")", list(ids)
+        return base + "(SELECT id FROM OPENJSON(%s) WITH (id int '$'))", [json.dumps(list(ids))]
+
+    def run_on_sqlite(sql, params):
+        portable = (sql.replace("OPENJSON(%s) WITH (id int '$')", "json_each(?)")
+                       .replace("SELECT id FROM json_each", "SELECT value FROM json_each").replace("%s", "?"))
+        return [r[0] for r in _sqlite_amerimed().execute(portable + " ORDER BY encounter_id", params)]
+
+    small_sql, small_params = ids_query([1001, 1003])
+    big = list(range(1000, 6000))
+    big_sql, big_params = ids_query(big)
+    print(small_sql)
+    print(big_sql, f"[{len(big_params[0])} characters of JSON]")
+    assert small_sql.endswith("IN (%s, %s)") and small_params == [1001, 1003]
+    assert "OPENJSON(%s)" in big_sql and len(big_params) == 1 and json.loads(big_params[0])[:2] == [1000, 1001]
+    assert run_on_sqlite(small_sql, small_params) == [1001, 1003]
+    assert run_on_sqlite(big_sql, big_params) == list(range(1001, 1011))
+
+
+@T.q(E, "Stored procedures (output parameters, tested with a mock)", """
+Write `patient_balance(conn, pid)` that calls the stored procedure `dbo.usp_PatientBalance @PatientId, @Balance OUTPUT`
+with pymssql: `cursor.callproc("dbo.usp_PatientBalance", (pid, pymssql.output(float)))` returns the parameter tuple with
+the output value filled in. Convert a `None` balance to `0.0`, raise `LookupError` when the procedure signals an unknown
+patient (balance `-1`), and always close the cursor. Unit-test it **without SQL Server** using `unittest.mock`: check the
+exact procedure name and that the second argument is a `pymssql.output` object. Include the T-SQL for the procedure in `PROC_SQL`, and write `fake_conn(result)` returning a
+`MagicMock` connection whose cursor's `callproc` returns `result`.
+
+Acceptance checks:
+
+```python
+import pymssql
+conn = fake_conn(result=(101, 100.0))
+assert patient_balance(conn, 101) == 100.0
+args = conn.cursor.return_value.callproc.call_args.args
+assert args[0] == "dbo.usp_PatientBalance" and args[1][0] == 101 and isinstance(args[1][1], pymssql.output)
+assert patient_balance(fake_conn(result=(102, None)), 102) == 0.0
+try:
+    patient_balance(fake_conn(result=(999, -1.0)), 999); raise AssertionError
+except LookupError:
+    pass
+assert conn.cursor.return_value.close.called and "CREATE OR ALTER PROCEDURE dbo.usp_PatientBalance" in PROC_SQL
+```""")
+def _():
+    from unittest import mock
+    import pymssql
+
+    PROC_SQL = """
+    CREATE OR ALTER PROCEDURE dbo.usp_PatientBalance @PatientId INT, @Balance DECIMAL(12, 2) OUTPUT AS
+    BEGIN
+        SET NOCOUNT ON;
+        IF NOT EXISTS (SELECT 1 FROM dbo.patients WHERE patient_id = @PatientId) BEGIN SET @Balance = -1; RETURN; END
+        SELECT @Balance = SUM(ISNULL(e.charge, 0)) - SUM(ISNULL(c.paid, 0))
+        FROM dbo.encounters e LEFT JOIN dbo.claims c ON c.encounter_id = e.encounter_id
+        WHERE e.patient_id = @PatientId;
+    END
+    """
+
+    def patient_balance(conn, pid):
+        cur = conn.cursor()
+        try:
+            _, balance = cur.callproc("dbo.usp_PatientBalance", (pid, pymssql.output(float)))
+        finally:
+            cur.close()
+        if balance == -1:
+            raise LookupError(f"unknown patient {pid}")
+        return float(balance or 0.0)
+
+    def fake_conn(result):
+        conn = mock.MagicMock()
+        conn.cursor.return_value.callproc.return_value = result
+        return conn
+
+    conn = fake_conn(result=(101, 100.0))
+    assert patient_balance(conn, 101) == 100.0
+    args = conn.cursor.return_value.callproc.call_args.args
+    print(args[0], args[1][0], type(args[1][1]).__name__)
+    assert args[0] == "dbo.usp_PatientBalance" and args[1][0] == 101 and isinstance(args[1][1], pymssql.output)
+    assert patient_balance(fake_conn(result=(102, None)), 102) == 0.0
+    try:
+        patient_balance(fake_conn(result=(999, -1.0)), 999)
+        raise AssertionError
+    except LookupError as e:
+        print("LookupError:", e)
+    assert conn.cursor.return_value.close.called and "CREATE OR ALTER PROCEDURE dbo.usp_PatientBalance" in PROC_SQL
+
+
+@T.q(E, "Identity values and OUTPUT (mapping client rows to new ids)", """
+When inserting many new encounters, the app needs each new `encounter_id` **matched to the row it came from**.
+`SCOPE_IDENTITY()` only returns the last id, and `OUTPUT inserted.encounter_id` does not guarantee row order. The
+reliable pattern: send a client-side `ref` column, and `OUTPUT inserted.encounter_id, inserted.ref`. Write the T-SQL text,
+then implement `insert_with_refs(conn, rows)` on the SQLite stand-in (`RETURNING encounter_id, ref`), returning
+`{ref: new_id}`, and prove it is correct even if the returned order were shuffled.
+
+Acceptance checks:
+
+```python
+conn = _sqlite_amerimed(); conn.execute("ALTER TABLE encounters ADD COLUMN ref TEXT")
+rows = [{"ref": "tmp-a", "patient_id": 108, "type": "Outpatient"}, {"ref": "tmp-b", "patient_id": 104, "type": "Emergency"}]
+ids = insert_with_refs(conn, rows, shuffle=True)
+assert ids == {"tmp-a": 1011, "tmp-b": 1012}
+assert conn.execute("SELECT patient_id FROM encounters WHERE encounter_id = ?", (ids["tmp-b"],)).fetchone()[0] == 104
+assert "OUTPUT inserted.encounter_id, inserted.ref" in TSQL
+```""")
+def _():
+    import random
+
+    TSQL = """
+    INSERT INTO dbo.encounters (patient_id, type, status, ref)
+    OUTPUT inserted.encounter_id, inserted.ref
+    VALUES (%s, %s, 'Open', %s), (%s, %s, 'Open', %s);
+    """
+
+    def insert_with_refs(conn, rows, shuffle=False):
+        values = ", ".join(["(?, ?, 'Open', ?)"] * len(rows))
+        params = [v for r in rows for v in (r["patient_id"], r["type"], r["ref"])]
+        returned = conn.execute(f"INSERT INTO encounters (patient_id, type, status, ref) VALUES {values} "
+                                "RETURNING encounter_id, ref", params).fetchall()
+        conn.commit()
+        if shuffle:
+            random.shuffle(returned)  # the mapping must not depend on order
+        return {ref: new_id for new_id, ref in sorted(returned, key=lambda r: r[1])}
+
+    conn = _sqlite_amerimed()
+    conn.execute("ALTER TABLE encounters ADD COLUMN ref TEXT")
+    rows = [{"ref": "tmp-a", "patient_id": 108, "type": "Outpatient"},
+            {"ref": "tmp-b", "patient_id": 104, "type": "Emergency"}]
+    ids = insert_with_refs(conn, rows, shuffle=True)
+    print(ids)
+    assert ids == {"tmp-a": 1011, "tmp-b": 1012}
+    assert conn.execute("SELECT patient_id FROM encounters WHERE encounter_id = ?", (ids["tmp-b"],)).fetchone()[0] == 104
+    assert "OUTPUT inserted.encounter_id, inserted.ref" in TSQL
+
+
+@T.q(E, "Testing T-SQL locally (a small dialect translator)", """
+Developers want to unit-test reporting queries written for SQL Server without a server. Write `to_sqlite(tsql)` that
+translates a safe subset: `SELECT TOP n ...` -> `... LIMIT n`, `[identifier]` -> `"identifier"`, `ISNULL(` ->
+`COALESCE(`, `GETDATE()` -> `CURRENT_TIMESTAMP`, `LEN(` -> `LENGTH(`, `+` string concatenation between quoted literals
+and columns is **not** supported (raise `NotImplementedError` if `N'` literals appear). Run three translated reports on
+the SQLite stand-in and check the results.
+
+Acceptance checks:
+
+```python
+q1 = "SELECT TOP 3 [encounter_id], ISNULL([charge], 0) AS charge FROM [encounters] ORDER BY ISNULL([charge], 0) DESC"
+assert to_sqlite(q1) == 'SELECT "encounter_id", COALESCE("charge", 0) AS charge FROM "encounters" ORDER BY COALESCE("charge", 0) DESC LIMIT 3'
+conn = _sqlite_amerimed()
+assert [r[0] for r in conn.execute(to_sqlite(q1))] == [1005, 1002, 1007]
+q2 = "SELECT TOP 1 [name], LEN([name]) AS n FROM [patients] ORDER BY LEN([name]) DESC, [name]"
+assert conn.execute(to_sqlite(q2)).fetchone() == ("Michael Brown", 13)
+try:
+    to_sqlite("SELECT N'x'"); raise AssertionError
+except NotImplementedError:
+    pass
+```""")
+def _():
+    import re
+
+    def to_sqlite(tsql):
+        if re.search(r"\bN'", tsql):
+            raise NotImplementedError("N'...' literals are not supported")
+        sql = tsql.strip().rstrip(";")
+        top = re.match(r"(?is)SELECT\s+TOP\s+(\d+)\s+", sql)
+        limit = None
+        if top:
+            limit = top[1]
+            sql = "SELECT " + sql[top.end():]
+        sql = re.sub(r"\[([A-Za-z_][A-Za-z0-9_ ]*)\]", r'"\1"', sql)
+        sql = re.sub(r"(?i)\bISNULL\(", "COALESCE(", sql)
+        sql = re.sub(r"(?i)\bLEN\(", "LENGTH(", sql)
+        sql = re.sub(r"(?i)\bGETDATE\(\)", "CURRENT_TIMESTAMP", sql)
+        return f"{sql} LIMIT {limit}" if limit else sql
+
+    q1 = "SELECT TOP 3 [encounter_id], ISNULL([charge], 0) AS charge FROM [encounters] ORDER BY ISNULL([charge], 0) DESC"
+    print(to_sqlite(q1))
+    assert to_sqlite(q1) == ('SELECT "encounter_id", COALESCE("charge", 0) AS charge FROM "encounters" '
+                             'ORDER BY COALESCE("charge", 0) DESC LIMIT 3')
+    conn = _sqlite_amerimed()
+    assert [r[0] for r in conn.execute(to_sqlite(q1))] == [1005, 1002, 1007]
+    q2 = "SELECT TOP 1 [name], LEN([name]) AS n FROM [patients] ORDER BY LEN([name]) DESC, [name]"
+    print(conn.execute(to_sqlite(q2)).fetchone())
+    assert conn.execute(to_sqlite(q2)).fetchone() == ("Michael Brown", 13)
+    assert conn.execute(to_sqlite("SELECT GETDATE()")).fetchone()[0][:2] == "20"
+    try:
+        to_sqlite("SELECT N'x'")
+        raise AssertionError
+    except NotImplementedError as e:
+        print("NotImplementedError:", e)

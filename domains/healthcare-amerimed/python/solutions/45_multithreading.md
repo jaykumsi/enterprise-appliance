@@ -952,7 +952,7 @@ print(sorted(outcomes))
 Output:
 
 ```text
-['A would deadlock', 'B ok']
+['A ok', 'B ok']
 ['A ok', 'B ok']
 ```
 
@@ -1515,4 +1515,392 @@ Output:
 
 ```text
 1 1
+```
+
+## Expert
+
+### THR-E01 · Contention and race conditions (prove the race, then fix it)
+
+A ward bed counter is updated by many threads with `beds -= 1`. Make the race **visible and reproducible**: write
+`unsafe_admit()` that reads the count, calls `time.sleep(0)` (forcing a thread switch) and writes it back, run 8 threads x
+200 admissions and show beds go missing. Then fix it three ways and prove each is correct: a `threading.Lock`, a
+`queue.Queue` of bed tokens, and `itertools.count` (atomic `next()` in CPython). Report the final counts.
+
+Acceptance checks:
+
+```python
+r = race_demo(threads=8, per_thread=200, beds=5000)
+assert r["unsafe"] > 5000 - 8 * 200          # some decrements were lost
+assert r["lock"] == r["queue"] == r["counter"] == 5000 - 8 * 200
+```
+
+```python
+import itertools
+import queue
+import threading
+import time
+
+def run_threads(target, threads, per_thread):
+    ts = [threading.Thread(target=lambda: [target() for _ in range(per_thread)]) for _ in range(threads)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+
+def race_demo(threads, per_thread, beds):
+    state = {"beds": beds}
+
+    def unsafe_admit():
+        current = state["beds"]
+        time.sleep(0)  # a thread switch here loses updates
+        state["beds"] = current - 1
+
+    run_threads(unsafe_admit, threads, per_thread)
+    unsafe = state["beds"]
+
+    state["beds"], lock = beds, threading.Lock()
+
+    def locked_admit():
+        with lock:
+            current = state["beds"]
+            time.sleep(0)
+            state["beds"] = current - 1
+
+    run_threads(locked_admit, threads, per_thread)
+    locked = state["beds"]
+
+    tokens = queue.Queue()
+    for i in range(beds):
+        tokens.put(i)
+    run_threads(lambda: tokens.get_nowait(), threads, per_thread)
+
+    taken = itertools.count()
+    run_threads(lambda: next(taken), threads, per_thread)
+    return {"unsafe": unsafe, "lock": locked, "queue": tokens.qsize(), "counter": beds - next(taken)}
+
+r = race_demo(threads=8, per_thread=200, beds=5000)
+print(r)
+assert r["unsafe"] > 5000 - 8 * 200
+assert r["lock"] == r["queue"] == r["counter"] == 5000 - 8 * 200
+```
+
+Output:
+
+```text
+{'unsafe': 4615, 'lock': 3400, 'queue': 3400, 'counter': 3400}
+```
+
+### THR-E02 · Thread communication (worker pool with Queue, results and errors)
+
+Without `concurrent.futures`, build a `WorkerPool(n)` from `threading.Thread` + `queue.Queue`: `submit(fn, *args)`
+returns a ticket number, workers put `(ticket, result)` or `(ticket, exception)` on a results queue, `shutdown()` sends
+one sentinel per worker and joins them, and `results()` returns results ordered by ticket, re-raising nothing but
+returning exceptions as values. Price every claim with 4 workers, where `price(claim)` returns `(claim_id, billed - paid)` rounded to cents and
+raises `ValueError` when `billed` is missing.
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS
+pool = WorkerPool(4)
+tickets = [pool.submit(price, c) for c in CLAIMS + [{"claim_id": "BAD"}]]
+pool.shutdown()
+res = pool.results()
+assert len(res) == 9 and res[0] == ("C-5001", 36.0) and isinstance(res[-1], ValueError)
+assert pool.alive() == 0
+```
+
+```python
+import queue
+import threading
+from amerimed import CLAIMS
+
+class WorkerPool:
+    _STOP = object()
+
+    def __init__(self, n):
+        self.tasks, self.out = queue.Queue(), queue.Queue()
+        self.next_ticket = 0
+        self.threads = [threading.Thread(target=self._work, daemon=True) for _ in range(n)]
+        for t in self.threads:
+            t.start()
+
+    def _work(self):
+        while (item := self.tasks.get()) is not self._STOP:
+            ticket, fn, args = item
+            try:
+                self.out.put((ticket, fn(*args)))
+            except Exception as e:  # report, don't kill the worker
+                self.out.put((ticket, e))
+
+    def submit(self, fn, *args):
+        ticket = self.next_ticket
+        self.next_ticket += 1
+        self.tasks.put((ticket, fn, args))
+        return ticket
+
+    def shutdown(self):
+        for _ in self.threads:
+            self.tasks.put(self._STOP)
+        for t in self.threads:
+            t.join()
+
+    def alive(self):
+        return sum(t.is_alive() for t in self.threads)
+
+    def results(self):
+        items = []
+        while not self.out.empty():
+            items.append(self.out.get())
+        return [value for _, value in sorted(items, key=lambda x: x[0])]
+
+def price(claim):
+    if "billed" not in claim:
+        raise ValueError(f"claim {claim['claim_id']} has no amount")
+    return claim["claim_id"], round(claim["billed"] - claim["paid"], 2)
+
+pool = WorkerPool(4)
+tickets = [pool.submit(price, c) for c in CLAIMS + [{"claim_id": "BAD"}]]
+pool.shutdown()
+res = pool.results()
+print(res)
+assert len(res) == 9 and res[0] == ("C-5001", 36.0) and isinstance(res[-1], ValueError)
+assert pool.alive() == 0 and tickets == list(range(9))
+```
+
+Output:
+
+```text
+[('C-5001', 36.0), ('C-5002', 540.0), ('C-5003', 1250.5), ('C-5004', 64.0), ('C-5005', 8900.0), ('C-5006', 30.0), ('C-5007', 420.0), ('C-5008', 980.0), ValueError('claim BAD has no amount')]
+```
+
+### THR-E03 · Locks and semaphores (deadlock and lock ordering)
+
+Two threads transfer patients between wards, each locking the source ward then the destination. Thread A moves ICU->ER
+while thread B moves ER->ICU at the same time: a classic **deadlock**. Reproduce it safely (use
+`lock.acquire(timeout=0.5)` so the demo cannot hang, and report that a deadlock was detected), then fix it by always
+acquiring locks in a global order (sorted by ward name) and show 1,000 random transfers finish with the total patient
+count unchanged.
+
+Acceptance checks:
+
+```python
+assert deadlock_demo() == "deadlock detected"
+totals = ordered_transfers(1000)
+assert totals["before"] == totals["after"] == 30 and totals["errors"] == 0
+```
+
+```python
+import random
+import threading
+import time
+
+class Ward:
+    def __init__(self, name, patients):
+        self.name, self.patients, self.lock = name, patients, threading.Lock()
+
+def deadlock_demo():
+    icu, er = Ward("ICU", 10), Ward("ER", 10)
+    barrier, outcome = threading.Barrier(2), []
+
+    def move(src, dst):
+        with src.lock:
+            barrier.wait()  # both threads now hold their first lock
+            if dst.lock.acquire(timeout=0.5):
+                dst.lock.release()
+            else:
+                outcome.append("timeout")
+
+    a = threading.Thread(target=move, args=(icu, er))
+    b = threading.Thread(target=move, args=(er, icu))
+    a.start(), b.start(), a.join(), b.join()
+    return "deadlock detected" if outcome else "no deadlock"
+
+def ordered_transfers(n, seed=1):
+    wards = [Ward(name, 10) for name in ("ER", "ICU", "Peds")]
+    before, errors, rnd = sum(w.patients for w in wards), [], random.Random(seed)
+    jobs = [rnd.sample(wards, 2) for _ in range(n)]
+
+    def transfer(src, dst):
+        first, second = sorted((src, dst), key=lambda w: w.name)  # one global order: no cycles
+        with first.lock, second.lock:
+            if src.patients > 0:
+                src.patients -= 1
+                time.sleep(0)
+                dst.patients += 1
+
+    def worker(chunk):
+        try:
+            for src, dst in chunk:
+                transfer(src, dst)
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker, args=(jobs[i::4],)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    return {"before": before, "after": sum(w.patients for w in wards), "errors": len(errors)}
+
+print(deadlock_demo())
+assert deadlock_demo() == "deadlock detected"
+totals = ordered_transfers(1000)
+print(totals)
+assert totals["before"] == totals["after"] == 30 and totals["errors"] == 0
+```
+
+Output:
+
+```text
+deadlock detected
+{'before': 30, 'after': 30, 'errors': 0}
+```
+
+### THR-E04 · The GIL (threads vs processes for CPU and I/O work)
+
+Measure the GIL's effect. CPU task: count primes below 60,000 (pure Python) 4 times. I/O task: 4 simulated network
+calls (`time.sleep(0.2)`). Run each sequentially, with 4 threads and with 4 processes (`ProcessPoolExecutor`), and
+report the times. Assert what the GIL predicts: threads speed up I/O but **not** CPU work; processes speed up CPU work.
+(Process start-up costs time, so use a CPU task big enough. If Python runs free-threaded, report it with
+`sys._is_gil_enabled()` and skip the CPU-thread assertion.)
+
+Acceptance checks:
+
+```python
+t = gil_benchmark()
+assert t["io"]["threads"] < t["io"]["sequential"] / 2
+assert t["cpu"]["processes"] < t["cpu"]["sequential"] * 0.8
+assert not t["gil"] or t["cpu"]["threads"] > t["cpu"]["sequential"] * 0.7
+```
+
+```python
+import os
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+# ProcessPoolExecutor needs importable functions, so the benchmark runs as its own script
+Path("gil_bench.py").write_text(textwrap.dedent('''
+    import json, sys, time
+    from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
+
+    def count_primes(n):
+        return sum(all(k % d for d in range(2, int(k ** 0.5) + 1)) for k in range(2, n))
+
+    def io_call(_):
+        time.sleep(0.2)
+
+    def timed(fn):
+        start = time.perf_counter(); fn(); return round(time.perf_counter() - start, 3)
+
+    if __name__ == "__main__":
+        gil = getattr(sys, "_is_gil_enabled", lambda: True)()
+        work = [60_000] * 4
+        out = {"gil": gil, "cpu": {}, "io": {}}
+        out["cpu"]["sequential"] = timed(lambda: [count_primes(n) for n in work])
+        with ThreadPoolExecutor(4) as ex:
+            out["cpu"]["threads"] = timed(lambda: list(ex.map(count_primes, work)))
+        with ProcessPoolExecutor(4) as ex:
+            list(ex.map(count_primes, [10] * 4))  # warm up the workers
+            out["cpu"]["processes"] = timed(lambda: list(ex.map(count_primes, work)))
+        out["io"]["sequential"] = timed(lambda: [io_call(i) for i in range(4)])
+        with ThreadPoolExecutor(4) as ex:
+            out["io"]["threads"] = timed(lambda: list(ex.map(io_call, range(4))))
+        print(json.dumps(out))
+'''))
+
+def gil_benchmark():
+    import json
+    r = subprocess.run([sys.executable, "gil_bench.py"], capture_output=True, text=True, timeout=300)
+    return json.loads(r.stdout)
+
+t = gil_benchmark()
+print(t, "cores:", os.cpu_count())
+assert t["io"]["threads"] < t["io"]["sequential"] / 2
+assert t["cpu"]["processes"] < t["cpu"]["sequential"] * 0.8
+assert not t["gil"] or t["cpu"]["threads"] > t["cpu"]["sequential"] * 0.7
+```
+
+**Note:** The CPU-bound process timing depends on the machine having at least 2 free cores.
+
+Output:
+
+```text
+{'gil': True, 'cpu': {'sequential': 0.761, 'threads': 0.749, 'processes': 0.163}, 'io': {'sequential': 0.802, 'threads': 0.202}} cores: 20
+```
+
+### THR-E05 · Thread-safe caching (double-checked loading and thread-local state)
+
+Many request threads ask for the same payer fee schedule. Loading it is slow (0.1 s) and must happen **once per payer**
+even if 10 threads ask at the same moment. Write `FeeScheduleCache.get(payer)` with a per-key lock (a dict of locks
+guarded by one lock) and double-checked loading, so different payers load in parallel but the same payer loads once.
+Also keep a per-thread request id in `threading.local()` and prove threads never see each other's id.
+`slow_load(payer)` sleeps 0.1 s and counts calls in a `Counter` named `loads`; `hammer(cache, payers, threads)` starts
+`threads` threads per payer behind a `Barrier` and returns the elapsed seconds and whether every thread kept its id.
+
+Acceptance checks:
+
+```python
+cache = FeeScheduleCache(load=slow_load)
+r = hammer(cache, payers=["Medicare", "Aetna"], threads=10)
+assert loads == {"Medicare": 1, "Aetna": 1} and r["seconds"] < 0.35 and r["ids_ok"]
+```
+
+```python
+import threading
+import time
+from collections import Counter
+
+loads = Counter()
+
+def slow_load(payer):
+    loads[payer] += 1
+    time.sleep(0.1)
+    return {"payer": payer, "rate": {"Medicare": 0.8, "Aetna": 0.9}.get(payer, 0.85)}
+
+class FeeScheduleCache:
+    def __init__(self, load):
+        self.load, self.data, self.locks, self.guard = load, {}, {}, threading.Lock()
+
+    def get(self, payer):
+        if payer in self.data:  # fast path, no locking
+            return self.data[payer]
+        with self.guard:
+            lock = self.locks.setdefault(payer, threading.Lock())
+        with lock:
+            if payer not in self.data:  # second check: someone may have loaded it while we waited
+                self.data[payer] = self.load(payer)
+        return self.data[payer]
+
+context = threading.local()
+
+def hammer(cache, payers, threads):
+    start, barrier, ok = time.perf_counter(), threading.Barrier(threads * len(payers)), []
+
+    def worker(payer, n):
+        context.request_id = f"{payer}-{n}"
+        barrier.wait()  # everyone asks at the same moment
+        cache.get(payer)
+        time.sleep(0.01)
+        ok.append(context.request_id == f"{payer}-{n}")
+
+    ts = [threading.Thread(target=worker, args=(p, n)) for p in payers for n in range(threads)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    return {"seconds": time.perf_counter() - start, "ids_ok": all(ok) and len(ok) == len(ts)}
+
+cache = FeeScheduleCache(load=slow_load)
+r = hammer(cache, payers=["Medicare", "Aetna"], threads=10)
+print(dict(loads), r)
+assert loads == {"Medicare": 1, "Aetna": 1} and r["seconds"] < 0.35 and r["ids_ok"]
+```
+
+Output:
+
+```text
+{'Aetna': 1, 'Medicare': 1} {'seconds': 0.12506330001633614, 'ids_ok': True}
 ```

@@ -212,3 +212,92 @@ queue. Use an Event and `queue.get(timeout=...)`.
 
 Implement a lazily-initialised, thread-safe singleton `ConfigRegistry.instance()` with double-checked locking; create it from 10 threads at once and
 show `__init__` ran exactly once.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### THR-E01 · Contention and race conditions (prove the race, then fix it)
+
+A ward bed counter is updated by many threads with `beds -= 1`. Make the race **visible and reproducible**: write
+`unsafe_admit()` that reads the count, calls `time.sleep(0)` (forcing a thread switch) and writes it back, run 8 threads x
+200 admissions and show beds go missing. Then fix it three ways and prove each is correct: a `threading.Lock`, a
+`queue.Queue` of bed tokens, and `itertools.count` (atomic `next()` in CPython). Report the final counts.
+
+Acceptance checks:
+
+```python
+r = race_demo(threads=8, per_thread=200, beds=5000)
+assert r["unsafe"] > 5000 - 8 * 200          # some decrements were lost
+assert r["lock"] == r["queue"] == r["counter"] == 5000 - 8 * 200
+```
+
+### THR-E02 · Thread communication (worker pool with Queue, results and errors)
+
+Without `concurrent.futures`, build a `WorkerPool(n)` from `threading.Thread` + `queue.Queue`: `submit(fn, *args)`
+returns a ticket number, workers put `(ticket, result)` or `(ticket, exception)` on a results queue, `shutdown()` sends
+one sentinel per worker and joins them, and `results()` returns results ordered by ticket, re-raising nothing but
+returning exceptions as values. Price every claim with 4 workers, where `price(claim)` returns `(claim_id, billed - paid)` rounded to cents and
+raises `ValueError` when `billed` is missing.
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS
+pool = WorkerPool(4)
+tickets = [pool.submit(price, c) for c in CLAIMS + [{"claim_id": "BAD"}]]
+pool.shutdown()
+res = pool.results()
+assert len(res) == 9 and res[0] == ("C-5001", 36.0) and isinstance(res[-1], ValueError)
+assert pool.alive() == 0
+```
+
+### THR-E03 · Locks and semaphores (deadlock and lock ordering)
+
+Two threads transfer patients between wards, each locking the source ward then the destination. Thread A moves ICU->ER
+while thread B moves ER->ICU at the same time: a classic **deadlock**. Reproduce it safely (use
+`lock.acquire(timeout=0.5)` so the demo cannot hang, and report that a deadlock was detected), then fix it by always
+acquiring locks in a global order (sorted by ward name) and show 1,000 random transfers finish with the total patient
+count unchanged.
+
+Acceptance checks:
+
+```python
+assert deadlock_demo() == "deadlock detected"
+totals = ordered_transfers(1000)
+assert totals["before"] == totals["after"] == 30 and totals["errors"] == 0
+```
+
+### THR-E04 · The GIL (threads vs processes for CPU and I/O work)
+
+Measure the GIL's effect. CPU task: count primes below 60,000 (pure Python) 4 times. I/O task: 4 simulated network
+calls (`time.sleep(0.2)`). Run each sequentially, with 4 threads and with 4 processes (`ProcessPoolExecutor`), and
+report the times. Assert what the GIL predicts: threads speed up I/O but **not** CPU work; processes speed up CPU work.
+(Process start-up costs time, so use a CPU task big enough. If Python runs free-threaded, report it with
+`sys._is_gil_enabled()` and skip the CPU-thread assertion.)
+
+Acceptance checks:
+
+```python
+t = gil_benchmark()
+assert t["io"]["threads"] < t["io"]["sequential"] / 2
+assert t["cpu"]["processes"] < t["cpu"]["sequential"] * 0.8
+assert not t["gil"] or t["cpu"]["threads"] > t["cpu"]["sequential"] * 0.7
+```
+
+### THR-E05 · Thread-safe caching (double-checked loading and thread-local state)
+
+Many request threads ask for the same payer fee schedule. Loading it is slow (0.1 s) and must happen **once per payer**
+even if 10 threads ask at the same moment. Write `FeeScheduleCache.get(payer)` with a per-key lock (a dict of locks
+guarded by one lock) and double-checked loading, so different payers load in parallel but the same payer loads once.
+Also keep a per-thread request id in `threading.local()` and prove threads never see each other's id.
+`slow_load(payer)` sleeps 0.1 s and counts calls in a `Counter` named `loads`; `hammer(cache, payers, threads)` starts
+`threads` threads per payer behind a `Barrier` and returns the elapsed seconds and whether every thread kept its id.
+
+Acceptance checks:
+
+```python
+cache = FeeScheduleCache(load=slow_load)
+r = hammer(cache, payers=["Medicare", "Aetna"], threads=10)
+assert loads == {"Medicare": 1, "Aetna": 1} and r["seconds"] < 0.35 and r["ids_ok"]
+```

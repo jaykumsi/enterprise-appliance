@@ -237,3 +237,101 @@ instead of the standard library when the current folder is first on `sys.path`. 
 
 Write a function `public_api(package)` that walks a package (recursively, `pkgutil.walk_packages`), imports every module and
 returns `{module: [public callables]}` (respecting `__all__` when present). Use it on a small package you create.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### PKG-E01 · Package folders with __init__.py (public API)
+
+Create a package `amerimed_billing/` with private modules `_rules.py` (rate tables) and `_calc.py` (calculations),
+and an `__init__.py` that re-exports only `allowed_amount` and `copay`, defines `__all__`, and exposes
+`__version__ = "1.2.0"`. Callers must never import from the private modules. Show that `from amerimed_billing import *`
+brings in exactly the public names, and that `dir()` of the package contains the private modules too (underscore
+means "private by convention", not enforced).
+
+Acceptance checks:
+
+```python
+import amerimed_billing as ab
+assert ab.__all__ == ["allowed_amount", "copay"] and ab.__version__ == "1.2.0"
+assert ab.allowed_amount("Medicare", 180.0) == 144.0 and ab.copay("Aetna", 150.0) == 15.0
+ns = {}
+exec("from amerimed_billing import *", ns)
+assert sorted(k for k in ns if not k.startswith("__")) == ["allowed_amount", "copay"]
+assert "_rules" in dir(ab)
+```
+
+### PKG-E02 · Sub-packages and relative imports
+
+Create `clinic/` with sub-packages `clinic/core/` (`models.py` with a `Patient` dataclass) and `clinic/reports/`
+(`summary.py` that uses `from ..core.models import Patient` and `from . import formatting`). Running `summary.py`
+directly as a script fails with "attempted relative import with no known parent package"; show that, and show that
+`python -m clinic.reports.summary` works (run both with `subprocess` and capture the output).
+
+Acceptance checks:
+
+```python
+# printed by your answer:
+# script run fails: ImportError ... no known parent package
+# module run prints: Maria Lopez (TX)
+```
+
+### PKG-E03 · main() and if __name__ == "__main__" (testable scripts)
+
+Write a script `claims_report.py` whose `main(argv=None) -> int` parses `--status` and `--min-billed`, prints matching
+CLAIMS ids and returns an exit code: 0 when something matched, 1 when nothing matched, 2 for a bad argument. The
+module must do **nothing** on import (no printing). Test it three ways: import it and call `main([...])` directly,
+run it with `subprocess` and check `returncode`, and prove importing it prints nothing.
+
+Acceptance checks:
+
+```python
+import subprocess, sys
+import claims_report
+assert claims_report.main(["--status", "Paid", "--min-billed", "1000"]) == 0      # prints C-5002, C-5007
+assert claims_report.main(["--status", "Denied", "--min-billed", "5000"]) == 1
+r = subprocess.run([sys.executable, "claims_report.py", "--status", "Bogus"], capture_output=True, text=True)
+assert r.returncode == 2
+```
+
+### PKG-E04 · __all__ in __init__.py (lazy loading)
+
+A package `analytics/` has a slow sub-module `heavy.py` (simulate the cost by appending to a module-level `LOADED`
+list when it is imported). Make `analytics.heavy` load **only when first used** with a module-level `__getattr__`
+in `__init__.py` (PEP 562), keep `__all__ = ["quick", "heavy"]` and make `dir(analytics)` list `heavy` even before it is
+loaded (module-level `__dir__`).
+
+Acceptance checks:
+
+```python
+import sys
+import analytics
+assert "analytics.heavy" not in sys.modules and "heavy" in dir(analytics)
+assert analytics.quick() == "quick"
+assert analytics.heavy.run() == "heavy result"
+assert "analytics.heavy" in sys.modules
+try:
+    analytics.missing; raise AssertionError
+except AttributeError:
+    pass
+```
+
+### PKG-E05 · Packaging a module folder (pyproject and entry point)
+
+Turn a module folder into an installable package. Create `src/amerimed_tools/__init__.py` and `cli.py` (with
+`main()` printing the number of patients), and a `pyproject.toml` using the setuptools build backend that declares the
+package, a dependency-free install and a console script `amerimed-count = "amerimed_tools.cli:main"`. Then **verify**
+the pyproject with `tomllib`: name, version, `requires-python >= 3.10` and the script entry. (Installing it is left to
+the student: `pip install -e .`.)
+
+Acceptance checks:
+
+```python
+import tomllib
+from pathlib import Path
+cfg = tomllib.loads(Path("pyproject.toml").read_text())
+assert cfg["project"]["name"] == "amerimed-tools" and cfg["project"]["requires-python"] == ">=3.10"
+assert cfg["project"]["scripts"]["amerimed-count"] == "amerimed_tools.cli:main"
+assert cfg["build-system"]["build-backend"] == "setuptools.build_meta"
+```

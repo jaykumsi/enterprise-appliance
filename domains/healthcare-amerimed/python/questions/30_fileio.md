@@ -210,3 +210,133 @@ resume. Simulate a crash at line 250 and resume, proving no line is processed tw
 
 Handle common file errors robustly in `read_report(path)`: missing file, a directory instead of a file, a permission error (simulate with
 a stub `open` that raises PermissionError) and a decoding error (invalid UTF-8). Return a clear message for each.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### FILE-E01 · Write and rename files (atomic writes)
+
+A crash in the middle of `open(path, "w")` leaves a half-written census file. Write `atomic_write(path, text)` that
+writes to a temporary file in the **same folder** (`tempfile.NamedTemporaryFile(delete=False, dir=...)`), flushes and
+`os.fsync`s it, then replaces the target with `os.replace` (atomic on the same file system). If writing fails, the old
+file must be untouched and the temp file removed. Simulate a failure with a text object whose `__str__` raises halfway.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+atomic_write("census.txt", "ICU 2\nER 1\n")
+assert Path("census.txt").read_text() == "ICU 2\nER 1\n"
+try:
+    atomic_write("census.txt", Exploding())
+except RuntimeError:
+    pass
+assert Path("census.txt").read_text() == "ICU 2\nER 1\n"
+assert [p.name for p in Path(".").iterdir() if p.name.startswith("census")] == ["census.txt"]
+```
+
+### FILE-E02 · Read line by line (tail and log rotation)
+
+Write `tail(path, n)` that returns the last `n` lines of a large log **without reading the whole file**: seek to the
+end in binary mode and read backwards in blocks until enough newlines are found. Then write `rotate(path, keep=3)` that
+renames `app.log` -> `app.log.1` -> `app.log.2` ... keeping at most `keep` old files (the oldest is deleted). Create a
+200,000-line log to test `tail`.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+with open("app.log", "w") as f:
+    for i in range(200_000):
+        f.write(f"line {i}\n")
+assert tail("app.log", 3) == ["line 199997", "line 199998", "line 199999"]
+assert tail("app.log", 0) == []
+for i in range(5):
+    Path("app.log").write_text(f"run {i}\n"); rotate("app.log", keep=3)
+assert sorted(p.name for p in Path(".").glob("app.log*")) == ["app.log.1", "app.log.2", "app.log.3"]
+assert Path("app.log.1").read_text() == "run 4\n" and Path("app.log.3").read_text() == "run 2\n"
+```
+
+### FILE-E03 · List files and folders recursively (a folder report)
+
+Write `folder_report(root)` that walks a directory tree with `pathlib.Path.rglob` (or `os.walk`) and returns:
+total files, total bytes, bytes per extension (sorted by size, largest first), the 3 largest files as relative POSIX
+paths, empty folders, and duplicate files (same size **and** same SHA-256 hash). Skip hidden files and folders
+(names starting with `.`). Build a test tree of AmeriMed export folders first.
+
+Acceptance checks:
+
+```python
+build_tree()          # see the answer for the exact files
+r = folder_report("exports")
+assert r["files"] == 6 and r["bytes"] == 3000 + 1200 + 1200 + 400 + 150 + 50
+assert r["by_ext"] == [(".csv", 3150), (".json", 2800), (".txt", 50)]
+assert r["largest"][0] == "2024/01/claims.csv"
+assert r["empty_dirs"] == ["2024/03"]
+assert r["duplicates"] == [["2024/01/patients.json", "2024/02/patients_copy.json"]]
+```
+
+Use this tree (create it from your code):
+
+```text
+exports/2024/01/claims.csv          3000 bytes of "a"
+exports/2024/01/patients.json       1200 bytes of "b"
+exports/2024/02/patients_copy.json  1200 bytes of "b"   (duplicate)
+exports/2024/02/vitals.json          400 bytes of "c"
+exports/2024/02/notes.csv            150 bytes of "d"
+exports/readme.txt                    50 bytes of "e"
+exports/2024/03/                    (empty folder)
+exports/.cache/tmp.bin               999 bytes (hidden: ignored)
+```
+
+### FILE-E04 · Read and write (in-place update with r+ and seek)
+
+A fixed-width bed file has one 20-byte record per bed: ward (6, left-aligned), bed (3 digits), patient id (4, right-aligned), a space, status (5,
+left-aligned) and `\n`, for example `ICU   001 101 OCC  \n`. Write `update_bed(path, ward, bed, patient, status)` that finds the record, seeks to it and
+overwrites **only that record** in place (`"r+b"` mode, `seek`, `write`), without rewriting the file. Raise `KeyError` if
+the bed does not exist and `ValueError` if a field is too long. Prove the file size and the other records are
+unchanged.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+make_beds("beds.dat")
+before = Path("beds.dat").read_bytes()
+update_bed("beds.dat", "ER", 2, 104, "OCC")
+after = Path("beds.dat").read_bytes()
+assert len(after) == len(before) == 6 * 20
+assert after[20 * 4:20 * 5] == b"ER    002 104 OCC  \n"
+assert after[:80] == before[:80] and after[100:] == before[100:]
+for bad in (lambda: update_bed("beds.dat", "ER", 9, 1, "OCC"), lambda: update_bed("beds.dat", "ER", 1, 1, "OCCUPIED")):
+    try:
+        bad(); raise AssertionError
+    except (KeyError, ValueError):
+        pass
+```
+
+`make_beds` writes beds ICU 001-003 and ER 001-003 in that order, all `FREE` with patient `-`.
+
+### FILE-E05 · Create, change and remove directories (safe cleanup)
+
+Write `archive_month(root, month, archive_root)` that moves every file under `root/<month>/` (e.g. `2024-01`) into
+`archive_root/<year>/<month>/`, keeping sub-folder structure, refusing to overwrite an existing archived file (raise
+`FileExistsError` **before** moving anything), then removes the now-empty source folders bottom-up. Guard against
+path traversal: a `month` like `"../etc"` must raise `ValueError`. Return the list of moved relative paths.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+for name in ["data/2024-01/claims.csv", "data/2024-01/er/vitals.csv", "data/2024-02/claims.csv"]:
+    Path(name).parent.mkdir(parents=True, exist_ok=True); Path(name).write_text(name)
+moved = archive_month("data", "2024-01", "archive")
+assert moved == ["claims.csv", "er/vitals.csv"]
+assert Path("archive/2024/2024-01/er/vitals.csv").read_text() == "data/2024-01/er/vitals.csv"
+assert not Path("data/2024-01").exists() and Path("data/2024-02/claims.csv").exists()
+try:
+    archive_month("data", "../etc", "archive"); raise AssertionError
+except ValueError:
+    pass
+```

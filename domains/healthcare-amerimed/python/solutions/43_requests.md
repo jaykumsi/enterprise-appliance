@@ -291,7 +291,7 @@ Output:
 
 ```text
 ----------------------------------------
-Exception occurred during processing of request from ('127.0.0.1', 49843)
+Exception occurred during processing of request from ('127.0.0.1', 60885)
 Traceback (most recent call last):
   File "C:\Python314\Lib\socketserver.py", line 697, in process_request_thread
     self.finish_request(request, client_address)
@@ -596,7 +596,7 @@ Output:
 ```text
 [109, 110, 111] 3
 ----------------------------------------
-Exception occurred during processing of request from ('127.0.0.1', 60233)
+Exception occurred during processing of request from ('127.0.0.1', 49830)
 Traceback (most recent call last):
   File "C:\Python314\Lib\socketserver.py", line 697, in process_request_thread
     self.finish_request(request, client_address)
@@ -912,7 +912,7 @@ Output:
 ```text
 [0.0, 0.0, 0.0, 0.0, 0.0, 0.07, 0.0]
 ----------------------------------------
-Exception occurred during processing of request from ('127.0.0.1', 52635)
+Exception occurred during processing of request from ('127.0.0.1', 49864)
 Traceback (most recent call last):
   File "C:\Python314\Lib\socketserver.py", line 697, in process_request_thread
     self.finish_request(request, client_address)
@@ -1051,7 +1051,7 @@ server.shutdown()
 Output:
 
 ```text
-{'updated': [], 'unchanged': ['101', '104'], 'not found': ['999']}
+{'updated': [('104', ['email'])], 'unchanged': ['101'], 'not found': ['999']}
 ```
 
 ### HTTP-A06 · Async alternative
@@ -1386,4 +1386,437 @@ Output:
 
 ```text
 [('create', 201, 109), ('search', 200), ('update', 200), ('claims', 200, 0), ('delete', 204)]
+```
+
+## Expert
+
+### HTTP-E01 · Sessions (a typed API client with errors and pagination)
+
+Write an `AmeriMedClient(base_url, token=None, timeout=5)` that wraps one `requests.Session`: sets the
+`Authorization` header when a token is given, applies a default timeout to **every** request, maps error responses to
+exceptions (`NotFound`, `Unauthorized`, and `ApiError(status, body)` for anything else >= 400), and offers
+`patient(pid)`, `claims(status=None)` and a generator `iter_patients(per_page=2, **filters)` that follows the API's
+`next` links. Use it as a context manager that closes the session.
+
+Acceptance checks:
+
+```python
+base, server = start_api()
+with AmeriMedClient(base) as api:
+    assert [p["patient_id"] for p in api.iter_patients(state="TX")] == [101, 105]
+    assert len(list(api.iter_patients(per_page=3))) == 8 and api.pages_fetched == 4
+    try:
+        api.patient(999); raise AssertionError
+    except NotFound:
+        pass
+    try:
+        api.claims(); raise AssertionError
+    except Unauthorized:
+        pass
+with AmeriMedClient(base, token="amerimed-token") as api:
+    assert [c["claim_id"] for c in api.claims(status="Denied")] == ["C-5003", "C-5008"]
+server.shutdown()
+```
+
+```python
+import requests
+
+class ApiError(Exception):
+    def __init__(self, status, body):
+        super().__init__(f"HTTP {status}: {body}")
+        self.status, self.body = status, body
+
+class NotFound(ApiError):
+    pass
+
+class Unauthorized(ApiError):
+    pass
+
+class AmeriMedClient:
+    def __init__(self, base_url, token=None, timeout=5):
+        self.base, self.timeout = base_url.rstrip("/"), timeout
+        self.session = requests.Session()
+        self.session.headers["Accept"] = "application/json"
+        if token:
+            self.session.headers["Authorization"] = f"Bearer {token}"
+        self.pages_fetched = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.session.close()
+
+    def _get(self, path, **params):
+        r = self.session.get(self.base + path, params=params or None, timeout=self.timeout)
+        if r.status_code >= 400:
+            body = r.json() if r.content else None
+            cls = {404: NotFound, 401: Unauthorized}.get(r.status_code, ApiError)
+            raise cls(r.status_code, body)
+        return r.json()
+
+    def patient(self, pid):
+        return self._get(f"/patients/{pid}")
+
+    def claims(self, status=None):
+        return self._get("/claims", **({"status": status} if status else {}))
+
+    def iter_patients(self, per_page=2, **filters):
+        page = self._get("/patients", page=1, per_page=per_page, **filters)
+        while True:
+            self.pages_fetched += 1
+            yield from page["data"]
+            if not page["next"]:
+                return
+            page = self._get(page["next"])
+
+base, server = start_api()
+try:
+    with AmeriMedClient(base) as api:
+        assert [p["patient_id"] for p in api.iter_patients(state="TX")] == [101, 105]
+        assert len(list(api.iter_patients(per_page=3))) == 8 and api.pages_fetched == 4  # 1 + 3 pages
+        try:
+            api.patient(999)
+            raise AssertionError
+        except NotFound as e:
+            print("NotFound:", e)
+        try:
+            api.claims()
+            raise AssertionError
+        except Unauthorized as e:
+            print("Unauthorized:", e)
+    with AmeriMedClient(base, token="amerimed-token") as api:
+        denied = [c["claim_id"] for c in api.claims(status="Denied")]
+        print(denied)
+        assert denied == ["C-5003", "C-5008"]
+finally:
+    server.shutdown()
+```
+
+Output:
+
+```text
+NotFound: HTTP 404: {'error': 'patient not found'}
+Unauthorized: HTTP 401: {'error': 'missing or invalid token'}
+['C-5003', 'C-5008']
+```
+
+### HTTP-E02 · Retries (urllib3 Retry on an HTTPAdapter)
+
+Mount an `HTTPAdapter` with `urllib3.util.Retry` on a session so that GET requests to `/flaky` (which fails with 503
+twice, then succeeds) are retried automatically: `total=3`, `status_forcelist=[502, 503, 504]`, a small
+`backoff_factor`, `respect_retry_after_header=True`, and `allowed_methods` limited to idempotent methods. Prove that the
+call succeeds on the 3rd attempt, that with `total=1` it raises `requests.exceptions.RetryError`, and explain in a
+comment why POST must not be retried blindly.
+
+Acceptance checks:
+
+```python
+import requests
+base, server = start_api()
+s = retrying_session(total=3)
+r = s.get(base + "/flaky", timeout=5)
+assert r.status_code == 200 and r.json()["attempt"] == 3
+try:
+    retrying_session(total=1).get(base + "/flaky", timeout=5); raise AssertionError
+except requests.exceptions.RetryError:
+    pass
+server.shutdown()
+```
+
+```python
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util import Retry
+
+def retrying_session(total=3):
+    retry = Retry(total=total, status_forcelist=[502, 503, 504], backoff_factor=0.05,
+                  respect_retry_after_header=True,
+                  # POST is not idempotent: retrying it could create two patients or charge twice
+                  allowed_methods=frozenset({"GET", "HEAD", "PUT", "DELETE", "OPTIONS"}))
+    s = requests.Session()
+    adapter = HTTPAdapter(max_retries=retry)
+    s.mount("http://", adapter)
+    s.mount("https://", adapter)
+    return s
+
+base, server = start_api()
+try:
+    s = retrying_session(total=3)
+    r = s.get(base + "/flaky", timeout=5)
+    print(r.status_code, r.json())
+    assert r.status_code == 200 and r.json()["attempt"] == 3
+    try:
+        retrying_session(total=1).get(base + "/flaky", timeout=5)
+        raise AssertionError
+    except requests.exceptions.RetryError as e:
+        print("RetryError:", type(e).__name__)
+finally:
+    server.shutdown()
+```
+
+Output:
+
+```text
+200 {'ok': True, 'attempt': 3}
+RetryError: RetryError
+```
+
+### HTTP-E03 · Timeouts (connect vs read, and concurrent requests)
+
+Fetch 6 slow resources (`/slow?seconds=0.4`) **concurrently** with a `ThreadPoolExecutor(max_workers=6)`, giving each
+thread its **own** `Session` (sessions are not guaranteed thread-safe; use `threading.local`). Prove the total time is
+well under the sequential time. Then show the difference between the connect and read timeout with
+`timeout=(3.05, 0.2)` on `/slow?seconds=1`: it raises `requests.exceptions.ReadTimeout`, which you catch and report
+along with how long the call actually took.
+
+Acceptance checks:
+
+```python
+base, server = start_api()
+elapsed, results = fetch_all(base, 6, 0.4)
+assert results == [{"ok": True}] * 6 and elapsed < 6 * 0.4 / 2
+kind, took = slow_call(base)
+assert kind == "ReadTimeout" and took < 0.9
+server.shutdown()
+```
+
+```python
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+import requests
+
+local = threading.local()
+
+def session():
+    if not hasattr(local, "session"):
+        local.session = requests.Session()
+    return local.session
+
+def fetch_all(base, n, seconds):
+    def one(_):
+        return session().get(f"{base}/slow", params={"seconds": seconds}, timeout=5).json()
+    start = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=n) as pool:
+        results = list(pool.map(one, range(n)))
+    return time.perf_counter() - start, results
+
+def slow_call(base):
+    start = time.perf_counter()
+    try:
+        requests.get(f"{base}/slow", params={"seconds": 1}, timeout=(3.05, 0.2))
+        return "ok", time.perf_counter() - start
+    except requests.exceptions.ReadTimeout:
+        return "ReadTimeout", time.perf_counter() - start
+
+base, server = start_api()
+try:
+    elapsed, results = fetch_all(base, 6, 0.4)
+    print(f"6 x 0.4 s concurrently took {elapsed:.2f} s")
+    assert results == [{"ok": True}] * 6 and elapsed < 6 * 0.4 / 2
+    kind, took = slow_call(base)
+    print(kind, f"after {took:.2f} s")
+    assert kind == "ReadTimeout" and took < 0.9
+finally:
+    server.shutdown()
+```
+
+Output:
+
+```text
+6 x 0.4 s concurrently took 0.42 s
+ReadTimeout after 0.21 s
+```
+
+### HTTP-E04 · POST, PUT, PATCH and DELETE (synchronising a local list with the API)
+
+Write `sync(api_base, desired)` that makes the API's patients match a desired list with the **fewest** calls:
+POST patients that are new (no `patient_id`), PATCH only the fields that changed, DELETE patients that are no longer
+wanted, and leave unchanged ones alone. Read the current state with pagination. Return the list of calls made
+(`(method, path)`), then re-read the API and prove it now equals `desired` (ignoring the new ids) with a helper `current(base) -> {patient_id: patient}`.
+
+Acceptance checks:
+
+```python
+from amerimed import PATIENTS
+base, server = start_api()
+desired = [dict(p) for p in PATIENTS if p["patient_id"] not in (106, 108)]
+desired[0]["phone"] = "512-555-9999"
+desired.append({"name": "Grace Hopper", "dob": "1906-12-09", "state": "NY"})
+calls = sync(base, desired)
+assert sorted(calls) == [("DELETE", "/patients/106"), ("DELETE", "/patients/108"), ("PATCH", "/patients/101"), ("POST", "/patients")]
+after = current(base)
+assert len(after) == 7 and after[101]["phone"] == "512-555-9999" and any(p["name"] == "Grace Hopper" for p in after.values())
+server.shutdown()
+```
+
+```python
+import requests
+from amerimed import PATIENTS
+
+def current(base):
+    out, url = {}, f"{base}/patients?per_page=3"
+    while url:
+        page = requests.get(url, timeout=5).json()
+        out.update({p["patient_id"]: p for p in page["data"]})
+        url = base + page["next"] if page["next"] else None
+    return out
+
+def sync(base, desired):
+    now, calls = current(base), []
+    wanted_ids = {d["patient_id"] for d in desired if "patient_id" in d}
+    with requests.Session() as s:
+        for d in desired:
+            if "patient_id" not in d:
+                s.post(f"{base}/patients", json=d, timeout=5).raise_for_status()
+                calls.append(("POST", "/patients"))
+                continue
+            changes = {k: v for k, v in d.items() if now[d["patient_id"]].get(k) != v}
+            if changes:
+                s.patch(f"{base}/patients/{d['patient_id']}", json=changes, timeout=5).raise_for_status()
+                calls.append(("PATCH", f"/patients/{d['patient_id']}"))
+        for pid in sorted(now.keys() - wanted_ids):
+            s.delete(f"{base}/patients/{pid}", timeout=5).raise_for_status()
+            calls.append(("DELETE", f"/patients/{pid}"))
+    return calls
+
+base, server = start_api()
+try:
+    desired = [dict(p) for p in PATIENTS if p["patient_id"] not in (106, 108)]
+    desired[0]["phone"] = "512-555-9999"
+    desired.append({"name": "Grace Hopper", "dob": "1906-12-09", "state": "NY"})
+    calls = sync(base, desired)
+    print(calls)
+    assert sorted(calls) == [("DELETE", "/patients/106"), ("DELETE", "/patients/108"),
+                             ("PATCH", "/patients/101"), ("POST", "/patients")]
+    after = current(base)
+    assert len(after) == 7 and after[101]["phone"] == "512-555-9999"
+    assert any(p["name"] == "Grace Hopper" for p in after.values())
+    assert sync(base, list(after.values())) == []  # already in sync: no calls
+finally:
+    server.shutdown()
+```
+
+Output:
+
+```text
+[('PATCH', '/patients/101'), ('POST', '/patients'), ('DELETE', '/patients/106'), ('DELETE', '/patients/108')]
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 52607)
+Traceback (most recent call last):
+  File "C:\Python314\Lib\socketserver.py", line 697, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python314\Lib\socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Python314\Lib\socketserver.py", line 766, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "C:\Python314\Lib\http\server.py", line 500, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "C:\Python314\Lib\http\server.py", line 488, in handle_one_request
+    method()
+    ~~~~~~^^
+  File "C:\Code\python-assignments\solutions\43_requests.py", line 64, in do_GET
+    return self.send(200, {"ok": True})
+           ~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+  File "C:\Code\python-assignments\solutions\43_requests.py", line 35, in send
+    self.wfile.write(data)
+    ~~~~~~~~~~~~~~~~^^^^^^
+  File "C:\Python314\Lib\socketserver.py", line 845, in write
+    self._sock.sendall(b)
+    ~~~~~~~~~~~~~~~~~~^^^
+ConnectionAbortedError: [WinError 10053] An established connection was aborted by the software in your host machine
+----------------------------------------
+```
+
+### HTTP-E05 · Testing HTTP code (a fake transport adapter)
+
+Unit tests must not hit real payer APIs. Write a `FakeAdapter(requests.adapters.BaseAdapter)` that returns canned
+responses keyed by `(method, url_path)`, records every request (method, URL, headers, JSON body) and can simulate a
+`ConnectionError`. Write `fake_session(routes) -> (session, adapter)` that mounts it on a
+session for `https://payer.example/` (with an `X-Api-Key: test-key` header) and test an `check_eligibility(session,
+patient)` function that POSTs `{"member_id", "dob"}`, returns `"active"`/`"inactive"`, and returns `"unknown"` on
+connection errors or 5xx responses.
+
+Acceptance checks:
+
+```python
+from amerimed import PATIENTS
+s, fake = fake_session({("POST", "/eligibility"): (200, {"status": "active"})})
+assert check_eligibility(s, PATIENTS[0]) == "active"
+assert fake.requests[0]["json"] == {"member_id": "AM-101", "dob": "1984-03-12"}
+assert fake.requests[0]["headers"]["X-Api-Key"] == "test-key"
+s2, _ = fake_session({("POST", "/eligibility"): (503, {"error": "down"})})
+assert check_eligibility(s2, PATIENTS[0]) == "unknown"
+s3, _ = fake_session({("POST", "/eligibility"): ConnectionError("no route")})
+assert check_eligibility(s3, PATIENTS[0]) == "unknown"
+```
+
+```python
+import json
+from urllib.parse import urlparse
+import requests
+from requests.adapters import BaseAdapter
+from requests.models import Response
+from amerimed import PATIENTS
+
+class FakeAdapter(BaseAdapter):
+    def __init__(self, routes):
+        super().__init__()
+        self.routes, self.requests = routes, []
+
+    def send(self, request, **kwargs):
+        body = json.loads(request.body) if request.body else None
+        self.requests.append({"method": request.method, "url": request.url,
+                              "headers": dict(request.headers), "json": body})
+        outcome = self.routes.get((request.method, urlparse(request.url).path))
+        if isinstance(outcome, Exception):
+            raise requests.exceptions.ConnectionError(str(outcome), request=request)
+        status, payload = outcome or (404, {"error": "no fake route"})
+        resp = Response()
+        resp.status_code, resp.request, resp.url = status, request, request.url
+        resp._content = json.dumps(payload).encode()
+        resp.headers["Content-Type"] = "application/json"
+        return resp
+
+    def close(self):
+        pass
+
+def fake_session(routes):
+    s = requests.Session()
+    s.headers["X-Api-Key"] = "test-key"
+    fake = FakeAdapter(routes)
+    s.mount("https://payer.example/", fake)
+    return s, fake
+
+def check_eligibility(session, patient):
+    try:
+        r = session.post("https://payer.example/eligibility", timeout=5,
+                         json={"member_id": f"AM-{patient['patient_id']}", "dob": patient["dob"]})
+    except requests.exceptions.ConnectionError:
+        return "unknown"
+    if r.status_code >= 500:
+        return "unknown"
+    r.raise_for_status()
+    return "active" if r.json()["status"] == "active" else "inactive"
+
+s, fake = fake_session({("POST", "/eligibility"): (200, {"status": "active"})})
+assert check_eligibility(s, PATIENTS[0]) == "active"
+print(fake.requests[0])
+assert fake.requests[0]["json"] == {"member_id": "AM-101", "dob": "1984-03-12"}
+assert fake.requests[0]["headers"]["X-Api-Key"] == "test-key"
+s2, _ = fake_session({("POST", "/eligibility"): (503, {"error": "down"})})
+assert check_eligibility(s2, PATIENTS[0]) == "unknown"
+s3, _ = fake_session({("POST", "/eligibility"): ConnectionError("no route")})
+assert check_eligibility(s3, PATIENTS[0]) == "unknown"
+```
+
+Output:
+
+```text
+{'method': 'POST', 'url': 'https://payer.example/eligibility', 'headers': {'User-Agent': 'python-requests/2.34.2', 'Accept-Encoding': 'gzip, deflate, zstd', 'Accept': '*/*', 'Connection': 'keep-alive', 'X-Api-Key': 'test-key', 'Content-Length': '44', 'Content-Type': 'application/json'}, 'json': {'member_id': 'AM-101', 'dob': '1984-03-12'}}
 ```

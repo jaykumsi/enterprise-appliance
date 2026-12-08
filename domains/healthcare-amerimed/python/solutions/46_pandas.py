@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 T = Topic("PD", "46 · pandas (Series and DataFrames)", "python-libraries/pandas",
           "Subtopics (Series and DataFrame versions of each): creation, head/tail, indexing and slicing (boolean indexing), "
@@ -510,3 +510,245 @@ def _():
         total = part if total is None else total.add(part, fill_value=0)
     whole = pd.read_csv("big_claims.csv").groupby("status")["billed"].sum()
     print(np.allclose(total.sort_index(), whole.sort_index()), sorted(total.index))
+
+
+# ---------------- Expert ----------------
+@T.q(E, "Merging (validated joins, orphans and anti-joins)", """
+Build one analysis table `encounters + patients + providers + claims` with `pd.merge`, using `validate=` so a bad key
+relationship raises (`"many_to_one"` for patients/providers, `"one_to_one"` for claims) and `indicator=True` to find
+encounters with no claim. Then: an **anti-join** listing patients with no encounters, a check that inserting a duplicate
+patient row makes the merge raise `pandas.errors.MergeError`, and the unbilled amount (charges with no claim).
+
+Acceptance checks:
+
+```python
+import pandas as pd
+t, unbilled_ids, never_seen, unbilled_amount = build_table()
+assert len(t) == 10 and list(unbilled_ids) == [1008, 1010] and list(never_seen) == [108]
+assert unbilled_amount == 210.0
+assert t.loc[t.encounter_id == 1003, ["name", "provider_name", "status_claim"]].values.tolist() == [["Aisha Khan", "Dr. Laura Kim", "Denied"]]
+try:
+    build_table(extra_patient=True); raise AssertionError
+except pd.errors.MergeError:
+    pass
+```""")
+def _():
+    import pandas as pd
+    from amerimed import CLAIMS, ENCOUNTERS, PATIENTS, PROVIDERS
+
+    def build_table(extra_patient=False):
+        enc, pat = pd.DataFrame(ENCOUNTERS), pd.DataFrame(PATIENTS)
+        prov = pd.DataFrame(PROVIDERS).rename(columns={"name": "provider_name"})
+        clm = pd.DataFrame(CLAIMS)
+        if extra_patient:
+            pat = pd.concat([pat, pat.iloc[[0]]])
+        t = (enc.merge(pat[["patient_id", "name", "insurance"]], on="patient_id", how="left", validate="many_to_one")
+                .merge(prov[["provider_id", "provider_name"]], on="provider_id", how="left", validate="many_to_one")
+                .merge(clm, on="encounter_id", how="left", validate="one_to_one", suffixes=("", "_claim"),
+                       indicator=True))
+        unbilled = t[t["_merge"] == "left_only"]
+        never_seen = pat.loc[~pat["patient_id"].isin(enc["patient_id"]), "patient_id"]
+        return t, unbilled["encounter_id"], never_seen, unbilled["charge"].fillna(0).sum()
+
+    t, unbilled_ids, never_seen, unbilled_amount = build_table()
+    print(t[["encounter_id", "name", "provider_name", "status_claim", "_merge"]].to_string(index=False))
+    assert len(t) == 10 and list(unbilled_ids) == [1008, 1010] and list(never_seen) == [108]
+    assert unbilled_amount == 210.0
+    assert t.loc[t.encounter_id == 1003, ["name", "provider_name", "status_claim"]].values.tolist() == [
+        ["Aisha Khan", "Dr. Laura Kim", "Denied"]]
+    try:
+        build_table(extra_patient=True)
+        raise AssertionError
+    except pd.errors.MergeError as e:
+        print("MergeError:", e)
+
+
+@T.q(E, "Grouping (window functions: shift, diff, rank and cumulative sums)", """
+Using `groupby(...).transform/shift/cumsum/rank` (no Python loops), add these columns to ENCOUNTERS sorted by patient
+and date: `visit_no` (1, 2, ... per patient), `days_since_prev` (NaN for the first visit), `readmit_30` (True when the
+previous visit was within 30 days), `running_charge` per patient (missing charge counts as 0), and `charge_rank_in_type`
+(dense rank of charge within each encounter type, highest = 1, missing charge ranked last).
+
+Acceptance checks:
+
+```python
+df = window_columns()
+r101 = df[df.patient_id == 101]
+assert r101["visit_no"].tolist() == [1, 2] and r101["days_since_prev"].tolist()[1] == 28.0 and r101["readmit_30"].tolist() == [False, True]
+assert r101["running_charge"].tolist() == [180.0, 500.0]
+assert df.set_index("encounter_id").loc[1005, "charge_rank_in_type"] == 1
+assert df.set_index("encounter_id").loc[1010, "charge_rank_in_type"] == 5
+assert int(df["readmit_30"].sum()) == 1
+```""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS
+
+    def window_columns():
+        df = pd.DataFrame(ENCOUNTERS)
+        df["date"] = pd.to_datetime(df["date"])
+        df = df.sort_values(["patient_id", "date"]).reset_index(drop=True)
+        g = df.groupby("patient_id")
+        df["visit_no"] = g.cumcount() + 1
+        df["days_since_prev"] = g["date"].diff().dt.days
+        df["readmit_30"] = df["days_since_prev"].le(30)
+        df["running_charge"] = df["charge"].fillna(0).groupby(df["patient_id"]).cumsum()
+        df["charge_rank_in_type"] = (df.groupby("type")["charge"]
+                                       .rank(method="dense", ascending=False, na_option="bottom").astype(int))
+        return df
+
+    df = window_columns()
+    print(df[["patient_id", "encounter_id", "visit_no", "days_since_prev", "readmit_30", "running_charge",
+              "charge_rank_in_type"]].to_string(index=False))
+    r101 = df[df.patient_id == 101]
+    assert r101["visit_no"].tolist() == [1, 2] and r101["days_since_prev"].tolist()[1] == 28.0
+    assert r101["readmit_30"].tolist() == [False, True]
+    assert r101["running_charge"].tolist() == [180.0, 500.0]
+    assert df.set_index("encounter_id").loc[1005, "charge_rank_in_type"] == 1
+    assert df.set_index("encounter_id").loc[1010, "charge_rank_in_type"] == 5
+    assert int(df["readmit_30"].sum()) == 1
+
+
+@T.q(E, "Reshaping (pivot_table with margins, melt and MultiIndex)", """
+Produce a provider x month revenue report with `pivot_table`: rows = provider name, columns = month (`2024-01` ..
+`2024-03`), values = charge summed, missing cells 0, with an `All` row and column (`margins=True`). Then reverse it with
+`melt`/`stack` back to long format (excluding the margins) and prove the long table sums to the same total. Finally
+build a two-level column index (`type`, `status`) count table with `pd.crosstab`.
+
+Acceptance checks:
+
+```python
+wide, long, ct = reports()
+assert wide.loc["All", "All"] == 19490.5 and wide.loc["Dr. Priya Nair", "2024-02"] == 320.0
+assert list(wide.columns) == ["2024-01", "2024-02", "2024-03", "All"]
+assert long["charge"].sum() == 19490.5 and len(long) == 12
+assert ct.loc["Dr. Thomas Reed", ("Outpatient", "Open")] == 2
+```""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS, PROVIDERS
+
+    def reports():
+        df = pd.DataFrame(ENCOUNTERS).merge(pd.DataFrame(PROVIDERS)[["provider_id", "name"]], on="provider_id")
+        df["month"] = df["date"].str[:7]
+        wide = pd.pivot_table(df, index="name", columns="month", values="charge", aggfunc="sum", fill_value=0,
+                              margins=True, margins_name="All")
+        wide.columns.name = None
+        long = (wide.drop(index="All", columns="All").reset_index()
+                    .melt(id_vars="name", var_name="month", value_name="charge"))
+        ct = pd.crosstab(df["name"], [df["type"], df["status"]])
+        return wide, long, ct
+
+    wide, long, ct = reports()
+    print(wide.to_string())
+    print(ct.to_string())
+    assert wide.loc["All", "All"] == 19490.5 and wide.loc["Dr. Priya Nair", "2024-02"] == 320.0
+    assert list(wide.columns) == ["2024-01", "2024-02", "2024-03", "All"]
+    assert long["charge"].sum() == 19490.5 and len(long) == 12
+    assert ct.loc["Dr. Thomas Reed", ("Outpatient", "Open")] == 2
+
+
+@T.q(E, "Time series (resampling, gaps and rolling windows)", """
+Turn ENCOUNTERS into a **weekly** revenue series (weeks starting Monday) from the first to the last encounter week,
+filling weeks with no encounters with 0 (`resample("W-MON", label="left", closed="left")`), then add a 4-week rolling
+mean (`min_periods=1`), a cumulative total and the week-over-week change. Also compute the busiest weekday by encounter
+count with `dt.day_name()` (Friday and Monday tie with 3 each: break ties alphabetically).
+
+Acceptance checks:
+
+```python
+import pandas as pd
+w, busiest = weekly()
+assert w.index[0] == pd.Timestamp("2024-01-01") and w.index.freqstr == "W-MON" and len(w) == 13
+assert w.loc["2024-01-08", "revenue"] == 5400.0 and w.loc["2024-01-22", "revenue"] == 0.0
+assert w["cumulative"].iloc[-1] == 19490.5
+assert busiest == "Friday"
+```""")
+def _():
+    import pandas as pd
+    from amerimed import ENCOUNTERS
+
+    def weekly():
+        df = pd.DataFrame(ENCOUNTERS)
+        df["date"] = pd.to_datetime(df["date"])
+        s = df.set_index("date")["charge"].fillna(0)
+        w = s.resample("W-MON", label="left", closed="left").sum().to_frame("revenue")
+        w["rolling_4w"] = w["revenue"].rolling(4, min_periods=1).mean().round(2)
+        w["cumulative"] = w["revenue"].cumsum()
+        w["wow_change"] = w["revenue"].diff()
+        counts = df["date"].dt.day_name().value_counts()
+        busiest = sorted(counts[counts == counts.max()].index)[0]  # idxmax would pick an arbitrary tie
+        return w, busiest
+
+    w, busiest = weekly()
+    print(w.to_string())
+    print("busiest:", busiest)
+    assert w.index[0] == pd.Timestamp("2024-01-01") and w.index.freqstr == "W-MON" and len(w) == 13
+    assert w.loc["2024-01-08", "revenue"] == 5400.0 and w.loc["2024-01-22", "revenue"] == 0.0
+    assert w["cumulative"].iloc[-1] == 19490.5
+    assert busiest == "Friday"
+
+
+@T.q(E, "Performance (vectorisation, categoricals and memory)", """
+Generate 200,000 synthetic claims (`numpy.random.default_rng(0)`: payer from the 4 payers, billed uniform 50-9,000,
+paid = billed x rate where rate depends on payer, status Paid/Denied/Pending with probabilities 0.8/0.1/0.1). Compute a
+`tier` column (`"high"` if billed > 5,000, `"mid"` if > 1,000, else `"low"`) and `patient_share` two ways:
+`DataFrame.apply(axis=1)` and vectorised `numpy.select` / arithmetic. Prove they match, the vectorised version is at least
+20x faster, and converting `payer`, `status` and `tier` to `category` cuts memory use by more than half.
+
+Acceptance checks:
+
+```python
+r = perf_demo(200_000)
+assert r["same"] and r["speedup"] > 20 and r["mem_after"] < r["mem_before"] / 2
+assert r["tiers"] == {"high": r["tiers"]["high"], "mid": r["tiers"]["mid"], "low": r["tiers"]["low"]}
+assert sum(r["tiers"].values()) == 200_000
+```""")
+def _():
+    import time
+    import numpy as np
+    import pandas as pd
+
+    RATES = {"Medicare": 0.80, "Medicaid": 0.70, "Aetna": 0.90, "Cigna": 0.85}
+
+    def make(n):
+        rng = np.random.default_rng(0)
+        payer = rng.choice(list(RATES), n)
+        billed = rng.uniform(50, 9000, n).round(2)
+        status = rng.choice(["Paid", "Denied", "Pending"], n, p=[0.8, 0.1, 0.1])
+        paid = np.where(status == "Paid", (billed * pd.Series(payer).map(RATES).to_numpy()).round(2), 0.0)
+        return pd.DataFrame({"payer": payer, "billed": billed, "paid": paid, "status": status})
+
+    def slow(df):
+        def row(r):
+            tier = "high" if r.billed > 5000 else "mid" if r.billed > 1000 else "low"
+            return pd.Series({"tier": tier, "patient_share": round(r.billed - r.paid, 2)})
+        return df.apply(row, axis=1)
+
+    def fast(df):
+        tier = np.select([df["billed"] > 5000, df["billed"] > 1000], ["high", "mid"], default="low")
+        return pd.DataFrame({"tier": tier, "patient_share": (df["billed"] - df["paid"]).round(2)}, index=df.index)
+
+    def perf_demo(n):
+        df = make(n)
+        sample = df.iloc[:20_000]  # apply() on all rows would take minutes; time it on a slice and scale
+        t0 = time.perf_counter()
+        a = slow(sample)
+        t1 = time.perf_counter()
+        b = fast(df)
+        t2 = time.perf_counter()
+        same = a.equals(b.iloc[:20_000])
+        speedup = ((t1 - t0) * n / len(sample)) / (t2 - t1)
+        full = pd.concat([df, b], axis=1)
+        before = full.memory_usage(deep=True).sum()
+        for col in ("payer", "status", "tier"):
+            full[col] = full[col].astype("category")
+        after = full.memory_usage(deep=True).sum()
+        return {"same": same, "speedup": round(speedup), "mem_before": before, "mem_after": after,
+                "tiers": full["tier"].value_counts().to_dict()}
+
+    r = perf_demo(200_000)
+    print({k: v for k, v in r.items()})
+    assert r["same"] and r["speedup"] > 20 and r["mem_after"] < r["mem_before"] / 2
+    assert r["tiers"] == {"high": r["tiers"]["high"], "mid": r["tiers"]["mid"], "low": r["tiers"]["low"]}
+    assert sum(r["tiers"].values()) == 200_000

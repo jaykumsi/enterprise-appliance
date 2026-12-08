@@ -1473,3 +1473,470 @@ Output:
 ```text
 ran 2, failures 0, errors 0, skipped 0
 ```
+
+## Expert
+
+### UT-E01 · Writing TestCase classes (a full suite for a billing module)
+
+Write a module `billing.py` (create it from your answer) with `patient_share(claim)` and `collection_rate(claims)`,
+and a `unittest` suite that covers: normal values, a Denied claim, paid > billed (must raise `ValueError`), an empty
+list (rate 0.0), rounding to cents, and **every** CLAIMS row via `subTest` with the claim id in the failure message.
+Use `setUpClass` for shared data and `assertAlmostEqual(places=2)` for money. Run the suite programmatically and return
+`(tests_run, failures, errors)`. Then break `billing.py` on purpose and show the suite catches it.
+
+Acceptance checks:
+
+```python
+assert run_suite() == (6, 0, 0)
+break_billing()
+run, failures, errors = run_suite()
+assert run == 6 and failures + errors >= 2
+```
+
+```python
+import importlib
+    import io
+    import os
+    import sys
+    import unittest
+    from pathlib import Path
+
+    sys.path.insert(0, os.getcwd())
+    GOOD = '''def patient_share(claim):
+    if claim["paid"] > claim["billed"]:
+        raise ValueError(f"{claim['claim_id']}: paid exceeds billed")
+    return round(claim["billed"] - claim["paid"], 2)
+
+
+def collection_rate(claims):
+    billed = sum(c["billed"] for c in claims)
+    return round(sum(c["paid"] for c in claims) / billed, 4) if billed else 0.0
+'''
+    Path("billing.py").write_text(GOOD)
+
+    TESTS = '''import unittest
+import billing
+from amerimed import CLAIMS
+
+
+class BillingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.claims = {c["claim_id"]: c for c in CLAIMS}
+
+    def test_paid_claim(self):
+        self.assertAlmostEqual(billing.patient_share(self.claims["C-5001"]), 36.0, places=2)
+
+    def test_denied_claim_patient_owes_everything(self):
+        self.assertEqual(billing.patient_share(self.claims["C-5003"]), 1250.5)
+
+    def test_overpayment_rejected(self):
+        with self.assertRaisesRegex(ValueError, "paid exceeds billed"):
+            billing.patient_share({"claim_id": "X", "billed": 10.0, "paid": 20.0})
+
+    def test_empty_rate(self):
+        self.assertEqual(billing.collection_rate([]), 0.0)
+
+    def test_rounding(self):
+        self.assertEqual(billing.patient_share({"claim_id": "R", "billed": 0.3, "paid": 0.1}), 0.2)
+
+    def test_every_claim(self):
+        for c in CLAIMS:
+            with self.subTest(claim=c["claim_id"]):
+                share = billing.patient_share(c)
+                self.assertGreaterEqual(share, 0)
+                self.assertAlmostEqual(share + c["paid"], c["billed"], places=2)
+'''
+    Path("test_billing.py").write_text(TESTS)
+
+    def run_suite():
+        for name in ("billing", "test_billing"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+        suite = unittest.defaultTestLoader.loadTestsFromName("test_billing")
+        result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
+        return result.testsRun, len(result.failures), len(result.errors)
+
+    def break_billing():
+        Path("billing.py").write_text(GOOD.replace("round(claim[\"billed\"] - claim[\"paid\"], 2)",
+                                                   "claim[\"billed\"] - claim[\"paid\"]")
+                                          .replace("if claim[\"paid\"] > claim[\"billed\"]", "if False"))
+
+    import shutil
+    import amerimed
+    shutil.copy(amerimed.__file__, "amerimed.py")
+    print("good code:", run_suite())
+    assert run_suite() == (6, 0, 0)
+    break_billing()
+    run, failures, errors = run_suite()
+    print("broken code:", (run, failures, errors))
+    assert run == 6 and failures + errors >= 2
+```
+
+Output:
+
+```text
+good code: (6, 0, 0)
+broken code: (6, 2, 0)
+```
+
+### UT-E02 · Mocking with unittest.mock (patch, side_effect and call assertions)
+
+`notify_denials(claims, sender)` emails the billing team about every Denied claim through
+`sender.send(to, subject, body)`, retries once on `ConnectionError`, and logs (via `logging`) any claim it could not
+report. Test it with `unittest.mock`: a `Mock(spec=...)` sender so misspelt methods fail, `side_effect` lists to
+simulate one transient failure and one permanent failure, `assert_has_calls` with exact arguments, and
+`self.assertLogs` to check the error log. Also patch `time.sleep` so the retry does not slow the test.
+
+Acceptance checks:
+
+```python
+result = run_mock_tests()
+assert result.testsRun == 3 and result.wasSuccessful()
+```
+
+```python
+import io
+import logging
+import time
+import unittest
+from unittest import mock
+from amerimed import CLAIMS
+
+log = logging.getLogger("amerimed.notify_e")
+
+class Sender:
+    def send(self, to, subject, body):
+        raise NotImplementedError
+
+def notify_denials(claims, sender, to="billing@amerimed.example"):
+    sent = []
+    for c in claims:
+        if c["status"] != "Denied":
+            continue
+        subject, body = f"Denied: {c['claim_id']}", f"{c['payer']} denied {c['billed']:.2f}"
+        for attempt in (1, 2):
+            try:
+                sender.send(to, subject, body)
+                sent.append(c["claim_id"])
+                break
+            except ConnectionError:
+                if attempt == 2:
+                    log.error("could not report %s", c["claim_id"])
+                else:
+                    time.sleep(1)
+    return sent
+
+class NotifyTests(unittest.TestCase):
+    def setUp(self):
+        self.sender = mock.Mock(spec=Sender)
+
+    def test_sends_one_email_per_denial(self):
+        self.assertEqual(notify_denials(CLAIMS, self.sender), ["C-5003", "C-5008"])
+        self.sender.send.assert_has_calls([
+            mock.call("billing@amerimed.example", "Denied: C-5003", "Cigna denied 1250.50"),
+            mock.call("billing@amerimed.example", "Denied: C-5008", "Aetna denied 980.00")])
+        with self.assertRaises(AttributeError):
+            self.sender.sned  # spec catches typos
+
+    @mock.patch("time.sleep")
+    def test_retries_transient_failure(self, fake_sleep):
+        self.sender.send.side_effect = [ConnectionError("blip"), None, None]
+        self.assertEqual(notify_denials(CLAIMS, self.sender), ["C-5003", "C-5008"])
+        self.assertEqual(self.sender.send.call_count, 3)
+        fake_sleep.assert_called_once_with(1)
+
+    @mock.patch("time.sleep")
+    def test_logs_permanent_failure(self, _):
+        self.sender.send.side_effect = [ConnectionError("down"), ConnectionError("down"), None]
+        with self.assertLogs("amerimed.notify_e", level="ERROR") as cm:
+            self.assertEqual(notify_denials(CLAIMS, self.sender), ["C-5008"])
+        self.assertEqual(cm.output, ["ERROR:amerimed.notify_e:could not report C-5003"])
+
+def run_mock_tests():
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(NotifyTests)
+    return unittest.TextTestRunner(stream=io.StringIO()).run(suite)
+
+result = run_mock_tests()
+print(result)
+assert result.testsRun == 3 and result.wasSuccessful()
+```
+
+Output:
+
+```text
+<unittest.runner.TextTestResult run=3 errors=0 failures=0>
+```
+
+### UT-E03 · Test discovery (a tests/ package with fixtures files and skips)
+
+Create a small project: `amerimed_tools/` (package with `vitals.py` containing `bp_category(s, d)`) and a `tests/`
+package with two test modules, a `tests/data/vitals_cases.csv` file of `(systolic, diastolic, expected)` cases loaded
+relative to the test file (`Path(__file__).parent`), one test **skipped** when `pandas` is missing
+(`@unittest.skipUnless`), and one `expectedFailure` documenting a known bug. Run discovery with
+`python -m unittest discover -s tests -t .` in a subprocess and parse the summary line.
+
+Acceptance checks:
+
+```python
+summary = discover()
+assert summary["ran"] == 4 and summary["ok"] and summary["expected_failures"] == 1
+```
+
+```python
+import re
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    files = {
+        "amerimed_tools/__init__.py": "",
+        "amerimed_tools/vitals.py": '''def bp_category(s, d):
+    if s > 180 or d > 120:
+        return "Crisis"
+    if s >= 140 or d >= 90:
+        return "Stage 2"
+    if s >= 130 or d >= 80:
+        return "Stage 1"
+    return "Elevated" if s >= 120 else "Normal"
+''',
+        "tests/__init__.py": "",
+        "tests/data/vitals_cases.csv": "systolic,diastolic,expected\n118,76,Normal\n125,79,Elevated\n"
+                                       "135,85,Stage 1\n152,95,Stage 2\n185,100,Crisis\n",
+        "tests/test_vitals.py": '''import csv
+import unittest
+from pathlib import Path
+from amerimed_tools.vitals import bp_category
+
+CASES = Path(__file__).parent / "data" / "vitals_cases.csv"
+
+
+class BpTests(unittest.TestCase):
+    def test_cases_file(self):
+        with open(CASES, newline="") as f:
+            for row in csv.DictReader(f):
+                with self.subTest(**row):
+                    self.assertEqual(bp_category(int(row["systolic"]), int(row["diastolic"])), row["expected"])
+
+    @unittest.expectedFailure
+    def test_known_bug_negative_values(self):
+        with self.assertRaises(ValueError):  # bug: negative readings are not rejected yet
+            bp_category(-1, -1)
+''',
+        "tests/test_reports.py": '''import importlib.util
+import unittest
+from amerimed_tools.vitals import bp_category
+
+
+class ReportTests(unittest.TestCase):
+    def test_counts(self):
+        cats = [bp_category(s, d) for s, d in [(118, 76), (152, 95), (165, 100)]]
+        self.assertEqual(cats.count("Stage 2"), 2)
+
+    @unittest.skipUnless(importlib.util.find_spec("pandas"), "pandas not installed")
+    def test_with_pandas(self):
+        import pandas as pd
+        self.assertEqual(len(pd.DataFrame({"s": [1, 2]})), 2)
+''',
+    }
+    for name, text in files.items():
+        Path(name).parent.mkdir(parents=True, exist_ok=True)
+        Path(name).write_text(text)
+
+    def discover():
+        r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-t", "."],
+                           capture_output=True, text=True)
+        tail = r.stderr.strip().splitlines()
+        ran = int(re.search(r"Ran (\d+) test", r.stderr)[1])
+        exp = re.search(r"expected failures=(\d+)", tail[-1])
+        return {"ran": ran, "ok": tail[-1].startswith("OK"), "expected_failures": int(exp[1]) if exp else 0,
+                "summary": tail[-1]}
+
+    summary = discover()
+    print(summary)
+    assert summary["ran"] == 4 and summary["ok"] and summary["expected_failures"] == 1
+```
+
+Output:
+
+```text
+{'ran': 4, 'ok': True, 'expected_failures': 1, 'summary': 'OK (expected failures=1)'}
+```
+
+### UT-E04 · setUp/tearDown (isolating tests that touch files and globals)
+
+`archive_old_exports(folder, today)` moves CSV exports older than 30 days into `folder/archive/` and updates a
+module-level counter `ARCHIVED`. Write tests that never touch real folders or leak state: a `tempfile.TemporaryDirectory`
+created in `setUp` and removed with `addCleanup`, a fixed `today` (no real clock), file modification times set with
+`os.utime`, and `mock.patch.object` to reset `ARCHIVED` for each test. Prove isolation by running the suite twice in a
+row with the same results, and that no temp folder is left behind.
+
+Acceptance checks:
+
+```python
+first, second, leftovers = run_twice()
+assert first == second == (3, 0, 0) and leftovers == []
+```
+
+```python
+import datetime as dt
+import io
+import os
+import shutil
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+exports = types.ModuleType("exports_mod")
+exports.ARCHIVED = 0
+
+def archive_old_exports(folder, today, days=30):
+    folder = Path(folder)
+    moved = []
+    for f in sorted(folder.glob("*.csv")):
+        age = today - dt.date.fromtimestamp(f.stat().st_mtime)
+        if age.days > days:
+            (folder / "archive").mkdir(exist_ok=True)
+            shutil.move(f, folder / "archive" / f.name)
+            moved.append(f.name)
+            exports.ARCHIVED += 1
+    return moved
+
+exports.archive_old_exports = archive_old_exports
+sys.modules["exports_mod"] = exports
+created = []
+
+class ArchiveTests(unittest.TestCase):
+    TODAY = dt.date(2024, 4, 1)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)  # runs even if the test fails
+        self.folder = Path(tmp.name)
+        created.append(self.folder)
+        patcher = mock.patch.object(exports, "ARCHIVED", 0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def make(self, name, days_old):
+        p = self.folder / name
+        p.write_text("x")
+        ts = dt.datetime.combine(self.TODAY - dt.timedelta(days=days_old), dt.time(12)).timestamp()
+        os.utime(p, (ts, ts))
+        return p
+
+    def test_moves_only_old_files(self):
+        self.make("jan.csv", 60), self.make("mar.csv", 5)
+        self.assertEqual(exports.archive_old_exports(self.folder, self.TODAY), ["jan.csv"])
+        self.assertTrue((self.folder / "archive" / "jan.csv").exists())
+        self.assertEqual(exports.ARCHIVED, 1)
+
+    def test_nothing_old(self):
+        self.make("mar.csv", 1)
+        self.assertEqual(exports.archive_old_exports(self.folder, self.TODAY), [])
+        self.assertFalse((self.folder / "archive").exists())
+        self.assertEqual(exports.ARCHIVED, 0)
+
+    def test_ignores_other_files(self):
+        self.make("old.txt", 90)
+        self.assertEqual(exports.archive_old_exports(self.folder, self.TODAY), [])
+
+def run_once():
+    result = unittest.TextTestRunner(stream=io.StringIO()).run(
+        unittest.defaultTestLoader.loadTestsFromTestCase(ArchiveTests))
+    return result.testsRun, len(result.failures), len(result.errors)
+
+def run_twice():
+    first, second = run_once(), run_once()
+    return first, second, [str(p) for p in created if p.exists()]
+
+first, second, leftovers = run_twice()
+print(first, second, leftovers, "ARCHIVED after tests:", exports.ARCHIVED)
+assert first == second == (3, 0, 0) and leftovers == []
+assert exports.ARCHIVED == 0
+del sys.modules["exports_mod"]
+```
+
+Output:
+
+```text
+(3, 0, 0) (3, 0, 0) [] ARCHIVED after tests: 0
+```
+
+### UT-E05 · Testing exceptions and edge cases (property-style tests without libraries)
+
+Write a randomised "property" test for `split_payment(total_cents, parts)` (splits a bill into `parts` shares that
+differ by at most 1 cent and add up exactly to the total) **without** third-party libraries: generate 2,000 random
+inputs with a seeded `random.Random`, check the three properties for each, and when a property fails, **shrink** the
+failing input (halve and decrement, then search small values exhaustively, because greedy shrinking can get
+stuck) and report the smallest counterexample. Show it catches a buggy version
+that uses `round(total / parts)`.
+
+Acceptance checks:
+
+```python
+assert check(split_payment) is None
+bad = check(buggy_split)
+assert bad is not None and bad["total"] <= 10 and bad["parts"] <= 10
+```
+
+```python
+import random
+
+def split_payment(total_cents, parts):
+    if parts <= 0 or total_cents < 0:
+        raise ValueError("parts must be > 0 and total >= 0")
+    base, extra = divmod(total_cents, parts)
+    return [base + 1] * extra + [base] * (parts - extra)
+
+def buggy_split(total_cents, parts):
+    return [round(total_cents / parts)] * parts
+
+def properties(fn, total, parts):
+    shares = fn(total, parts)
+    return len(shares) == parts and sum(shares) == total and max(shares) - min(shares) <= 1
+
+def shrink(fn, total, parts):
+    improved = True
+    while improved:
+        improved = False
+        for t, p in ((total // 2, parts), (total - 1, parts), (total, parts - 1), (total, parts // 2)):
+            if t >= 0 and p >= 1 and (t, p) != (total, parts) and not properties(fn, t, p):
+                total, parts, improved = t, p, True
+                break
+    # greedy steps can get stuck in a local minimum: finish with a small exhaustive search
+    small = [(t, q) for t in range(min(total, 20) + 1) for q in range(1, min(parts, 20) + 1)
+             if not properties(fn, t, q)]
+    if small:
+        total, parts = min(small, key=lambda tp: (tp[0] + tp[1], tp))
+    return {"total": total, "parts": parts, "result": fn(total, parts)}
+
+def check(fn, runs=2000, seed=42):
+    rnd = random.Random(seed)
+    for _ in range(runs):
+        total, parts = rnd.randint(0, 1_000_000), rnd.randint(1, 50)
+        if not properties(fn, total, parts):
+            return shrink(fn, total, parts)
+    return None
+
+assert check(split_payment) is None
+bad = check(buggy_split)
+print("smallest counterexample:", bad)
+assert bad is not None and bad["total"] <= 10 and bad["parts"] <= 10
+for t, p in ((0, 1), (1, 3), (100, 3)):
+    assert properties(split_payment, t, p)
+try:
+    split_payment(10, 0)
+    raise AssertionError
+except ValueError:
+    pass
+```
+
+Output:
+
+```text
+smallest counterexample: {'total': 1, 'parts': 2, 'result': [0, 0]}
+```

@@ -213,3 +213,96 @@ and print it with labels.
 
 Write `dedupe_patients(rows)` that removes duplicate patient rows where duplicates have the same name (case-insensitive,
 stripped) and dob, keeping the row with the most non-None fields. Test with PATIENTS plus two near-duplicates.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### LIST-E01 · Methods (sort stability, multi-key)
+
+Write `rank_encounters(encounters)` that sorts ENCOUNTERS by: status (Open first), then charge **descending** with
+missing charges last, then date ascending. Do it two ways: (a) one `sorted` call with a tuple key, and (b) several
+stable `list.sort` passes from the least to the most important key. Both must give the same order.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+a, b = rank_one_pass(ENCOUNTERS), rank_multi_pass(ENCOUNTERS)
+assert [e["encounter_id"] for e in a] == [1005, 1008, 1010, 1002, 1007, 1003, 1009, 1004, 1001, 1006]
+assert a == b
+assert ENCOUNTERS[0]["encounter_id"] == 1001  # the input list is not changed
+```
+
+### LIST-E02 · Nested lists
+
+A ward is a grid of beds: `ward = [[101, None, 103], [None, None, 106], [107, 108, None]]` (`None` = empty).
+Write `find_block(ward, size)` returning the `(row, col)` of the first horizontal run of `size` empty beds (row by
+row, left to right) or `None`; `transpose(ward)` without `zip`; and `rotate(ward)` (90° clockwise) as new lists.
+**Trap:** `[[None] * 3] * 3` creates three references to one row; write `empty_ward(r, c)` that does not.
+
+Acceptance checks:
+
+```python
+ward = [[101, None, 103], [None, None, 106], [107, 108, None]]
+assert find_block(ward, 2) == (1, 0) and find_block(ward, 3) is None and find_block(ward, 1) == (0, 1)
+assert transpose(ward) == [[101, None, 107], [None, None, 108], [103, 106, None]]
+assert rotate(ward) == [[107, None, 101], [108, None, None], [None, 106, 103]]
+w = empty_ward(2, 3); w[0][0] = 999
+assert w == [[999, None, None], [None, None, None]]
+assert ward[0] == [101, None, 103]
+```
+
+### LIST-E03 · Slicing
+
+Write `windows(values, size, step=1)` returning overlapping slices, then `moving_average(values, size)` (rounded to
+1 decimal), and `find_spike(values, size, jump)` returning the indexes where a reading is more than `jump` above the
+average of the `size` readings before it. Use slicing only (no index arithmetic inside loops beyond the slice bounds).
+Apply them to all VITALS systolic readings in date order.
+
+Acceptance checks:
+
+```python
+from amerimed import VITALS
+s = [v["systolic"] for v in sorted(VITALS, key=lambda v: v["date"])]
+assert windows([1, 2, 3, 4, 5], 3, 2) == [[1, 2, 3], [3, 4, 5]]
+assert windows([1, 2], 3) == []
+assert moving_average(s, 3) == [132.7, 135.0, 131.3, 128.7, 138.7, 132.3]
+assert find_spike(s, 3, 25) == [6]
+```
+
+### LIST-E04 · Comprehensions
+
+Write a single nested list comprehension that produces, for every PROVIDER, a row
+`[provider_name, n_encounters, n_distinct_patients, total_charge, denied_claims]`, sorted by total charge descending.
+Missing charges count as 0. Helper dicts built with comprehensions are allowed; loops with `append` are not.
+
+Acceptance checks:
+
+```python
+rows = provider_summary()
+assert rows[0] == ["Dr. Samuel Ortiz", 1, 1, 8900.0, 0]
+assert rows[1] == ["Dr. Priya Nair", 3, 3, 7820.0, 0]
+assert rows[2] == ["Dr. Laura Kim", 2, 2, 2230.5, 2]
+assert rows[3] == ["Dr. Thomas Reed", 4, 4, 540.0, 0]
+```
+
+### LIST-E05 · Modification while iterating
+
+Removing items from a list while looping over it skips elements. Show the bug with a loop that removes every
+encounter with charge < 1000 (it misses one), then write three correct versions: a comprehension, iterating over a
+copy (`rows[:]`), and an in-place index loop that walks backwards with `del`. The in-place version must keep the same
+list object (`id` unchanged).
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+expected = [1002, 1003, 1005, 1007]
+rows = [e for e in ENCOUNTERS if e["charge"] is not None]
+assert [e["encounter_id"] for e in buggy(list(rows))] != expected
+assert [e["encounter_id"] for e in keep_comprehension(rows)] == expected
+assert [e["encounter_id"] for e in remove_copy(list(rows))] == expected
+r = list(rows); before = id(r)
+assert [e["encounter_id"] for e in remove_backwards(r)] == expected and id(r) == before
+```

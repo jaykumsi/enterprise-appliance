@@ -213,3 +213,88 @@ Run the same test suite against two implementations of a `PatientStore` interfac
 ### PYT-A15 · Testing pandas code
 
 Test a pandas transformation (`claims_summary(df)` grouping by payer) with `pandas.testing.assert_frame_equal`, including dtype and index checks.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### PYT-E01 · Fixtures (scopes, factories and teardown order)
+
+Write a `conftest.py` with: a **session**-scoped `db` fixture that creates an in-memory-like SQLite file, loads
+ENCOUNTERS once and closes it at the end; a **function**-scoped `tx` fixture that wraps each test in a transaction and
+rolls it back (so tests can write without affecting each other); and a **factory** fixture `make_claim(**overrides)`.
+Write tests that insert rows through `tx` and prove the next test still sees the original 10 encounters. Record the
+setup/teardown order in a log file and check it.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+code, summary, _ = run_fixture_suite()
+assert code == 0 and summary == "4 passed"
+assert Path("fixture_log.txt").read_text().split() == ["db-setup", "tx-begin", "tx-rollback", "tx-begin", "tx-rollback",
+                                                      "tx-begin", "tx-rollback", "tx-begin", "tx-rollback", "db-teardown"]
+```
+
+### PYT-E02 · Parametrize (ids, indirect parametrization and generated cases)
+
+Test a `bp_category(systolic, diastolic)` function with `pytest.mark.parametrize` using: readable `ids=` for each
+case, `pytest.param(..., marks=pytest.mark.xfail(reason=...))` for a known-wrong boundary, **stacked** parametrize
+decorators to test every combination of two lists, and `pytest_generate_tests` in `conftest.py` that generates one test
+per VITALS row (id = `"<patient_id>-<date>"`). Check the collected test ids with `--collect-only -q`.
+
+Acceptance checks:
+
+```python
+code, summary, out = run_param_suite()
+assert code == 0 and summary == "16 passed, 1 xfailed"
+assert "test_table[stage2-diastolic]" in out and "test_vitals_row[106-2024-03-01]" in out
+```
+
+### PYT-E03 · monkeypatch, capsys and caplog (testing code with side effects)
+
+`daily_report()` reads `AMERIMED_ENV` from the environment, gets today's date from `datetime.date.today()`, prints a
+summary, logs a warning when there are open encounters, and writes `report_<date>.txt` into the current folder. Test it
+**without** touching the real environment, clock or folder: `monkeypatch.setenv`, `monkeypatch.chdir(tmp_path)`,
+monkeypatching the module's `date` with a fake class, `capsys.readouterr()` for stdout and `caplog` for the warning.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+code, summary, _ = run_side_effect_suite()
+assert code == 0 and summary == "3 passed"
+assert not list(Path(".").glob("report_*.txt"))       # nothing written outside tmp_path
+```
+
+### PYT-E04 · Marks and conftest.py (custom marks, options and selection)
+
+Add a custom `--run-slow` command-line option in `conftest.py` (`pytest_addoption`) so tests marked
+`@pytest.mark.slow` are **skipped by default** (`pytest_collection_modifyitems`), register the `slow` and `db` markers
+in `pytest.ini` with `--strict-markers` (a typo in a marker must fail), and select tests with `-m "db and not slow"`.
+Report the summaries of four runs.
+
+Acceptance checks:
+
+```python
+r = run_mark_suite()
+assert r["default"] == "2 passed, 1 skipped"
+assert r["run_slow"] == "3 passed"
+assert r["db_not_slow"] == "1 passed, 2 deselected"
+assert r["typo"][0] != 0 and "'sloww' not found" in r["typo"][1]
+```
+
+### PYT-E05 · Mocking APIs (pytest-style mocks and coverage of error paths)
+
+`ClaimSubmitter.submit(claim)` posts to a payer API with `requests.post`, returns the payer's claim number, raises
+`PayerRejected` on HTTP 4xx (with the payer's message) and retries **once** on `requests.Timeout`. Write pytest tests
+that monkeypatch `requests.post` with small fake functions (no network, no extra libraries), covering: success,
+4xx rejection message, one timeout then success, two timeouts (raises), and assert the exact JSON payload sent. Use
+`pytest.raises(..., match=...)`.
+
+Acceptance checks:
+
+```python
+code, summary, _ = run_api_suite()
+assert code == 0 and summary == "5 passed"
+```

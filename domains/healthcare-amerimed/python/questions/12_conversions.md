@@ -209,3 +209,109 @@ list of path tuples (`("Surgery", "General", "Bariatric")`) and back.
 
 Compare three ways to convert 100,000 `(id, name)` tuples into a dict — `dict(pairs)`, a dict comprehension, and a for loop
 with assignment — using timeit, and verify they produce equal dicts.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### CONV-E01 · List of dicts <-> dict of lists (columnar)
+
+Analytics tools want columns; APIs send rows. Write `to_columns(rows)` (list of dicts -> dict of lists) that handles
+rows with **different keys** (missing values become `None`, column order = first time a key is seen) and
+`to_rows(columns)` that reverses it and raises `ValueError` if the columns have different lengths. A round trip of
+ENCOUNTERS must give back identical rows.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+cols = to_columns(ENCOUNTERS)
+assert list(cols) == ["encounter_id", "patient_id", "provider_id", "date", "type", "status", "charge"]
+assert cols["charge"][-1] is None and len(cols["date"]) == 10
+assert to_rows(cols) == ENCOUNTERS
+assert to_columns([{"a": 1}, {"b": 2}]) == {"a": [1, None], "b": [None, 2]}
+try:
+    to_rows({"a": [1, 2], "b": [1]}); raise AssertionError
+except ValueError:
+    pass
+```
+
+### CONV-E02 · List of tuples to dict (handling duplicate keys)
+
+`dict(list_of_pairs)` silently keeps the **last** value for a repeated key. DIAGNOSES has encounter 1004 twice.
+Write `pairs_to_dict(pairs, on_duplicate)` where `on_duplicate` is `"error"` (raise `KeyError` naming the key),
+`"first"`, `"last"` or `"list"` (every key maps to a list of values). Show what `dict(DIAGNOSES)` loses.
+
+Acceptance checks:
+
+```python
+from amerimed import DIAGNOSES
+assert dict(DIAGNOSES)[1004] == "E11.9"
+assert pairs_to_dict(DIAGNOSES, "first")[1004] == "I10"
+assert pairs_to_dict(DIAGNOSES, "last") == dict(DIAGNOSES)
+assert pairs_to_dict(DIAGNOSES, "list")[1004] == ["I10", "E11.9"] and pairs_to_dict(DIAGNOSES, "list")[1001] == ["E11.9"]
+try:
+    pairs_to_dict(DIAGNOSES, "error"); raise AssertionError
+except KeyError as e:
+    assert "1004" in str(e)
+```
+
+### CONV-E03 · List of tuples to tuple of lists (zip and unzip)
+
+`zip(*rows)` "unzips" a list of tuples into columns, but it silently truncates to the shortest row. Write
+`unzip(rows, fill=None, strict=False)`: with `strict=True` raise `ValueError` on ragged rows (use `zip(..., strict=True)`),
+otherwise pad short rows with `fill` (use `itertools.zip_longest`). Return a tuple of lists. Use it to split
+VITALS into `(dates, systolic, diastolic)` and to compute the mean pulse pressure (systolic - diastolic) with `map`.
+
+Acceptance checks:
+
+```python
+from amerimed import VITALS
+rows = [(v["date"], v["systolic"], v["diastolic"]) for v in VITALS]
+dates, sys_, dia = unzip(rows)
+assert dates[0] == "2024-01-05" and len(sys_) == 8
+assert round(sum(map(lambda s, d: s - d, sys_, dia)) / len(sys_), 2) == 49.12
+assert unzip([(1, 2), (3,)]) == ([1, 3], [2, None])
+assert unzip([]) == ()
+try:
+    unzip([(1, 2), (3,)], strict=True); raise AssertionError
+except ValueError:
+    pass
+```
+
+### CONV-E04 · Dict to list of tuples (pivot)
+
+Write `pivot(rows, index, columns, value, agg=sum, fill=0)` that turns long rows into a wide table returned as
+`(header, list_of_tuples)`: one tuple per index value (sorted), one column per distinct `columns` value (sorted),
+cells aggregated with `agg` over the non-None values (empty cells get `fill`). Pivot ENCOUNTERS to
+provider_id x type with total charge, and with `agg=len` for counts.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+header, table = pivot(ENCOUNTERS, "provider_id", "type", "charge")
+assert header == ("provider_id", "Emergency", "Inpatient", "Outpatient")
+assert table == [(1, 2100.0, 5400.0, 320.0), (2, 0, 0, 540.0), (3, 2230.5, 0, 0), (4, 0, 8900.0, 0)]
+_, counts = pivot(ENCOUNTERS, "provider_id", "type", "encounter_id", agg=len)
+assert counts[1] == (2, 0, 0, 4)
+```
+
+### CONV-E05 · Nested conversions (tree from flat rows)
+
+A reporting tool needs a nested JSON-ready structure. Write `nest(rows, keys)` that converts flat rows into nested
+dicts by the given key fields, with the remaining fields in a list at the leaves, and `unnest(tree, keys)` that converts
+back to flat rows. Nest ENCOUNTERS by `["type", "status"]`; the round trip must return the same set of rows.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+tree = nest(ENCOUNTERS, ["type", "status"])
+assert sorted(tree) == ["Emergency", "Inpatient", "Outpatient"]
+assert [e["encounter_id"] for e in tree["Outpatient"]["Open"]] == [1008, 1010]
+assert "type" not in tree["Outpatient"]["Open"][0]
+back = unnest(tree, ["type", "status"])
+key = lambda r: r["encounter_id"]
+assert sorted(back, key=key) == sorted(ENCOUNTERS, key=key)
+```

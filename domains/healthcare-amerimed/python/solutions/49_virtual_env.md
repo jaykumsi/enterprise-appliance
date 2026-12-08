@@ -829,3 +829,383 @@ Output:
 ```text
 True {'added': ['amerimed-tools'], 'removed': ['pandas'], 'changed': ['requests']}
 ```
+
+## Expert
+
+### VENV-E01 · Creating environments (venv.EnvBuilder and proving isolation)
+
+Create a virtual environment **from Python** with `venv.EnvBuilder(with_pip=False)` (fast, no network), find its
+interpreter path on both Windows (`Scripts/python.exe`) and POSIX (`bin/python`), and prove isolation by running code
+inside it with `subprocess`: `sys.prefix != sys.base_prefix`, `pyvenv.cfg` exists, and a package installed in your
+current environment (`requests`) **cannot** be imported there. Also show that running the venv's interpreter directly
+works without "activating" it.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+info = make_and_probe("envs/clinic")
+assert info["in_venv"] and info["cfg_exists"] and not info["has_requests"]
+assert Path(info["python"]).exists() and info["prefix"].endswith("clinic")
+```
+
+```python
+import json
+import os
+import subprocess
+import venv
+from pathlib import Path
+
+def venv_python(env_dir):
+    env_dir = Path(env_dir)
+    return env_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+def make_and_probe(env_dir):
+    venv.EnvBuilder(with_pip=False, clear=True).create(env_dir)
+    py = venv_python(env_dir)
+    probe = ("import importlib.util, json, sys; print(json.dumps({'prefix': sys.prefix, "
+             "'in_venv': sys.prefix != sys.base_prefix, "
+             "'has_requests': importlib.util.find_spec('requests') is not None}))")
+    out = json.loads(subprocess.run([str(py), "-c", probe], capture_output=True, text=True, check=True).stdout)
+    return {**out, "python": str(py), "cfg_exists": (Path(env_dir) / "pyvenv.cfg").exists()}
+
+info = make_and_probe("envs/clinic")
+print({k: v for k, v in info.items() if k not in ("python", "prefix")}, Path(info["python"]).name)
+assert info["in_venv"] and info["cfg_exists"] and not info["has_requests"]
+assert Path(info["python"]).exists() and info["prefix"].endswith("clinic")
+```
+
+Output:
+
+```text
+{'in_venv': True, 'has_requests': False, 'cfg_exists': True} python.exe
+```
+
+### VENV-E02 · requirements.txt (parsing and auditing against the installed environment)
+
+Write `parse_requirements(text)` that understands comments, blank lines, extras (`requests[socks]`), environment
+markers (`; python_version >= "3.10"`, evaluate only `python_version` and `sys_platform` simply), exact pins `==`,
+minimums `>=` and `-r other.txt` includes (from a dict of files). Then `audit(reqs)` compares each requirement with
+`importlib.metadata.version` and reports `ok`, `missing`, `too_old` or `wrong_pin`. Compare versions numerically
+(`"1.10" > "1.9"`).
+
+Acceptance checks:
+
+```python
+files = {"requirements.txt": "# app\nrequests[socks]>=2.0\npandas==0.0.1  # wrong on purpose\n-r dev.txt\n"
+                             "pywin32>=1; sys_platform == 'never'\n",
+         "dev.txt": "pytest>=999\nnot-a-real-package-xyz\n"}
+reqs = parse_requirements("requirements.txt", files)
+assert [r["name"] for r in reqs] == ["requests", "pandas", "pytest", "not-a-real-package-xyz"]
+assert reqs[0]["extras"] == ["socks"]
+report = audit(reqs)
+assert report == {"requests": "ok", "pandas": "wrong_pin", "pytest": "too_old", "not-a-real-package-xyz": "missing"}
+assert vkey("1.10") > vkey("1.9") and vkey("2.0") == vkey("2.0.0")
+```
+
+```python
+import re
+import sys
+from importlib import metadata
+
+def vkey(v):
+    parts = [int(p) for p in re.findall(r"\d+", v.split("+")[0])[:4]]
+    while parts and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+def marker_ok(marker):
+    if not marker:
+        return True
+    m = re.fullmatch(r"\s*(python_version|sys_platform)\s*(==|!=|>=|<=|>|<)\s*['\"]([^'\"]+)['\"]\s*", marker)
+    if not m:
+        return True  # unknown markers: keep the requirement
+    var, op, value = m.groups()
+    left = vkey(f"{sys.version_info.major}.{sys.version_info.minor}") if var == "python_version" else sys.platform
+    right = vkey(value) if var == "python_version" else value
+    return {"==": left == right, "!=": left != right, ">=": left >= right, "<=": left <= right,
+            ">": left > right, "<": left < right}[op]
+
+def parse_requirements(name, files):
+    reqs = []
+    for raw in files[name].splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("-r "):
+            reqs += parse_requirements(line[3:].strip(), files)
+            continue
+        spec, _, marker = line.partition(";")
+        if not marker_ok(marker):
+            continue
+        m = re.fullmatch(r"([A-Za-z0-9_.-]+)(?:\[([^\]]+)\])?\s*(?:(==|>=)\s*([\w.]+))?", spec.strip())
+        reqs.append({"name": m[1], "extras": m[2].split(",") if m[2] else [], "op": m[3], "version": m[4]})
+    return reqs
+
+def audit(reqs):
+    report = {}
+    for r in reqs:
+        try:
+            have = metadata.version(r["name"])
+        except metadata.PackageNotFoundError:
+            report[r["name"]] = "missing"
+            continue
+        if r["op"] == "==" and vkey(have) != vkey(r["version"]):
+            report[r["name"]] = "wrong_pin"
+        elif r["op"] == ">=" and vkey(have) < vkey(r["version"]):
+            report[r["name"]] = "too_old"
+        else:
+            report[r["name"]] = "ok"
+    return report
+
+files = {"requirements.txt": "# app\nrequests[socks]>=2.0\npandas==0.0.1  # wrong on purpose\n-r dev.txt\n"
+                             "pywin32>=1; sys_platform == 'never'\n",
+         "dev.txt": "pytest>=999\nnot-a-real-package-xyz\n"}
+reqs = parse_requirements("requirements.txt", files)
+assert [r["name"] for r in reqs] == ["requests", "pandas", "pytest", "not-a-real-package-xyz"]
+assert reqs[0]["extras"] == ["socks"]
+report = audit(reqs)
+print(report)
+assert report == {"requests": "ok", "pandas": "wrong_pin", "pytest": "too_old", "not-a-real-package-xyz": "missing"}
+assert vkey("1.10") > vkey("1.9") and vkey("2.0") == vkey("2.0.0")
+```
+
+Output:
+
+```text
+{'requests': 'ok', 'pandas': 'wrong_pin', 'pytest': 'too_old', 'not-a-real-package-xyz': 'missing'}
+```
+
+### VENV-E03 · Freezing (a lock file with hashes and a diff between environments)
+
+Without calling `pip`, write `freeze()` that lists every installed distribution as `name==version` (names normalised
+per PEP 503: lower-case, runs of `-_.` become `-`), sorted, from `importlib.metadata.distributions()`. Save it as a lock
+file whose first line is `# sha256: <hash of the remaining lines>` and write `verify_lock(path)` that detects edits.
+Then write `diff_locks(old, new)` returning added, removed and changed packages.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+lines = freeze()
+assert lines == sorted(lines) and any(l.startswith("requests==") for l in lines)
+write_lock("env.lock", lines); assert verify_lock("env.lock")
+Path("env.lock").write_text(Path("env.lock").read_text().replace("requests==", "requests==0"))
+assert not verify_lock("env.lock")
+d = diff_locks(["a==1.0", "b==2.0", "c==1.0"], ["b==2.1", "c==1.0", "d==0.1"])
+assert d == {"added": ["d==0.1"], "removed": ["a==1.0"], "changed": ["b: 2.0 -> 2.1"]}
+assert normalise("Zope.Interface__x") == "zope-interface-x"
+```
+
+```python
+import hashlib
+import re
+from importlib import metadata
+from pathlib import Path
+
+def normalise(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+def freeze():
+    seen = {}
+    for dist in metadata.distributions():
+        name = dist.metadata["Name"]
+        if name:
+            seen[normalise(name)] = dist.version
+    return sorted(f"{n}=={v}" for n, v in seen.items())
+
+def write_lock(path, lines):
+    body = "\n".join(lines) + "\n"
+    Path(path).write_text(f"# sha256: {hashlib.sha256(body.encode()).hexdigest()}\n{body}")
+
+def verify_lock(path):
+    first, _, body = Path(path).read_text().partition("\n")
+    return first == f"# sha256: {hashlib.sha256(body.encode()).hexdigest()}"
+
+def diff_locks(old, new):
+    o = dict(l.split("==") for l in old)
+    n = dict(l.split("==") for l in new)
+    return {"added": [f"{k}=={n[k]}" for k in sorted(n.keys() - o.keys())],
+            "removed": [f"{k}=={o[k]}" for k in sorted(o.keys() - n.keys())],
+            "changed": [f"{k}: {o[k]} -> {n[k]}" for k in sorted(o.keys() & n.keys()) if o[k] != n[k]]}
+
+lines = freeze()
+print(len(lines), "packages, e.g.", [l for l in lines if l.startswith(("pandas", "requests"))])
+assert lines == sorted(lines) and any(l.startswith("requests==") for l in lines)
+write_lock("env.lock", lines)
+assert verify_lock("env.lock")
+Path("env.lock").write_text(Path("env.lock").read_text().replace("requests==", "requests==0"))
+assert not verify_lock("env.lock")
+d = diff_locks(["a==1.0", "b==2.0", "c==1.0"], ["b==2.1", "c==1.0", "d==0.1"])
+assert d == {"added": ["d==0.1"], "removed": ["a==1.0"], "changed": ["b: 2.0 -> 2.1"]}
+assert normalise("Zope.Interface__x") == "zope-interface-x"
+```
+
+Output:
+
+```text
+41 packages, e.g. ['pandas==3.1.2', 'requests==2.34.2']
+```
+
+### VENV-E04 · Installing packages (a mini 'pip check' for dependency conflicts)
+
+Write `check_requirements(package)` that walks the **dependency tree** of an installed distribution using
+`importlib.metadata.requires()`: parse each requirement's name and version specifiers (`>=`, `<`, `==`, `!=`, `~=` and
+comma-combined like `>=1.21.1,<3`), skip requirements whose marker contains `extra ==` (optional extras), recursively
+check that each dependency is installed and satisfies its specifiers, and return a list of problems plus the set of
+packages visited. Run it on `requests`, and write `check_list(requirement_strings)` for a list that includes an unsatisfied pin.
+
+Acceptance checks:
+
+```python
+from importlib.metadata import version
+problems, visited = check_requirements("requests")
+assert problems == [] and {"requests", "urllib3", "idna", "certifi", "charset-normalizer"} <= visited
+assert satisfies("2.31.0", ">=2.0,<3") and not satisfies("3.0", ">=2.0,<3") and satisfies("1.4.2", "~=1.4")
+assert not satisfies("1.5", "!=1.5") and not satisfies("2.0", "~=1.4")
+assert check_list(["requests>=99", "no-such-pkg-xyz"]) == [f"requests {version('requests')} does not satisfy >=99",
+                                                           "no-such-pkg-xyz is not installed"]
+```
+
+```python
+import re
+from importlib.metadata import PackageNotFoundError, requires, version
+
+def vkey(v):
+    parts = [int(p) for p in re.findall(r"\d+", v.split("+")[0])[:4]]
+    while parts and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+def satisfies(have, spec):
+    h = vkey(have)
+    for clause in filter(None, (c.strip() for c in spec.split(","))):
+        op, want = re.fullmatch(r"(~=|==|!=|>=|<=|>|<)\s*([\w.*]+)", clause).groups()
+        w = vkey(want)
+        if op == "~=":  # compatible release: >= want and same prefix minus the last part
+            prefix = vkey(".".join(want.split(".")[:-1]))
+            ok = h >= w and h[:len(prefix)] == prefix
+        else:
+            ok = {"==": h == w, "!=": h != w, ">=": h >= w, "<=": h <= w, ">": h > w, "<": h < w}[op]
+        if not ok:
+            return False
+    return True
+
+def parse(req):
+    spec, _, marker = req.partition(";")
+    m = re.fullmatch(r"\s*([A-Za-z0-9_.-]+)\s*(?:\[[^\]]*\])?\s*\(?([^)]*)\)?\s*", spec)
+    return re.sub(r"[-_.]+", "-", m[1]).lower(), m[2].strip(), marker
+
+def check_requirements(package, visited=None, problems=None):
+    visited = set() if visited is None else visited
+    problems = [] if problems is None else problems
+    name = re.sub(r"[-_.]+", "-", package).lower()
+    if name in visited:
+        return problems, visited
+    visited.add(name)
+    for req in requires(package) or []:
+        dep, spec, marker = parse(req)
+        if "extra ==" in marker:
+            continue
+        try:
+            have = version(dep)
+        except PackageNotFoundError:
+            problems.append(f"{name} needs {dep}, which is not installed")
+            continue
+        if spec and not satisfies(have, spec):
+            problems.append(f"{name} needs {dep}{spec}, found {have}")
+        check_requirements(dep, visited, problems)
+    return problems, visited
+
+def check_list(reqs):
+    out = []
+    for req in reqs:
+        dep, spec, _ = parse(req)
+        try:
+            have = version(dep)
+        except PackageNotFoundError:
+            out.append(f"{dep} is not installed")
+            continue
+        if spec and not satisfies(have, spec):
+            out.append(f"{dep} {have} does not satisfy {spec}")
+    return out
+
+problems, visited = check_requirements("requests")
+print(problems, sorted(visited))
+assert problems == [] and {"requests", "urllib3", "idna", "certifi", "charset-normalizer"} <= visited
+assert satisfies("2.31.0", ">=2.0,<3") and not satisfies("3.0", ">=2.0,<3") and satisfies("1.4.2", "~=1.4")
+assert not satisfies("1.5", "!=1.5") and not satisfies("2.0", "~=1.4")
+assert check_list(["requests>=99", "no-such-pkg-xyz"]) == [f"requests {version('requests')} does not satisfy >=99",
+                                                           "no-such-pkg-xyz is not installed"]
+```
+
+Output:
+
+```text
+[] ['certifi', 'charset-normalizer', 'idna', 'requests', 'urllib3']
+```
+
+### VENV-E05 · Inspecting the active environment (a diagnostics report for bug tickets)
+
+When a student says "it works on my machine", ask for a diagnostics report. Write `env_report(packages)` returning a
+dict with: Python version and implementation, executable, whether a venv is active (compare `sys.prefix` with
+`sys.base_prefix`, **not** only the `VIRTUAL_ENV` variable, which is unset when the venv python is run directly),
+platform, the `site-packages` folders in use, and the versions of the requested packages (`"not installed"` when
+absent). Render it as a Markdown table with `to_markdown(report)`.
+
+Acceptance checks:
+
+```python
+import sys
+r = env_report(["requests", "pandas", "no-such-pkg-xyz"])
+assert r["python"].startswith("3.") and r["packages"]["no-such-pkg-xyz"] == "not installed"
+assert r["in_venv"] == (sys.prefix != sys.base_prefix) and r["site_packages"]
+md = to_markdown(r)
+assert md.splitlines()[0] == "| Item | Value |" and "| requests |" in md
+```
+
+```python
+import platform
+import site
+import sys
+from importlib.metadata import PackageNotFoundError, version
+
+def env_report(packages):
+    pkgs = {}
+    for p in packages:
+        try:
+            pkgs[p] = version(p)
+        except PackageNotFoundError:
+            pkgs[p] = "not installed"
+    return {"python": platform.python_version(), "implementation": platform.python_implementation(),
+            "executable": sys.executable, "in_venv": sys.prefix != sys.base_prefix,
+            "platform": platform.platform(terse=True),
+            "site_packages": [p for p in site.getsitepackages() if "site-packages" in p],
+            "packages": pkgs}
+
+def to_markdown(report):
+    rows = [(k, v) for k, v in report.items() if k not in ("packages", "executable", "site_packages")]
+    rows += [(name, v) for name, v in report["packages"].items()]
+    return "\n".join(["| Item | Value |", "|---|---|"] + [f"| {k} | {v} |" for k, v in rows])
+
+r = env_report(["requests", "pandas", "no-such-pkg-xyz"])
+print(to_markdown(r))
+assert r["python"].startswith("3.") and r["packages"]["no-such-pkg-xyz"] == "not installed"
+assert r["in_venv"] == (sys.prefix != sys.base_prefix) and r["site_packages"]
+md = to_markdown(r)
+assert md.splitlines()[0] == "| Item | Value |" and "| requests |" in md
+```
+
+Output:
+
+```text
+| Item | Value |
+|---|---|
+| python | 3.14.7 |
+| implementation | CPython |
+| in_venv | True |
+| platform | Windows-11 |
+| requests | 2.34.2 |
+| pandas | 3.1.2 |
+| no-such-pkg-xyz | not installed |
+```

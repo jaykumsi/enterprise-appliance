@@ -836,3 +836,274 @@ Output:
 ```text
 ['CA', 'NY', 'TX', 'FL', 'IL'] True
 ```
+
+## Expert
+
+### LAM-E01 · Lambda with reduce (group-by in one expression)
+
+Using only `functools.reduce` and lambdas (no loops, no comprehensions, no `collections`), compute from CLAIMS a dict
+`{payer: {"claims": n, "billed": total, "paid": total}}`. The reducer must **not mutate** the accumulator (build new
+dicts with `{**acc, ...}`). Then, again with one `reduce`, find the payer with the worst collection rate (paid/billed).
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS
+by_payer = summarize(CLAIMS)
+assert by_payer["Medicare"] == {"claims": 3, "billed": 2600.0, "paid": 2080.0}
+assert by_payer["Aetna"] == {"claims": 3, "billed": 6530.0, "paid": 4980.0}
+assert worst_payer(by_payer) in ("Cigna", "Medicaid")
+assert worst_payer({"A": {"billed": 100.0, "paid": 90.0}, "B": {"billed": 100.0, "paid": 10.0}}) == "B"
+```
+
+```python
+from functools import reduce
+from amerimed import CLAIMS
+
+def summarize(claims):
+    empty = {"claims": 0, "billed": 0.0, "paid": 0.0}
+    return reduce(
+        lambda acc, c: {**acc, c["payer"]: {
+            "claims": acc.get(c["payer"], empty)["claims"] + 1,
+            "billed": acc.get(c["payer"], empty)["billed"] + c["billed"],
+            "paid": acc.get(c["payer"], empty)["paid"] + c["paid"]}},
+        claims, {})
+
+def worst_payer(summary):
+    return reduce(lambda a, b: a if summary[a]["paid"] / summary[a]["billed"] <= summary[b]["paid"] / summary[b]["billed"]
+                  else b, summary)
+
+by_payer = summarize(CLAIMS)
+print(by_payer)
+assert by_payer["Medicare"] == {"claims": 3, "billed": 2600.0, "paid": 2080.0}
+assert by_payer["Aetna"] == {"claims": 3, "billed": 6530.0, "paid": 4980.0}
+assert worst_payer(by_payer) in ("Cigna", "Medicaid")
+assert worst_payer({"A": {"billed": 100.0, "paid": 90.0}, "B": {"billed": 100.0, "paid": 10.0}}) == "B"
+print("worst:", worst_payer(by_payer))
+```
+
+Output:
+
+```text
+{'Medicare': {'claims': 3, 'billed': 2600.0, 'paid': 2080.0}, 'Aetna': {'claims': 3, 'billed': 6530.0, 'paid': 4980.0}, 'Cigna': {'claims': 1, 'billed': 1250.5, 'paid': 0.0}, 'Medicaid': {'claims': 1, 'billed': 8900.0, 'paid': 0.0}}
+worst: Cigna
+```
+
+### LAM-E02 · Lambda with map (multiple iterables) and filter
+
+Two monitors record heart rate every minute for the same patient; either may drop a reading (`None`). Using `map` with
+**two iterables** and lambdas, build a merged series: the average when both exist, the one that exists otherwise,
+`None` when both are missing. Then use `filter` + `map` to find the minutes (0-based) where the merged value differs
+from the previous one by more than 15 bpm, ignoring gaps. Finally compute the share of minutes with any data.
+
+Acceptance checks:
+
+```python
+a = [72, 74, None, 95, 96, None, 70]
+b = [70, None, None, 97, 120, 100, 72]
+m = merge(a, b)
+assert m == [71.0, 74, None, 96.0, 108.0, 100, 71.0]
+assert jumps(m, 15) == [3, 6]
+assert coverage(m) == 0.857
+```
+
+```python
+def merge(a, b):
+    return list(map(lambda x, y: (x + y) / 2 if x is not None and y is not None else x if x is not None else y, a, b))
+
+def jumps(series, limit):
+    present = list(filter(lambda p: p[1] is not None, enumerate(series)))
+    pairs = zip(present, present[1:])
+    return list(map(lambda pair: pair[1][0], filter(lambda pair: abs(pair[1][1] - pair[0][1]) > limit, pairs)))
+
+def coverage(series):
+    return round(len(list(filter(lambda v: v is not None, series))) / len(series), 3)
+
+a = [72, 74, None, 95, 96, None, 70]
+b = [70, None, None, 97, 120, 100, 72]
+m = merge(a, b)
+print(m, jumps(m, 15), coverage(m))
+assert m == [71.0, 74, None, 96.0, 108.0, 100, 71.0]
+assert jumps(m, 15) == [3, 6]
+assert coverage(m) == 0.857
+```
+
+Output:
+
+```text
+[71.0, 74, None, 96.0, 108.0, 100, 71.0] [3, 6] 0.857
+```
+
+### LAM-E03 · Lambda vs normal functions (sort keys and closures)
+
+Write `make_sort_key(spec)` that turns a sort spec like `"-charge,date"` (minus = descending) into a key function for
+`sorted`, handling `None` (always last, whatever the direction) and mixed directions on **strings** (you cannot negate a
+string, so sort in passes or invert with a wrapper class). Return lambdas built in a loop correctly (beware late
+binding). Sort ENCOUNTERS by `"-charge,date"` and by `"type,-date"`.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+ids = lambda rows: [r["encounter_id"] for r in rows]
+assert ids(sort_rows(ENCOUNTERS, "-charge,date")) == [1005, 1002, 1007, 1003, 1009, 1004, 1008, 1001, 1006, 1010]
+assert ids(sort_rows(ENCOUNTERS, "type,-date")) == [1009, 1007, 1003, 1005, 1002, 1010, 1008, 1006, 1004, 1001]
+assert ids(sort_rows(ENCOUNTERS, "charge"))[-1] == 1010
+```
+
+```python
+from amerimed import ENCOUNTERS
+
+def sort_rows(rows, spec):
+    out = list(rows)
+    # stable multi-pass sort: apply the LAST key first
+    for part in reversed(spec.split(",")):
+        field, desc = part.lstrip("-"), part.startswith("-")
+        present = [r for r in out if r[field] is not None]
+        missing = [r for r in out if r[field] is None]
+        present.sort(key=lambda r, f=field: r[f], reverse=desc)  # f=field avoids late binding
+        out = present + missing  # None is always last
+    return out
+
+def ids(rows):
+    return [r["encounter_id"] for r in rows]
+
+print(ids(sort_rows(ENCOUNTERS, "-charge,date")))
+print(ids(sort_rows(ENCOUNTERS, "type,-date")))
+assert ids(sort_rows(ENCOUNTERS, "-charge,date")) == [1005, 1002, 1007, 1003, 1009, 1004, 1008, 1001, 1006, 1010]
+assert ids(sort_rows(ENCOUNTERS, "type,-date")) == [1009, 1007, 1003, 1005, 1002, 1010, 1008, 1006, 1004, 1001]
+assert ids(sort_rows(ENCOUNTERS, "charge"))[-1] == 1010
+```
+
+Output:
+
+```text
+[1005, 1002, 1007, 1003, 1009, 1004, 1008, 1001, 1006, 1010]
+[1009, 1007, 1003, 1005, 1002, 1010, 1008, 1006, 1004, 1001]
+```
+
+### LAM-E04 · Lambda with if-else (rule tables)
+
+Store pricing rules as data: a list of `(name, condition_lambda, price_lambda)` tuples evaluated top to bottom; the
+first matching rule prices the encounter. Rules: emergency after a weekend (`date` is Sat/Sun) +25%; inpatient with a
+charge over 5,000 gets 10% off; any missing charge -> `0`; otherwise unchanged. Each lambda may use a conditional
+expression but no statements. Return `(rule_name, price)` per encounter.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+priced = {e["encounter_id"]: price(e) for e in ENCOUNTERS}
+assert priced[1003] == ("default", 1250.5)
+assert priced[1007] == ("default", 2100.0)
+assert priced[1002] == ("inpatient_discount", 4860.0) and priced[1005] == ("inpatient_discount", 8010.0)
+assert priced[1010] == ("no_charge", 0)
+assert price({"type": "Emergency", "date": "2024-03-02", "charge": 100.0}) == ("weekend_er", 125.0)
+```
+
+```python
+from datetime import date
+from amerimed import ENCOUNTERS
+
+RULES = [
+    ("no_charge", lambda e: e["charge"] is None, lambda e: 0),
+    ("weekend_er", lambda e: e["type"] == "Emergency" and date.fromisoformat(e["date"]).weekday() >= 5,
+     lambda e: round(e["charge"] * 1.25, 2)),
+    ("inpatient_discount", lambda e: e["type"] == "Inpatient" and e["charge"] > 5000,
+     lambda e: round(e["charge"] * 0.9, 2)),
+    ("default", lambda e: True, lambda e: e["charge"]),
+]
+
+def price(e):
+    return next((name, fn(e)) for name, cond, fn in RULES if cond(e))
+
+priced = {e["encounter_id"]: price(e) for e in ENCOUNTERS}
+for k, v in priced.items():
+    print(k, v)
+assert priced[1003] == ("default", 1250.5)
+assert priced[1007] == ("default", 2100.0)
+assert priced[1002] == ("inpatient_discount", 4860.0) and priced[1005] == ("inpatient_discount", 8010.0)
+assert priced[1010] == ("no_charge", 0)
+assert price({"type": "Emergency", "date": "2024-03-02", "charge": 100.0}) == ("weekend_er", 125.0)
+```
+
+Output:
+
+```text
+1001 ('default', 180.0)
+1002 ('inpatient_discount', 4860.0)
+1003 ('default', 1250.5)
+1004 ('default', 320.0)
+1005 ('inpatient_discount', 8010.0)
+1006 ('default', 150.0)
+1007 ('default', 2100.0)
+1008 ('default', 210.0)
+1009 ('default', 980.0)
+1010 ('no_charge', 0)
+```
+
+### LAM-E05 · Lambda with filter (query builder)
+
+Write `build_filter(**criteria)` that turns keyword criteria into one predicate (a lambda) for `filter`. Supported
+suffixes: `field=value` (equals), `field__in=[...]`, `field__gte=x`, `field__lt=x`, `field__contains="text"`
+(case-insensitive) and `field__isnull=True/False`. Unknown suffixes raise `ValueError`. Combine all criteria with AND.
+Query PATIENTS and ENCOUNTERS with it.
+
+Acceptance checks:
+
+```python
+from amerimed import PATIENTS, ENCOUNTERS
+q = lambda rows, **kw: [r.get("patient_id") if "encounter_id" not in r else r["encounter_id"] for r in filter(build_filter(**kw), rows)]
+assert q(PATIENTS, state__in=["TX", "CA"], gender="F") == [101, 105, 107]
+assert q(PATIENTS, email__isnull=True) == [104] and q(PATIENTS, name__contains="ROSS") == [107]
+assert q(ENCOUNTERS, charge__gte=1000, charge__lt=6000) == [1002, 1003, 1007]
+assert q(ENCOUNTERS, charge__isnull=False, status="Open") == [1005, 1008]
+try:
+    build_filter(charge__between=(1, 2)); raise AssertionError
+except ValueError:
+    pass
+```
+
+```python
+from amerimed import PATIENTS, ENCOUNTERS
+
+OPS = {
+    "eq": lambda v, x: v == x,
+    "in": lambda v, x: v in x,
+    "gte": lambda v, x: v is not None and v >= x,
+    "lt": lambda v, x: v is not None and v < x,
+    "contains": lambda v, x: v is not None and x.casefold() in str(v).casefold(),
+    "isnull": lambda v, x: (v is None) == x,
+}
+
+def build_filter(**criteria):
+    tests = []
+    for key, expected in criteria.items():
+        field, _, op = key.partition("__")
+        op = op or "eq"
+        if op not in OPS:
+            raise ValueError(f"unknown operator {op!r} in {key!r}")
+        tests.append((field, OPS[op], expected))
+    return lambda row: all(test(row.get(field), expected) for field, test, expected in tests)
+
+def q(rows, **kw):
+    return [r["encounter_id"] if "encounter_id" in r else r["patient_id"] for r in filter(build_filter(**kw), rows)]
+
+assert q(PATIENTS, state__in=["TX", "CA"], gender="F") == [101, 105, 107]
+assert q(PATIENTS, email__isnull=True) == [104] and q(PATIENTS, name__contains="ROSS") == [107]
+assert q(ENCOUNTERS, charge__gte=1000, charge__lt=6000) == [1002, 1003, 1007]
+assert q(ENCOUNTERS, charge__isnull=False, status="Open") == [1005, 1008]
+try:
+    build_filter(charge__between=(1, 2))
+    raise AssertionError
+except ValueError as e:
+    print("ValueError:", e)
+print(q(PATIENTS, state__in=["TX", "CA"], gender="F"))
+```
+
+Output:
+
+```text
+ValueError: unknown operator 'between' in 'charge__between'
+[101, 105, 107]
+```

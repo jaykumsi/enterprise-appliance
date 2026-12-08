@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 T = Topic("CSV", "31 · csv Module", "python-libraries/csv",
           "Subtopics: csv.reader, csv.writer, csv.DictReader, csv.DictWriter and writing specific columns. Always open CSV "
@@ -821,3 +821,281 @@ def _():
         w.writerow(["TOTAL", f"{sum(t[0] for t in totals.values()):.2f}", f"{sum(t[1] for t in totals.values()):.2f}"])
     with open("report.csv", newline="") as f:
         print(list(csv.DictReader(line for line in f if not line.startswith("#"))))
+
+
+# ---------------- Expert ----------------
+@T.q(E, "csv.reader (dialects, quoting and embedded newlines)", '''
+A partner sends a semicolon-separated file with a UTF-8 BOM, quoted fields that contain `;`, doubled quotes and a
+**newline inside a quoted note**. Write the file exactly as below, then read it with `csv.Sniffer` to detect the
+dialect, `encoding="utf-8-sig"` to drop the BOM and `newline=""` so the embedded newline survives. Return a list of
+dicts with `billed` as float (comma decimal separator!).
+
+```python
+raw = ('\\ufeffclaim_id;payer;billed;note\\r\\n'
+       'C-5001;Medicare;180,00;"ok"\\r\\n'
+       'C-5003;Cigna;1250,50;"denied; resubmit ""code 97"""\\r\\n'
+       'C-5005;Medicaid;8900,00;"line one\\r\\nline two"\\r\\n')
+Path("partner.csv").write_bytes(raw.encode("utf-8"))
+```
+
+Acceptance checks:
+
+```python
+rows = read_partner("partner.csv")
+assert list(rows[0]) == ["claim_id", "payer", "billed", "note"]
+assert rows[1] == {"claim_id": "C-5003", "payer": "Cigna", "billed": 1250.5, "note": 'denied; resubmit "code 97"'}
+assert rows[2]["note"] == "line one\\r\\nline two" and len(rows) == 3
+```''')
+def _():
+    import csv
+    from pathlib import Path
+
+    raw = ('\ufeffclaim_id;payer;billed;note\r\n'
+           'C-5001;Medicare;180,00;"ok"\r\n'
+           'C-5003;Cigna;1250,50;"denied; resubmit ""code 97"""\r\n'
+           'C-5005;Medicaid;8900,00;"line one\r\nline two"\r\n')
+    Path("partner.csv").write_bytes(raw.encode("utf-8"))
+
+    def read_partner(path):
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            sample = f.read(2048)
+            f.seek(0)
+            dialect = csv.Sniffer().sniff(sample, delimiters=";,\t|")
+            rows = []
+            for row in csv.DictReader(f, dialect=dialect):
+                row["billed"] = float(row["billed"].replace(".", "").replace(",", "."))
+                rows.append(row)
+        return rows
+
+    rows = read_partner("partner.csv")
+    for r in rows:
+        print(r)
+    assert list(rows[0]) == ["claim_id", "payer", "billed", "note"]
+    assert rows[1] == {"claim_id": "C-5003", "payer": "Cigna", "billed": 1250.5, "note": 'denied; resubmit "code 97"'}
+    assert rows[2]["note"] == "line one\r\nline two" and len(rows) == 3
+
+
+@T.q(E, "csv.DictWriter (CSV injection and Excel safety)", """
+Values that start with `=`, `+`, `-`, `@`, tab or carriage return are executed as formulas when a CSV is opened in
+Excel ("CSV injection"). Write `safe_export(rows, path, fields)` with `csv.DictWriter` that prefixes such **text**
+values with a single quote, leaves real numbers (including negative numbers) alone, writes `None` as an empty cell,
+quotes every non-numeric field (`QUOTE_NONNUMERIC`) and uses `utf-8-sig` so Excel shows accents correctly.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+rows = [{"name": "=HYPERLINK(\\"http://x\\")", "balance": -20.5, "note": "@SUM(A1)", "city": "São Paulo"},
+        {"name": "Maria Lopez", "balance": None, "note": "-ok", "city": "Austin"}]
+safe_export(rows, "out.csv", ["name", "balance", "note", "city"])
+text = Path("out.csv").read_text(encoding="utf-8-sig")
+assert text.splitlines()[1] == '"\\'=HYPERLINK(""http://x"")",-20.5,"\\'@SUM(A1)","São Paulo"'
+assert text.splitlines()[2] == '"Maria Lopez","","\\'-ok","Austin"'
+assert Path("out.csv").read_bytes()[:3] == b"\\xef\\xbb\\xbf"
+```""")
+def _():
+    import csv
+    from pathlib import Path
+
+    DANGEROUS = ("=", "+", "-", "@", "\t", "\r")
+
+    def clean(value):
+        if value is None:
+            return ""
+        if isinstance(value, str) and value.startswith(DANGEROUS):
+            return "'" + value
+        return value
+
+    def safe_export(rows, path, fields):
+        with open(path, "w", encoding="utf-8-sig", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=fields, quoting=csv.QUOTE_NONNUMERIC, extrasaction="ignore")
+            w.writeheader()
+            for r in rows:
+                w.writerow({k: clean(r.get(k)) for k in fields})
+
+    rows = [{"name": '=HYPERLINK("http://x")', "balance": -20.5, "note": "@SUM(A1)", "city": "São Paulo"},
+            {"name": "Maria Lopez", "balance": None, "note": "-ok", "city": "Austin"}]
+    safe_export(rows, "out.csv", ["name", "balance", "note", "city"])
+    text = Path("out.csv").read_text(encoding="utf-8-sig")
+    print(text)
+    assert text.splitlines()[1] == '"\'=HYPERLINK(""http://x"")",-20.5,"\'@SUM(A1)","São Paulo"'
+    assert text.splitlines()[2] == '"Maria Lopez","","\'-ok","Austin"'
+    assert Path("out.csv").read_bytes()[:3] == b"\xef\xbb\xbf"
+
+
+@T.q(E, "csv.DictReader (joining two files and streaming aggregation)", """
+Export ENCOUNTERS and CLAIMS to two CSV files, then, reading them back **only with `csv.DictReader`** (no pandas),
+produce `provider_month.csv` with one row per provider and month: `provider_id, month, encounters, charged, paid,
+denied`. Load the smaller file (claims) into a dict for the join and stream the larger one. Empty charge cells count as
+0. Rows are sorted by provider then month; money has 2 decimals.
+
+Acceptance checks:
+
+```python
+import csv
+build_inputs()
+summarize("encounters.csv", "claims.csv", "provider_month.csv")
+rows = list(csv.DictReader(open("provider_month.csv", newline="")))
+assert rows[0] == {"provider_id": "1", "month": "2024-01", "encounters": "1", "charged": "5400.00", "paid": "4860.00", "denied": "0"}
+assert {"provider_id": "3", "month": "2024-03", "encounters": "1", "charged": "980.00", "paid": "0.00", "denied": "1"} in rows
+assert len(rows) == 9 and sum(float(r["charged"]) for r in rows) == 19490.5
+```""")
+def _():
+    import csv
+    from collections import defaultdict
+    from amerimed import ENCOUNTERS, CLAIMS
+
+    def write(path, rows):
+        with open(path, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(rows[0]))
+            w.writeheader()
+            w.writerows(rows)
+
+    def build_inputs():
+        write("encounters.csv", ENCOUNTERS)
+        write("claims.csv", CLAIMS)
+
+    def summarize(enc_path, claims_path, out_path):
+        with open(claims_path, newline="") as f:
+            claims = {row["encounter_id"]: row for row in csv.DictReader(f)}
+        totals = defaultdict(lambda: {"encounters": 0, "charged": 0.0, "paid": 0.0, "denied": 0})
+        with open(enc_path, newline="") as f:
+            for e in csv.DictReader(f):  # streamed, one row at a time
+                t = totals[(int(e["provider_id"]), e["date"][:7])]
+                t["encounters"] += 1
+                t["charged"] += float(e["charge"] or 0)
+                c = claims.get(e["encounter_id"])
+                if c:
+                    t["paid"] += float(c["paid"])
+                    t["denied"] += c["status"] == "Denied"
+        with open(out_path, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["provider_id", "month", "encounters", "charged", "paid", "denied"])
+            for (pid, month), t in sorted(totals.items()):
+                w.writerow([pid, month, t["encounters"], f"{t['charged']:.2f}", f"{t['paid']:.2f}", t["denied"]])
+
+    build_inputs()
+    summarize("encounters.csv", "claims.csv", "provider_month.csv")
+    with open("provider_month.csv", newline="") as f:
+        rows = list(csv.DictReader(f))
+    for r in rows:
+        print(r)
+    assert rows[0] == {"provider_id": "1", "month": "2024-01", "encounters": "1", "charged": "5400.00",
+                       "paid": "4860.00", "denied": "0"}
+    assert {"provider_id": "3", "month": "2024-03", "encounters": "1", "charged": "980.00", "paid": "0.00",
+            "denied": "1"} in rows
+    assert len(rows) == 9 and sum(float(r["charged"]) for r in rows) == 19490.5
+
+
+@T.q(E, "csv.writer (splitting a file by key and size)", """
+Write `split_csv(path, by, max_rows, out_dir)` that splits a large CSV into one file per value of the `by` column
+(e.g. per payer), and further into numbered parts when a file would exceed `max_rows` data rows
+(`Aetna_001.csv`, `Aetna_002.csv`). Every part repeats the header. Keep at most one open file per key (close a part
+before opening the next) and return `{file_name: row_count}`. Test with CLAIMS repeated 5 times (40 rows) written to `claims_x5.csv` with a header.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+parts = split_csv("claims_x5.csv", "payer", 6, "parts")
+assert parts == {"Aetna_001.csv": 6, "Aetna_002.csv": 6, "Aetna_003.csv": 3, "Cigna_001.csv": 5,
+                 "Medicaid_001.csv": 5, "Medicare_001.csv": 6, "Medicare_002.csv": 6, "Medicare_003.csv": 3}
+assert Path("parts/Aetna_003.csv").read_text().splitlines()[0] == "claim_id,encounter_id,payer,billed,paid,status"
+```""")
+def _():
+    import csv
+    from pathlib import Path
+    from amerimed import CLAIMS
+
+    with open("claims_x5.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(CLAIMS[0]))
+        w.writeheader()
+        w.writerows(CLAIMS * 5)
+
+    def split_csv(path, by, max_rows, out_dir):
+        out = Path(out_dir)
+        out.mkdir(exist_ok=True)
+        open_files, counts = {}, {}  # key -> (file, writer, part_no, rows_in_part)
+        with open(path, newline="") as f:
+            reader = csv.reader(f)
+            header = next(reader)
+            col = header.index(by)
+            for row in reader:
+                key = row[col]
+                state = open_files.get(key)
+                if state is None or state[3] == max_rows:
+                    part = 1 if state is None else state[2] + 1
+                    if state:
+                        state[0].close()
+                    fh = open(out / f"{key}_{part:03d}.csv", "w", newline="")
+                    writer = csv.writer(fh)
+                    writer.writerow(header)
+                    state = [fh, writer, part, 0]
+                    open_files[key] = state
+                state[1].writerow(row)
+                state[3] += 1
+                counts[f"{key}_{state[2]:03d}.csv"] = state[3]
+        for fh, *_ in open_files.values():
+            fh.close()
+        return dict(sorted(counts.items()))
+
+    parts = split_csv("claims_x5.csv", "payer", 6, "parts")
+    print(parts)
+    assert parts == {"Aetna_001.csv": 6, "Aetna_002.csv": 6, "Aetna_003.csv": 3, "Cigna_001.csv": 5,
+                     "Medicaid_001.csv": 5, "Medicare_001.csv": 6, "Medicare_002.csv": 6, "Medicare_003.csv": 3}
+    assert Path("parts/Aetna_003.csv").read_text().splitlines()[0] == "claim_id,encounter_id,payer,billed,paid,status"
+
+
+@T.q(E, "Writing specific columns (schema mapping)", """
+A payer requires a different layout. Write `remap(rows, mapping)` where `mapping` is a list of
+`(output_column, source)` and `source` is either a column name, a constant `("const", value)`, or a function
+`(row) -> value`. Write the result with `csv.writer` so that column **order** follows the mapping. Map CLAIMS to:
+`ClaimNumber` (claim_id without `C-`), `PayerCode` (first 3 letters upper-case), `Billed` (2 decimals), `Balance`
+(billed - paid, 2 decimals), `Submitter` (`"AMERIMED"`), `Status` (as is).
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+from amerimed import CLAIMS
+mapping = [("ClaimNumber", lambda r: r["claim_id"].removeprefix("C-")), ("PayerCode", lambda r: r["payer"][:3].upper()),
+           ("Billed", lambda r: f"{r['billed']:.2f}"), ("Balance", lambda r: f"{r['billed'] - r['paid']:.2f}"),
+           ("Submitter", ("const", "AMERIMED")), ("Status", "status")]
+write_mapped(CLAIMS, mapping, "payer_feed.csv")
+lines = Path("payer_feed.csv").read_text().splitlines()
+assert lines[0] == "ClaimNumber,PayerCode,Billed,Balance,Submitter,Status"
+assert lines[3] == "5003,CIG,1250.50,1250.50,AMERIMED,Denied"
+assert len(lines) == 9
+```""")
+def _():
+    import csv
+    from pathlib import Path
+    from amerimed import CLAIMS
+
+    def resolve(source, row):
+        if callable(source):
+            return source(row)
+        if isinstance(source, tuple) and source[0] == "const":
+            return source[1]
+        return row[source]
+
+    def remap(rows, mapping):
+        for row in rows:
+            yield [resolve(src, row) for _, src in mapping]
+
+    def write_mapped(rows, mapping, path):
+        with open(path, "w", newline="") as f:
+            w = csv.writer(f, lineterminator="\n")
+            w.writerow([name for name, _ in mapping])
+            w.writerows(remap(rows, mapping))
+
+    mapping = [("ClaimNumber", lambda r: r["claim_id"].removeprefix("C-")),
+               ("PayerCode", lambda r: r["payer"][:3].upper()),
+               ("Billed", lambda r: f"{r['billed']:.2f}"), ("Balance", lambda r: f"{r['billed'] - r['paid']:.2f}"),
+               ("Submitter", ("const", "AMERIMED")), ("Status", "status")]
+    write_mapped(CLAIMS, mapping, "payer_feed.csv")
+    lines = Path("payer_feed.csv").read_text().splitlines()
+    print("\n".join(lines))
+    assert lines[0] == "ClaimNumber,PayerCode,Billed,Balance,Submitter,Status"
+    assert lines[3] == "5003,CIG,1250.50,1250.50,AMERIMED,Denied"
+    assert len(lines) == 9

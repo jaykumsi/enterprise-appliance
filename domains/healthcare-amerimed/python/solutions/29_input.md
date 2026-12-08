@@ -1122,3 +1122,434 @@ Output:
 ['admit', '--name', '"Maria', 'Lopez"', '--ward', 'ICU']
 admit {'name': 'Maria Lopez', 'ward': 'ICU'}
 ```
+
+## Expert
+
+### INP-E01 · Safe input validation (re-prompting with a retry limit)
+
+Write `ask(prompt, convert, validate=None, attempts=3, input_fn=input)` that keeps asking until `convert` succeeds and
+`validate` returns True, printing a helpful error each time, and raises `ValueError` after `attempts` failures. Empty
+input means "use the default" when a `default=` is given. Use it to collect a patient's systolic BP (int 70-250),
+temperature (float 90-110, default 98.6) and insurance (one of the payers, case-insensitive, returned in canonical
+case). Inject `input_fn` so it can be tested without a keyboard.
+
+Acceptance checks:
+
+```python
+answers = iter(["abc", "300", "142", "", "medicare"])
+fake = lambda prompt: next(answers)
+assert ask("Systolic: ", int, lambda v: 70 <= v <= 250, input_fn=fake) == 142
+assert ask("Temp: ", float, lambda v: 90 <= v <= 110, default=98.6, input_fn=fake) == 98.6
+assert ask("Insurance: ", payer, input_fn=fake) == "Medicare"
+try:
+    ask("Systolic: ", int, input_fn=lambda p: "x", attempts=2); raise AssertionError
+except ValueError:
+    pass
+```
+
+```python
+PAYERS = ["Medicare", "Medicaid", "Aetna", "Cigna", "Self-Pay"]
+
+def payer(text):
+    for p in PAYERS:
+        if p.casefold() == text.strip().casefold():
+            return p
+    raise ValueError(f"unknown payer; choose one of {', '.join(PAYERS)}")
+
+_no_default = object()
+
+def ask(prompt, convert, validate=None, attempts=3, default=_no_default, input_fn=input):
+    for attempt in range(1, attempts + 1):
+        raw = input_fn(prompt).strip()
+        if raw == "" and default is not _no_default:
+            return default
+        try:
+            value = convert(raw)
+        except ValueError as e:
+            print(f"  invalid ({e}); attempt {attempt}/{attempts}")
+            continue
+        if validate is None or validate(value):
+            return value
+        print(f"  {value} is out of range; attempt {attempt}/{attempts}")
+    raise ValueError(f"no valid answer after {attempts} attempts")
+
+answers = iter(["abc", "300", "142", "", "medicare"])
+
+def fake(prompt):
+    value = next(answers)
+    print(f"{prompt}{value}")
+    return value
+
+assert ask("Systolic: ", int, lambda v: 70 <= v <= 250, input_fn=fake) == 142
+assert ask("Temp: ", float, lambda v: 90 <= v <= 110, default=98.6, input_fn=fake) == 98.6
+assert ask("Insurance: ", payer, input_fn=fake) == "Medicare"
+try:
+    ask("Systolic: ", int, input_fn=lambda p: "x", attempts=2)
+    raise AssertionError
+except ValueError as e:
+    print("ValueError:", e)
+```
+
+Output:
+
+```text
+Systolic: abc
+  invalid (invalid literal for int() with base 10: 'abc'); attempt 1/3
+Systolic: 300
+  300 is out of range; attempt 2/3
+Systolic: 142
+Temp: 
+Insurance: medicare
+  invalid (invalid literal for int() with base 10: 'x'); attempt 1/2
+  invalid (invalid literal for int() with base 10: 'x'); attempt 2/2
+ValueError: no valid answer after 2 attempts
+```
+
+### INP-E02 · Multi-line input (a small REPL)
+
+Build an interactive "triage desk" loop using real `input()`: commands `add <pid> <priority 1-5>`, `next` (serve the
+highest priority, FIFO within a priority), `list`, `help` and `quit`. Unknown commands and bad arguments print an error
+and continue; `EOFError` (Ctrl+D / Ctrl+Z) ends the loop like `quit`. Use `heapq` with a counter for FIFO order.
+Return the list of served patient ids.
+
+Acceptance checks (the build feeds these lines to `input()`):
+
+```text
+add 101 3
+add 102 1
+add 103 1
+add oops
+next
+list
+next
+jump
+quit
+```
+
+The function returns `[102, 103]` and `list` prints `101 (priority 3)`.
+
+```python
+import heapq
+import itertools
+
+def triage_desk():
+    queue, order, served = [], itertools.count(), []
+    while True:
+        try:
+            line = input("triage> ").strip()
+        except EOFError:
+            break
+        cmd, *args = line.split() or [""]
+        if cmd == "quit":
+            break
+        elif cmd == "add":
+            try:
+                pid, prio = int(args[0]), int(args[1])
+                if not 1 <= prio <= 5:
+                    raise ValueError("priority must be 1-5")
+            except (IndexError, ValueError) as e:
+                print(f"  usage: add <pid> <priority 1-5> ({e})")
+                continue
+            heapq.heappush(queue, (prio, next(order), pid))
+        elif cmd == "next":
+            if queue:
+                _, _, pid = heapq.heappop(queue)
+                served.append(pid)
+                print(f"  serving {pid}")
+            else:
+                print("  queue empty")
+        elif cmd == "list":
+            for prio, _, pid in sorted(queue):
+                print(f"  {pid} (priority {prio})")
+        elif cmd == "help":
+            print("  add <pid> <prio> | next | list | quit")
+        else:
+            print(f"  unknown command {cmd!r}, type help")
+    return served
+
+served = triage_desk()
+print(served)
+assert served == [102, 103]
+```
+
+Output:
+
+```text
+triage> add 101 3
+triage> add 102 1
+triage> add 103 1
+triage> add oops
+  usage: add <pid> <priority 1-5> (invalid literal for int() with base 10: 'oops')
+triage> next
+  serving 102
+triage> list
+  103 (priority 1)
+  101 (priority 3)
+triage> next
+  serving 103
+triage> jump
+  unknown command 'jump', type help
+triage> quit
+[102, 103]
+```
+
+### INP-E03 · Command-line arguments (sys.argv without argparse)
+
+Write `parse_argv(argv)` for a script `report.py` **without argparse**: it accepts `--from YYYY-MM-DD`, `--to
+YYYY-MM-DD` (both optional, also as `--from=...`), a repeatable `--type` filter, a `-v` flag that may be stacked
+(`-vv` = verbosity 2) and positional output file names. `--` ends option parsing. Errors raise `SystemExit` with
+code 2 and a usage message. Then run the real script with `subprocess` to check `sys.argv` handling end to end.
+
+Acceptance checks:
+
+```python
+o = parse_argv(["--from=2024-02-01", "--type", "Emergency", "-vv", "--type", "Inpatient", "out.csv", "--", "-odd.csv"])
+assert o == {"from": "2024-02-01", "to": None, "types": ["Emergency", "Inpatient"], "verbose": 2, "files": ["out.csv", "-odd.csv"]}
+for bad in (["--from"], ["--from", "2024-13-01"], ["--colour", "red"]):
+    try:
+        parse_argv(bad); raise AssertionError
+    except SystemExit as e:
+        assert e.code == 2
+```
+
+```python
+import subprocess
+import sys
+from datetime import date
+from pathlib import Path
+
+USAGE = "usage: report.py [--from DATE] [--to DATE] [--type T]... [-v...] [--] FILE..."
+
+def fail(msg):
+    print(f"error: {msg}\n{USAGE}", file=sys.stderr)
+    raise SystemExit(2)
+
+def parse_argv(argv):
+    opts = {"from": None, "to": None, "types": [], "verbose": 0, "files": []}
+    args = list(argv)
+    while args:
+        arg = args.pop(0)
+        if arg == "--":
+            opts["files"] += args
+            break
+        if arg.startswith("--"):
+            name, eq, value = arg[2:].partition("=")
+            if name not in ("from", "to", "type"):
+                fail(f"unknown option --{name}")
+            if not eq:
+                if not args:
+                    fail(f"--{name} needs a value")
+                value = args.pop(0)
+            if name == "type":
+                opts["types"].append(value)
+            else:
+                try:
+                    date.fromisoformat(value)
+                except ValueError:
+                    fail(f"--{name}: {value!r} is not a date")
+                opts[name] = value
+        elif arg.startswith("-") and len(arg) > 1 and set(arg[1:]) == {"v"}:
+            opts["verbose"] += len(arg) - 1
+        else:
+            opts["files"].append(arg)
+    return opts
+
+o = parse_argv(["--from=2024-02-01", "--type", "Emergency", "-vv", "--type", "Inpatient", "out.csv", "--",
+                "-odd.csv"])
+print(o)
+assert o == {"from": "2024-02-01", "to": None, "types": ["Emergency", "Inpatient"], "verbose": 2,
+             "files": ["out.csv", "-odd.csv"]}
+for bad in (["--from"], ["--from", "2024-13-01"], ["--colour", "red"]):
+    try:
+        parse_argv(bad)
+        raise AssertionError
+    except SystemExit as e:
+        assert e.code == 2
+
+Path("report.py").write_text("import sys\nprint(sys.argv[1:])\n")
+r = subprocess.run([sys.executable, "report.py", "--type", "Emergency Room", "-v"], capture_output=True, text=True)
+print("script saw:", r.stdout.strip())
+```
+
+Output:
+
+```text
+{'from': '2024-02-01', 'to': None, 'types': ['Emergency', 'Inpatient'], 'verbose': 2, 'files': ['out.csv', '-odd.csv']}
+error: --from needs a value
+usage: report.py [--from DATE] [--to DATE] [--type T]... [-v...] [--] FILE...
+error: --from: '2024-13-01' is not a date
+usage: report.py [--from DATE] [--to DATE] [--type T]... [-v...] [--] FILE...
+error: unknown option --colour
+usage: report.py [--from DATE] [--to DATE] [--type T]... [-v...] [--] FILE...
+script saw: ['--type', 'Emergency Room', '-v']
+```
+
+### INP-E04 · Handling numeric input (units and locales)
+
+Nurses type weights and temperatures in different units. Write `parse_measure(text, kind)` that accepts
+`"72 kg"`, `"158.7 lb"`, `"158.7lbs"`, `"11 st 4 lb"` (stone + pounds) for weight (returns kg rounded to 1 decimal)
+and `"38.2 C"`, `"100.8°F"`, `"100,8 F"` (comma decimal) for temperature (returns °F rounded to 1 decimal). A bare
+number is assumed to be kg / °F. Reject negative values, unknown units and impossible values (weight 0.5-400 kg,
+temperature 85-115 °F) with `ValueError`.
+
+Acceptance checks:
+
+```python
+assert parse_measure("72 kg", "weight") == 72.0 and parse_measure("158.7 lb", "weight") == 72.0
+assert parse_measure("158.7lbs", "weight") == 72.0 and parse_measure("11 st 4 lb", "weight") == 71.7
+assert parse_measure("38.2 C", "temp") == 100.8 and parse_measure("100,8 F", "temp") == 100.8
+assert parse_measure("100.8°F", "temp") == 100.8 and parse_measure("98.6", "temp") == 98.6
+for bad in [("-5 kg", "weight"), ("72 furlongs", "weight"), ("50 C", "temp"), ("", "temp")]:
+    try:
+        parse_measure(*bad); raise AssertionError(bad)
+    except ValueError:
+        pass
+```
+
+```python
+import re
+
+NUMBER = r"(-?\d+(?:[.,]\d+)?)"
+
+def num(s):
+    return float(s.replace(",", "."))
+
+def parse_measure(text, kind):
+    t = text.strip().lower().replace("°", "")
+    if kind == "weight":
+        if m := re.fullmatch(rf"{NUMBER}\s*st\s*{NUMBER}\s*lbs?", t):
+            kg = (num(m[1]) * 14 + num(m[2])) * 0.45359237
+        elif m := re.fullmatch(rf"{NUMBER}\s*(kg|lbs?)?", t):
+            value = num(m[1])
+            kg = value * 0.45359237 if m[2] and m[2].startswith("lb") else value
+        else:
+            raise ValueError(f"cannot read weight {text!r}")
+        if not 0.5 <= kg <= 400:
+            raise ValueError(f"weight {kg:.1f} kg is impossible")
+        return round(kg, 1)
+    if kind == "temp":
+        m = re.fullmatch(rf"{NUMBER}\s*([cf])?", t)
+        if not m:
+            raise ValueError(f"cannot read temperature {text!r}")
+        value = num(m[1])
+        f = value * 9 / 5 + 32 if m[2] == "c" else value
+        if not 85 <= f <= 115:
+            raise ValueError(f"temperature {f:.1f} F is impossible")
+        return round(f, 1)
+    raise ValueError(f"unknown kind {kind!r}")
+
+assert parse_measure("72 kg", "weight") == 72.0 and parse_measure("158.7 lb", "weight") == 72.0
+assert parse_measure("158.7lbs", "weight") == 72.0 and parse_measure("11 st 4 lb", "weight") == 71.7
+assert parse_measure("38.2 C", "temp") == 100.8 and parse_measure("100,8 F", "temp") == 100.8
+assert parse_measure("100.8°F", "temp") == 100.8 and parse_measure("98.6", "temp") == 98.6
+for bad in [("-5 kg", "weight"), ("72 furlongs", "weight"), ("50 C", "temp"), ("", "temp")]:
+    try:
+        parse_measure(*bad)
+        raise AssertionError(bad)
+    except ValueError as e:
+        print("ValueError:", e)
+```
+
+Output:
+
+```text
+ValueError: weight -5.0 kg is impossible
+ValueError: cannot read weight '72 furlongs'
+ValueError: temperature 122.0 F is impossible
+ValueError: cannot read temperature ''
+```
+
+### INP-E05 · The input() function (testing interactive code)
+
+Write an interactive `register_patient()` that asks for name, date of birth and state with `input()`, validates each
+answer (re-asking on bad input), and returns a dict. Then test it **three** ways without a keyboard: (1) replace
+`builtins.input` with `unittest.mock.patch` and `side_effect`, (2) redirect `sys.stdin` to an `io.StringIO`, and
+(3) run it in a subprocess with `input=` text. All three must return the same dict.
+
+Acceptance checks:
+
+```python
+expected = {"name": "Maria Lopez", "dob": "1984-03-12", "state": "TX"}
+answers = ["  maria lopez ", "12/03/1984", "1984-03-12", "Texas", "tx"]
+assert via_mock(answers) == via_stdin(answers) == via_subprocess(answers) == expected
+```
+
+```python
+import builtins
+    import io
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+    from unittest import mock
+
+    SOURCE = '''
+import datetime as dt
+
+def ask(prompt, check):
+    while True:
+        value = input(prompt).strip()
+        try:
+            return check(value)
+        except ValueError as e:
+            print(f"  {e}")
+
+def name_ok(v):
+    if not v:
+        raise ValueError("name is required")
+    return " ".join(v.split()).title()
+
+def dob_ok(v):
+    return dt.date.fromisoformat(v).isoformat()
+
+def state_ok(v):
+    if len(v) != 2 or not v.isalpha():
+        raise ValueError("use a 2-letter state code")
+    return v.upper()
+
+def register_patient():
+    return {"name": ask("Name: ", name_ok), "dob": ask("DOB (YYYY-MM-DD): ", dob_ok),
+            "state": ask("State: ", state_ok)}
+'''
+    Path("registration.py").write_text(SOURCE + '\nif __name__ == "__main__":\n    import json\n'
+                                                '    print(json.dumps(register_patient()))\n')
+    ns = {}
+    exec(SOURCE, ns)
+    register_patient = ns["register_patient"]
+
+    def via_mock(answers):
+        with mock.patch.object(builtins, "input", side_effect=answers):
+            return register_patient()
+
+    def via_stdin(answers):
+        saved = sys.stdin
+        sys.stdin = io.StringIO("\n".join(answers) + "\n")  # the real input() reads sys.stdin
+        try:
+            return register_patient()
+        finally:
+            sys.stdin = saved
+
+    def via_subprocess(answers):
+        r = subprocess.run([sys.executable, "registration.py"], input="\n".join(answers) + "\n",
+                           capture_output=True, text=True)
+        last = r.stdout.strip().splitlines()[-1]  # prompts have no newline, so the JSON follows the last prompt
+        return json.loads(last[last.index("{"):])
+
+    expected = {"name": "Maria Lopez", "dob": "1984-03-12", "state": "TX"}
+    answers = ["  maria lopez ", "12/03/1984", "1984-03-12", "Texas", "tx"]
+    a, b, c = via_mock(answers), via_stdin(answers), via_subprocess(answers)
+    print()
+    print(a)
+    assert a == b == c == expected
+```
+
+Output:
+
+```text
+  Invalid isoformat string: '12/03/1984'
+  use a 2-letter state code
+Name: DOB (YYYY-MM-DD):   Invalid isoformat string: '12/03/1984'
+DOB (YYYY-MM-DD): State:   use a 2-letter state code
+State: 
+{'name': 'Maria Lopez', 'dob': '1984-03-12', 'state': 'TX'}
+```

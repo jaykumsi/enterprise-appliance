@@ -6,18 +6,21 @@ student file and the body (plus its real output) into the instructor file.
 """
 from textwrap import dedent
 
-B, I, A = "Beginner", "Intermediate", "Advanced"
-LEVELS = (B, I, A)
+B, I, A, E = "Beginner", "Intermediate", "Advanced", "Expert"
+LEVELS = (B, I, A, E)
+# Expected questions per level. Capstone topics hold Expert projects only.
+PER_LEVEL = {B: 15, I: 15, A: 15, E: 5}
 REPO = "https://github.com/tinitiateprime/python/tree/main/"
 
 
 class Topic:
-    def __init__(self, code, title, source, intro="", requires=()):
+    def __init__(self, code, title, source, intro="", requires=(), capstone=False):
         self.code = code          # short ID prefix, e.g. LISTS
         self.title = title
         self.source = source      # folder in tinitiateprime/python
         self.intro = dedent(intro).strip()
         self.requires = tuple(requires)   # pip packages the solutions need
+        self.capstone = capstone          # True: multi-topic Expert projects only
         self.items = []
 
     def q(self, level, sub, text, run=True, inputs=None, note=""):

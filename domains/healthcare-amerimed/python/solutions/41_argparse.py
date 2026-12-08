@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 T = Topic("ARG", "41 · argparse (Command-Line Interfaces)", "python-libraries/argparse",
           "Subtopics: positional and optional arguments, types, defaults, choices, flags (store_true), nargs, help text, "
@@ -780,3 +780,381 @@ def _():
     print(resolve(["--password-file", "pw.txt"]), resolve(["--password-env", "AMR_PW"]),
           resolve(["--password-env", "AMR_PW", "--password", "x"]))
     del os.environ["AMR_PW"]
+
+
+# ---------------- Expert ----------------
+@T.q(E, "Subcommands (a complete CLI with shared options)", """
+Build `amerimed` CLI with subcommands using a **parent parser** for shared options (`--format {table,csv,json}`,
+`--verbose/-v` counting): `patients list [--state ST ...] [--insurance NAME]`, `claims summary --by {payer,status}`,
+`claims show CLAIM_ID`. Each subcommand sets `func` with `set_defaults`. `main(argv)` returns an exit code and prints
+the result; an unknown claim id prints an error to stderr and returns 3. Test it entirely by calling `main([...])`
+and capturing stdout with `run(argv) -> (exit_code, stdout_text)`.
+
+Acceptance checks:
+
+```python
+import json
+code, out = run(["patients", "list", "--state", "TX", "CA", "--format", "csv"])
+assert code == 0 and out.splitlines() == ["patient_id,name,state", "101,Maria Lopez,TX", "104,Robert Chen,CA", "105,Emily Davis,TX", "107,Sofia Rossi,CA"]
+code, out = run(["claims", "summary", "--by", "payer", "--format", "json"])
+assert json.loads(out)["Aetna"] == {"claims": 3, "billed": 6530.0, "paid": 4980.0}
+assert run(["claims", "show", "C-9999"])[0] == 3
+assert run(["claims", "show", "C-5003", "-vv"])[1].startswith("C-5003 Cigna Denied 1250.50")
+```""")
+def _():
+    import argparse
+    import contextlib
+    import csv
+    import io
+    import json
+    import sys
+    from amerimed import PATIENTS, CLAIMS
+
+    def render(rows, fmt):
+        if fmt == "json":
+            return json.dumps(rows, indent=2)
+        if not rows:
+            return ""
+        if fmt == "csv":
+            buf = io.StringIO()
+            w = csv.DictWriter(buf, fieldnames=list(rows[0]), lineterminator="\n")
+            w.writeheader()
+            w.writerows(rows)
+            return buf.getvalue().rstrip("\n")
+        cols = list(rows[0])
+        widths = [max(len(c), *(len(str(r[c])) for r in rows)) for c in cols]
+        lines = ["  ".join(c.ljust(w) for c, w in zip(cols, widths))]
+        lines += ["  ".join(str(r[c]).ljust(w) for c, w in zip(cols, widths)) for r in rows]
+        return "\n".join(lines)
+
+    def patients_list(args):
+        rows = [{"patient_id": p["patient_id"], "name": p["name"], "state": p["state"]} for p in PATIENTS
+                if (not args.state or p["state"] in args.state)
+                and (not args.insurance or p["insurance"] == args.insurance)]
+        print(render(rows, args.format))
+        return 0
+
+    def claims_summary(args):
+        out = {}
+        for c in CLAIMS:
+            t = out.setdefault(c[args.by], {"claims": 0, "billed": 0.0, "paid": 0.0})
+            t["claims"] += 1
+            t["billed"] += c["billed"]
+            t["paid"] += c["paid"]
+        if args.format == "json":
+            print(json.dumps(out, indent=2))
+        else:
+            print(render([{args.by: k, **v} for k, v in out.items()], args.format))
+        return 0
+
+    def claims_show(args):
+        claim = next((c for c in CLAIMS if c["claim_id"] == args.claim_id), None)
+        if claim is None:
+            print(f"error: no claim {args.claim_id}", file=sys.stderr)
+            return 3
+        line = f"{claim['claim_id']} {claim['payer']} {claim['status']} {claim['billed']:.2f}"
+        if args.verbose >= 2:
+            line += f" (encounter {claim['encounter_id']}, paid {claim['paid']:.2f})"
+        print(line)
+        return 0
+
+    def build_parser():
+        common = argparse.ArgumentParser(add_help=False)
+        common.add_argument("--format", choices=["table", "csv", "json"], default="table")
+        common.add_argument("-v", "--verbose", action="count", default=0)
+        parser = argparse.ArgumentParser(prog="amerimed")
+        sub = parser.add_subparsers(dest="command", required=True)
+        patients = sub.add_parser("patients").add_subparsers(dest="action", required=True)
+        pl = patients.add_parser("list", parents=[common])
+        pl.add_argument("--state", nargs="+", type=str.upper)
+        pl.add_argument("--insurance")
+        pl.set_defaults(func=patients_list)
+        claims = sub.add_parser("claims").add_subparsers(dest="action", required=True)
+        cs = claims.add_parser("summary", parents=[common])
+        cs.add_argument("--by", choices=["payer", "status"], required=True)
+        cs.set_defaults(func=claims_summary)
+        sh = claims.add_parser("show", parents=[common])
+        sh.add_argument("claim_id")
+        sh.set_defaults(func=claims_show)
+        return parser
+
+    def main(argv=None):
+        args = build_parser().parse_args(argv)
+        return args.func(args)
+
+    def run(argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(argv)
+        return code, out.getvalue()
+
+    code, out = run(["patients", "list", "--state", "TX", "CA", "--format", "csv"])
+    print(out)
+    assert code == 0 and out.splitlines() == ["patient_id,name,state", "101,Maria Lopez,TX", "104,Robert Chen,CA",
+                                              "105,Emily Davis,TX", "107,Sofia Rossi,CA"]
+    code, out = run(["claims", "summary", "--by", "payer", "--format", "json"])
+    assert json.loads(out)["Aetna"] == {"claims": 3, "billed": 6530.0, "paid": 4980.0}
+    assert run(["claims", "show", "C-9999"])[0] == 3
+    print(run(["claims", "show", "C-5003", "-vv"])[1])
+    assert run(["claims", "show", "C-5003", "-vv"])[1].startswith("C-5003 Cigna Denied 1250.50")
+
+
+@T.q(E, "Validation (custom types, actions and cross-argument rules)", """
+Write a CLI parser for a report job with **custom validation**: `--from`/`--to` use a custom type that parses ISO dates
+and raises `argparse.ArgumentTypeError`; `--to` must not be before `--from` (checked after parsing with
+`parser.error`); `--payer` uses a custom `Action` that accepts a comma-separated list, normalises case against the
+known payers and rejects unknown ones; `--limit` must be a positive int. Exit code for bad input is 2 and the message
+must name the argument. Write `parse_error(argv) -> (exit_code, stderr_text)` for the tests.
+
+Acceptance checks:
+
+```python
+import datetime as dt
+a = parse(["--from", "2024-01-01", "--to", "2024-03-31", "--payer", "medicare,AETNA", "--limit", "5"])
+assert a.date_from == dt.date(2024, 1, 1) and a.payer == ["Medicare", "Aetna"] and a.limit == 5
+for bad, needle in ((["--from", "2024-02-30"], "--from"), (["--from", "2024-03-01", "--to", "2024-02-01"], "--to"),
+                    (["--payer", "Humana"], "--payer"), (["--limit", "0"], "--limit")):
+    code, err = parse_error(bad)
+    assert code == 2 and needle in err, (bad, err)
+```""")
+def _():
+    import argparse
+    import contextlib
+    import datetime as dt
+    import io
+
+    PAYERS = ["Medicare", "Medicaid", "Aetna", "Cigna"]
+
+    def iso_date(text):
+        try:
+            return dt.date.fromisoformat(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"{text!r} is not a valid YYYY-MM-DD date") from None
+
+    def positive_int(text):
+        try:
+            value = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"{text!r} is not an integer") from None
+        if value <= 0:
+            raise argparse.ArgumentTypeError(f"{value} must be > 0")
+        return value
+
+    class PayerList(argparse.Action):
+        def __call__(self, parser, namespace, values, option_string=None):
+            known = {p.lower(): p for p in PAYERS}
+            out = []
+            for name in values.split(","):
+                if name.strip().lower() not in known:
+                    parser.error(f"argument {option_string}: unknown payer {name.strip()!r} (choose from {', '.join(PAYERS)})")
+                out.append(known[name.strip().lower()])
+            setattr(namespace, self.dest, out)
+
+    def build():
+        p = argparse.ArgumentParser(prog="report")
+        p.add_argument("--from", dest="date_from", type=iso_date)
+        p.add_argument("--to", dest="date_to", type=iso_date)
+        p.add_argument("--payer", action=PayerList, default=list(PAYERS))
+        p.add_argument("--limit", type=positive_int, default=100)
+        return p
+
+    def parse(argv):
+        p = build()
+        args = p.parse_args(argv)
+        if args.date_from and args.date_to and args.date_to < args.date_from:
+            p.error("argument --to: must not be before --from")
+        return args
+
+    def parse_error(argv):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            try:
+                parse(argv)
+            except SystemExit as e:
+                return e.code, err.getvalue()
+        return 0, ""
+
+    a = parse(["--from", "2024-01-01", "--to", "2024-03-31", "--payer", "medicare,AETNA", "--limit", "5"])
+    assert a.date_from == dt.date(2024, 1, 1) and a.payer == ["Medicare", "Aetna"] and a.limit == 5
+    for bad, needle in ((["--from", "2024-02-30"], "--from"), (["--from", "2024-03-01", "--to", "2024-02-01"], "--to"),
+                        (["--payer", "Humana"], "--payer"), (["--limit", "0"], "--limit")):
+        code, err = parse_error(bad)
+        print(err.strip().splitlines()[-1])
+        assert code == 2 and needle in err, (bad, err)
+
+
+@T.q(E, "Testing CLIs (config file + environment + CLI precedence)", """
+Real tools read settings from three places. Write `resolve(argv, env, config_text)` that merges defaults < INI config
+file (`[report]` section) < environment variables (`AMERIMED_REPORT_<NAME>`) < command-line flags, using
+`parser.set_defaults(**...)` with the lower layers so `--help` shows effective defaults, and so a flag given on the
+command line always wins. Report where each final value came from.
+
+Acceptance checks:
+
+```python
+cfg = "[report]\\nformat = csv\\nlimit = 50\\noutput = /tmp/r.csv\\n"
+env = {"AMERIMED_REPORT_LIMIT": "75", "AMERIMED_REPORT_FORMAT": "json"}
+values, source = resolve(["--format", "table"], env, cfg)
+assert values == {"format": "table", "limit": 75, "output": "/tmp/r.csv"}
+assert source == {"format": "cli", "limit": "env", "output": "config"}
+values, source = resolve([], {}, "")
+assert values == {"format": "table", "limit": 100, "output": "report.txt"} and set(source.values()) == {"default"}
+```""")
+def _():
+    import argparse
+    import configparser
+
+    DEFAULTS = {"format": "table", "limit": 100, "output": "report.txt"}
+
+    def build():
+        p = argparse.ArgumentParser(prog="report")
+        p.add_argument("--format", choices=["table", "csv", "json"])
+        p.add_argument("--limit", type=int)
+        p.add_argument("--output")
+        return p
+
+    def resolve(argv, env, config_text):
+        p = build()
+        layers = [("default", dict(DEFAULTS))]
+        cp = configparser.ConfigParser()
+        cp.read_string(config_text)
+        layers.append(("config", dict(cp["report"]) if cp.has_section("report") else {}))
+        prefix = "AMERIMED_REPORT_"
+        layers.append(("env", {k[len(prefix):].lower(): v for k, v in env.items() if k.startswith(prefix)}))
+        values, source = {}, {}
+        for name, layer in layers:
+            for k, v in layer.items():
+                if k in DEFAULTS:
+                    values[k] = type(DEFAULTS[k])(v)
+                    source[k] = name
+        p.set_defaults(**values)  # --help now shows the effective defaults
+        args = vars(p.parse_args(argv))
+        for k in DEFAULTS:
+            if args[k] != values[k] or any(a == f"--{k}" or a.startswith(f"--{k}=") for a in argv):
+                source[k] = "cli"
+        return args, source
+
+    cfg = "[report]\nformat = csv\nlimit = 50\noutput = /tmp/r.csv\n"
+    env = {"AMERIMED_REPORT_LIMIT": "75", "AMERIMED_REPORT_FORMAT": "json"}
+    values, source = resolve(["--format", "table"], env, cfg)
+    print(values, source)
+    assert values == {"format": "table", "limit": 75, "output": "/tmp/r.csv"}
+    assert source == {"format": "cli", "limit": "env", "output": "config"}
+    values, source = resolve([], {}, "")
+    assert values == {"format": "table", "limit": 100, "output": "report.txt"} and set(source.values()) == {"default"}
+
+
+@T.q(E, "nargs, mutually exclusive groups and argument files", """
+Write a parser for a bulk claims tool: positional `files` (`nargs="+"`), a **required** mutually exclusive group
+`--submit` / `--validate-only` / `--resubmit-denied`, an optional `--exclude` that can be repeated
+(`action="append"`), and support for **argument files**: `fromfile_prefix_chars="@"` so `@args.txt` loads one argument
+per line (override `convert_arg_line_to_args` to allow comments with `#` and several args per line).
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+Path("args.txt").write_text("# nightly run\\n--validate-only\\nclaims_jan.csv claims_feb.csv  # two files\\n--exclude C-5003\\n")
+a = parse(["@args.txt", "--exclude", "C-5008"])
+assert a.files == ["claims_jan.csv", "claims_feb.csv"] and a.mode == "validate" and a.exclude == ["C-5003", "C-5008"]
+for bad in (["x.csv"], ["x.csv", "--submit", "--validate-only"], ["--submit"]):
+    try:
+        parse(bad); raise AssertionError(bad)
+    except SystemExit as e:
+        assert e.code == 2
+```""")
+def _():
+    import argparse
+    import contextlib
+    import io
+    from pathlib import Path
+
+    class Parser(argparse.ArgumentParser):
+        def convert_arg_line_to_args(self, line):
+            return line.split("#", 1)[0].split()  # comments and several args per line
+
+    def build():
+        p = Parser(prog="claims-bulk", fromfile_prefix_chars="@")
+        p.add_argument("files", nargs="+")
+        mode = p.add_mutually_exclusive_group(required=True)
+        mode.add_argument("--submit", dest="mode", action="store_const", const="submit")
+        mode.add_argument("--validate-only", dest="mode", action="store_const", const="validate")
+        mode.add_argument("--resubmit-denied", dest="mode", action="store_const", const="resubmit")
+        p.add_argument("--exclude", action="append", default=[], metavar="CLAIM_ID")
+        return p
+
+    def parse(argv):
+        with contextlib.redirect_stderr(io.StringIO()):
+            return build().parse_args(argv)
+
+    Path("args.txt").write_text("# nightly run\n--validate-only\nclaims_jan.csv claims_feb.csv  # two files\n"
+                                "--exclude C-5003\n")
+    a = parse(["@args.txt", "--exclude", "C-5008"])
+    print(vars(a))
+    assert a.files == ["claims_jan.csv", "claims_feb.csv"] and a.mode == "validate"
+    assert a.exclude == ["C-5003", "C-5008"]
+    for bad in (["x.csv"], ["x.csv", "--submit", "--validate-only"], ["--submit"]):
+        try:
+            parse(bad)
+            raise AssertionError(bad)
+        except SystemExit as e:
+            assert e.code == 2
+
+
+@T.q(E, "Help text (a CLI that documents itself)", """
+Write a parser whose `--help` is good enough for staff: a description, an epilog with **examples** kept as written
+(`RawDescriptionHelpFormatter`), argument groups ("Input", "Output"), `metavar`s, defaults shown automatically
+(combine `ArgumentDefaultsHelpFormatter` with the raw formatter through multiple inheritance), and `%(prog)s` in the
+examples. Also add a `--version` action. Capture the help text and check it.
+
+Acceptance checks:
+
+```python
+h = help_text()
+assert "Input:" in h and "Output:" in h and "--out PATH" in h
+assert "(default: 30)" in h and "amerimed-export --days 7 --out week.csv" in h
+assert version_text() == "amerimed-export 2.1.0"
+```""")
+def _():
+    import argparse
+    import contextlib
+    import io
+
+    class Formatter(argparse.RawDescriptionHelpFormatter, argparse.ArgumentDefaultsHelpFormatter):
+        pass
+
+    EPILOG = """examples:
+  %(prog)s --days 7 --out week.csv
+  %(prog)s --payer Medicare --days 90 --format json
+"""
+
+    def build():
+        p = argparse.ArgumentParser(prog="amerimed-export", formatter_class=Formatter,
+                                    description="Export AmeriMed encounters and claims for reporting.",
+                                    epilog=EPILOG)
+        p.add_argument("--version", action="version", version="%(prog)s 2.1.0")
+        inp = p.add_argument_group("Input")
+        inp.add_argument("--days", type=int, default=30, metavar="N", help="how many days back to export")
+        inp.add_argument("--payer", metavar="NAME", help="only this payer")
+        out = p.add_argument_group("Output")
+        out.add_argument("--out", metavar="PATH", default="export.csv", help="file to write")
+        out.add_argument("--format", choices=["csv", "json"], default="csv", help="file format")
+        return p
+
+    def help_text():
+        return build().format_help()
+
+    def version_text():
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            try:
+                build().parse_args(["--version"])
+            except SystemExit:
+                pass
+        return buf.getvalue().strip()
+
+    h = help_text()
+    print(h)
+    assert "Input:" in h and "Output:" in h and "--out PATH" in h
+    assert "(default: 30)" in h and "amerimed-export --days 7 --out week.csv" in h
+    assert version_text() == "amerimed-export 2.1.0"

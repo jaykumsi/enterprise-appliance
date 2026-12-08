@@ -224,3 +224,117 @@ slow query to 2 seconds; catch the timeout error.
 
 Oracle `DATE` includes a time part and comes back as `datetime`. Show the bug of comparing `enc_date = DATE '2024-01-05'` when rows have times, and the fix
 `enc_date >= :d AND enc_date < :d + 1`, by simulating rows in Python.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### ORA-E01 · executemany with batch errors (load what you can, report the rest)
+
+`cursor.executemany(sql, rows, batcherrors=True)` lets Oracle insert every good row and collect the bad ones instead of
+failing the whole batch; `cursor.getbatcherrors()` returns error objects with `.offset` (row index) and `.message`.
+Write `load_claims(conn, rows, max_errors=10)` that uses it, commits only if the number of errors is within
+`max_errors` (otherwise rolls back), and returns `{"loaded": n, "errors": [(claim_id, message)], "committed": bool}`.
+Unit-test it with `fake_conn(errors)` (a `MagicMock` connection whose cursor's `getbatcherrors` returns the
+given list) and a small `FakeErr(offset, message)` dataclass.
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS
+rows = [(c["claim_id"], c["billed"]) for c in CLAIMS]
+conn = fake_conn([FakeErr(2, "ORA-00001: unique constraint violated"), FakeErr(5, "ORA-01400: cannot insert NULL")])
+r = load_claims(conn, rows)
+assert r == {"loaded": 6, "errors": [("C-5003", "ORA-00001: unique constraint violated"), ("C-5006", "ORA-01400: cannot insert NULL")], "committed": True}
+cur = conn.cursor.return_value
+assert cur.executemany.call_args.kwargs == {"batcherrors": True} and cur.executemany.call_args.args[0].count(":") == 2
+conn2 = fake_conn([FakeErr(i, "ORA-00001") for i in range(3)])
+assert load_claims(conn2, rows, max_errors=2)["committed"] is False and conn2.rollback.called
+```
+
+### ORA-E02 · Bind variables (the 1,000-item IN-list limit)
+
+Oracle raises `ORA-01795` when an `IN (...)` list has more than **1,000** expressions. Write `in_list_query(column, ids,
+chunk=1000)` returning `(sql, binds)` that splits the ids into `(col IN (:1, ..., :1000) OR col IN (:1001, ...))`
+groups with **numbered** binds, deduplicates the ids while keeping their order, and returns `1 = 0` for an empty list
+(never invalid SQL). Prove the generated SQL on SQLite by translating `:n` to `?n` (SQLite's numbered placeholder).
+
+Acceptance checks:
+
+```python
+sql, binds = in_list_query("encounter_id", list(range(1000, 3500)) + [1001])
+assert sql.count(" IN (") == 3 and ":1000)" in sql and "(:1001" in sql and len(binds) == 2500
+assert in_list_query("encounter_id", []) == ("1 = 0", [])
+assert run_on_sqlite(*in_list_query("encounter_id", [1010, 1003, 1003, 9999])) == [1003, 1010]
+assert len(run_on_sqlite(sql, binds)) == 10
+```
+
+### ORA-E03 · PL/SQL calls (callfunc, callproc and OUT variables)
+
+Write a small data-access layer for an Oracle billing package: `balance(conn, pid)` uses
+`cursor.callfunc("billing_pkg.patient_balance", oracledb.DB_TYPE_NUMBER, [pid])`; `close_encounter(conn, eid, charge)`
+uses `cursor.callproc("billing_pkg.close_encounter", [eid, charge, status_var])` where `status_var =
+cursor.var(oracledb.DB_TYPE_VARCHAR)` is an OUT parameter read with `.getvalue()`; a non-`OK` status raises
+`BillingError`. Include the PL/SQL package spec as text. Test with mocks: the right names, types and arguments.
+
+Acceptance checks:
+
+```python
+from unittest import mock
+import oracledb
+conn = mock.MagicMock()
+cur = conn.cursor.return_value.__enter__.return_value
+cur.callfunc.return_value = 100.0
+assert balance(conn, 101) == 100.0
+cur.callfunc.assert_called_once_with("billing_pkg.patient_balance", oracledb.DB_TYPE_NUMBER, [101])
+cur.var.return_value.getvalue.return_value = "OK"
+close_encounter(conn, 1010, 95.0)
+assert cur.callproc.call_args.args[0] == "billing_pkg.close_encounter" and cur.callproc.call_args.args[1][:2] == [1010, 95.0]
+cur.var.assert_called_with(oracledb.DB_TYPE_VARCHAR)
+cur.var.return_value.getvalue.return_value = "ALREADY_CLOSED"
+try:
+    close_encounter(conn, 1001, 1.0); raise AssertionError
+except BillingError as e:
+    assert "ALREADY_CLOSED" in str(e)
+assert "FUNCTION patient_balance" in PACKAGE_SPEC
+```
+
+### ORA-E04 · Dates (index-friendly date ranges instead of TRUNC)
+
+Oracle `DATE` columns include a time. `WHERE TRUNC(visit_time) = :d` is correct but cannot use a normal index on
+`visit_time`; the index-friendly form is a **half-open range** `visit_time >= :d AND visit_time < :d + 1`. Write
+`day_range(day)`, `month_range(year, month)` (handling December) and `range_sql(column, start, end)` that returns the
+Oracle SQL with binds. Prove the range logic with SQLite on timestamps at 00:00:00, 23:59:59 and the next midnight
+(the next midnight must be **excluded**). `count_on_sqlite(day)` and `count_month_on_sqlite(year, month)` count rows
+of a `visits(visit_time)` table holding `2024-02-29 23:59:59`, `2024-03-01 00:00:00`, `2024-03-01 23:59:59`,
+`2024-03-02 00:00:00`, `2024-02-01 00:00:00`, `2024-02-15 12:00:00` and `2024-02-28 08:30:00`.
+
+Acceptance checks:
+
+```python
+import datetime as dt
+assert month_range(2024, 12) == (dt.datetime(2024, 12, 1), dt.datetime(2025, 1, 1))
+assert range_sql("visit_time", *day_range(dt.date(2024, 3, 1))) == ("visit_time >= :start_ts AND visit_time < :end_ts",
+    {"start_ts": dt.datetime(2024, 3, 1), "end_ts": dt.datetime(2024, 3, 2)})
+assert count_on_sqlite(dt.date(2024, 3, 1)) == 2
+assert count_month_on_sqlite(2024, 2) == 4
+```
+
+### ORA-E05 · Hierarchical queries (CONNECT BY and recursive CTEs)
+
+Providers refer patients to other providers; the `referrals` table has `(provider_id, referred_by)`. Write the Oracle
+query with `START WITH referred_by IS NULL CONNECT BY PRIOR provider_id = referred_by` returning each provider's
+`LEVEL` and `SYS_CONNECT_BY_PATH(name, '/')`. Then write the **portable** recursive CTE (`WITH RECURSIVE` in SQLite /
+PostgreSQL, plain `WITH` in Oracle 11gR2+) and run it on SQLite: it must return the same levels and paths, ordered
+depth-first like `CONNECT BY` (use the path as the sort key). Test data: the 4 PROVIDERS plus provider 5
+`Dr. Ana Silva`; referrals `(1, None), (2, 1), (3, 2), (4, 2), (5, 1)`; write `referral_tree()` returning the rows.
+
+Acceptance checks:
+
+```python
+rows = referral_tree()
+assert rows[0] == (1, 1, "/Dr. Priya Nair")
+assert (3, 3, "/Dr. Priya Nair/Dr. Thomas Reed/Dr. Laura Kim") in rows
+assert [r[0] for r in rows] == [1, 5, 2, 3, 4]
+assert "CONNECT BY PRIOR r.provider_id = r.referred_by" in ORACLE_SQL
+```

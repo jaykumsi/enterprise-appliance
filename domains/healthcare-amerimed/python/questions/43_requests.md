@@ -217,3 +217,122 @@ the requests version.
 
 Script a full workflow against the API: register a new patient, verify they appear in a filtered search, update their insurance, fetch their claims
 (none yet), then delete them; assert each step's status code and print a step log.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### HTTP-E01 · Sessions (a typed API client with errors and pagination)
+
+Write an `AmeriMedClient(base_url, token=None, timeout=5)` that wraps one `requests.Session`: sets the
+`Authorization` header when a token is given, applies a default timeout to **every** request, maps error responses to
+exceptions (`NotFound`, `Unauthorized`, and `ApiError(status, body)` for anything else >= 400), and offers
+`patient(pid)`, `claims(status=None)` and a generator `iter_patients(per_page=2, **filters)` that follows the API's
+`next` links. Use it as a context manager that closes the session.
+
+Acceptance checks:
+
+```python
+base, server = start_api()
+with AmeriMedClient(base) as api:
+    assert [p["patient_id"] for p in api.iter_patients(state="TX")] == [101, 105]
+    assert len(list(api.iter_patients(per_page=3))) == 8 and api.pages_fetched == 4
+    try:
+        api.patient(999); raise AssertionError
+    except NotFound:
+        pass
+    try:
+        api.claims(); raise AssertionError
+    except Unauthorized:
+        pass
+with AmeriMedClient(base, token="amerimed-token") as api:
+    assert [c["claim_id"] for c in api.claims(status="Denied")] == ["C-5003", "C-5008"]
+server.shutdown()
+```
+
+### HTTP-E02 · Retries (urllib3 Retry on an HTTPAdapter)
+
+Mount an `HTTPAdapter` with `urllib3.util.Retry` on a session so that GET requests to `/flaky` (which fails with 503
+twice, then succeeds) are retried automatically: `total=3`, `status_forcelist=[502, 503, 504]`, a small
+`backoff_factor`, `respect_retry_after_header=True`, and `allowed_methods` limited to idempotent methods. Prove that the
+call succeeds on the 3rd attempt, that with `total=1` it raises `requests.exceptions.RetryError`, and explain in a
+comment why POST must not be retried blindly.
+
+Acceptance checks:
+
+```python
+import requests
+base, server = start_api()
+s = retrying_session(total=3)
+r = s.get(base + "/flaky", timeout=5)
+assert r.status_code == 200 and r.json()["attempt"] == 3
+try:
+    retrying_session(total=1).get(base + "/flaky", timeout=5); raise AssertionError
+except requests.exceptions.RetryError:
+    pass
+server.shutdown()
+```
+
+### HTTP-E03 · Timeouts (connect vs read, and concurrent requests)
+
+Fetch 6 slow resources (`/slow?seconds=0.4`) **concurrently** with a `ThreadPoolExecutor(max_workers=6)`, giving each
+thread its **own** `Session` (sessions are not guaranteed thread-safe; use `threading.local`). Prove the total time is
+well under the sequential time. Then show the difference between the connect and read timeout with
+`timeout=(3.05, 0.2)` on `/slow?seconds=1`: it raises `requests.exceptions.ReadTimeout`, which you catch and report
+along with how long the call actually took.
+
+Acceptance checks:
+
+```python
+base, server = start_api()
+elapsed, results = fetch_all(base, 6, 0.4)
+assert results == [{"ok": True}] * 6 and elapsed < 6 * 0.4 / 2
+kind, took = slow_call(base)
+assert kind == "ReadTimeout" and took < 0.9
+server.shutdown()
+```
+
+### HTTP-E04 · POST, PUT, PATCH and DELETE (synchronising a local list with the API)
+
+Write `sync(api_base, desired)` that makes the API's patients match a desired list with the **fewest** calls:
+POST patients that are new (no `patient_id`), PATCH only the fields that changed, DELETE patients that are no longer
+wanted, and leave unchanged ones alone. Read the current state with pagination. Return the list of calls made
+(`(method, path)`), then re-read the API and prove it now equals `desired` (ignoring the new ids) with a helper `current(base) -> {patient_id: patient}`.
+
+Acceptance checks:
+
+```python
+from amerimed import PATIENTS
+base, server = start_api()
+desired = [dict(p) for p in PATIENTS if p["patient_id"] not in (106, 108)]
+desired[0]["phone"] = "512-555-9999"
+desired.append({"name": "Grace Hopper", "dob": "1906-12-09", "state": "NY"})
+calls = sync(base, desired)
+assert sorted(calls) == [("DELETE", "/patients/106"), ("DELETE", "/patients/108"), ("PATCH", "/patients/101"), ("POST", "/patients")]
+after = current(base)
+assert len(after) == 7 and after[101]["phone"] == "512-555-9999" and any(p["name"] == "Grace Hopper" for p in after.values())
+server.shutdown()
+```
+
+### HTTP-E05 · Testing HTTP code (a fake transport adapter)
+
+Unit tests must not hit real payer APIs. Write a `FakeAdapter(requests.adapters.BaseAdapter)` that returns canned
+responses keyed by `(method, url_path)`, records every request (method, URL, headers, JSON body) and can simulate a
+`ConnectionError`. Write `fake_session(routes) -> (session, adapter)` that mounts it on a
+session for `https://payer.example/` (with an `X-Api-Key: test-key` header) and test an `check_eligibility(session,
+patient)` function that POSTs `{"member_id", "dob"}`, returns `"active"`/`"inactive"`, and returns `"unknown"` on
+connection errors or 5xx responses.
+
+Acceptance checks:
+
+```python
+from amerimed import PATIENTS
+s, fake = fake_session({("POST", "/eligibility"): (200, {"status": "active"})})
+assert check_eligibility(s, PATIENTS[0]) == "active"
+assert fake.requests[0]["json"] == {"member_id": "AM-101", "dob": "1984-03-12"}
+assert fake.requests[0]["headers"]["X-Api-Key"] == "test-key"
+s2, _ = fake_session({("POST", "/eligibility"): (503, {"error": "down"})})
+assert check_eligibility(s2, PATIENTS[0]) == "unknown"
+s3, _ = fake_session({("POST", "/eligibility"): ConnectionError("no route")})
+assert check_eligibility(s3, PATIENTS[0]) == "unknown"
+```

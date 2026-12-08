@@ -218,3 +218,114 @@ leaves the original untouched; the in-place one mutates and returns None. Show b
 
 Write a fully typed function `summarize(rows: Iterable[Mapping[str, Any]], key: str, value: str) -> dict[str, float]` that
 sums `value` grouped by `key`, skipping None. Use it for charges by type and paid by payer; print `typing.get_type_hints`.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### FUNC-E01 · Default arguments (the mutable default trap)
+
+This function has a bug that only shows up on the second call:
+
+```python
+def add_allergy(allergy, allergies=[]):
+    allergies.append(allergy)
+    return allergies
+```
+
+Demonstrate the bug, explain it in a comment, then write a correct `add_allergy(allergy, allergies=None)` that also
+refuses duplicates (case-insensitive) and returns a **new** list without changing the caller's list.
+
+Acceptance checks:
+
+```python
+assert add_allergy("Latex") == ["Latex"]
+assert add_allergy("Sulfa") == ["Sulfa"]                 # the buggy version returns ["Latex", "Sulfa"]
+mine = ["Penicillin"]
+assert add_allergy("penicillin", mine) == ["Penicillin"]
+assert add_allergy("Latex", mine) == ["Penicillin", "Latex"] and mine == ["Penicillin"]
+```
+
+### FUNC-E02 · *args and **kwargs (keyword-only and positional-only)
+
+Write `query(table, /, *conditions, limit=None, order_by=None, **equals)` that builds a parameterised SQL string and a
+parameter list. `table` is positional-only, `limit`/`order_by` are keyword-only, `*conditions` are raw SQL fragments,
+`**equals` become `col = %s` with the value as a parameter (a `None` value becomes `col IS NULL` with no parameter).
+Conditions are joined with `AND` in this order: raw conditions, then equals in the order given. Reject column names
+that are not identifiers with `ValueError` (SQL injection guard).
+
+Acceptance checks:
+
+```python
+sql, params = query("encounters", "charge > 1000", status="Closed", provider_id=1, order_by="date", limit=5)
+assert sql == "SELECT * FROM encounters WHERE charge > 1000 AND status = %s AND provider_id = %s ORDER BY date LIMIT 5"
+assert params == ["Closed", 1]
+assert query("claims", paid=None) == ("SELECT * FROM claims WHERE paid IS NULL", [])
+assert query("patients") == ("SELECT * FROM patients", [])
+for bad in (lambda: query(table="x"), lambda: query("x", 5), lambda: query("x", order_by="date; DROP TABLE x")):
+    try:
+        bad(); raise AssertionError
+    except (TypeError, ValueError):
+        pass
+```
+
+### FUNC-E03 · Recursion
+
+Write `explode_bom(item, bom, qty=1)` that recursively expands a surgical kit bill of materials into base supplies with
+total quantities, where `bom = {kit: [(component, qty), ...]}` and anything not in `bom` is a base supply. Detect
+cycles (a kit that contains itself, directly or indirectly) and raise `ValueError` showing the cycle path. Return a dict
+sorted by supply name.
+
+Acceptance checks:
+
+```python
+bom = {"ortho_kit": [("suture_kit", 2), ("gauze", 10), ("cast_kit", 1)],
+       "suture_kit": [("suture", 3), ("gauze", 2), ("gloves", 2)],
+       "cast_kit": [("plaster", 4), ("gloves", 2)]}
+assert explode_bom("ortho_kit", bom) == {"gauze": 14, "gloves": 6, "plaster": 4, "suture": 6}
+assert explode_bom("ortho_kit", bom, 3)["gloves"] == 18
+assert explode_bom("gauze", bom) == {"gauze": 1}
+try:
+    explode_bom("a", {"a": [("b", 1)], "b": [("c", 1)], "c": [("a", 1)]}); raise AssertionError
+except ValueError as e:
+    assert "a -> b -> c -> a" in str(e)
+```
+
+### FUNC-E04 · Scope of variables (global, nonlocal, closures)
+
+Write `make_counter_bank()` that returns three functions sharing private state through a closure:
+`issue(prefix)` returns the next id for a prefix (`"RX-0001"`, `"RX-0002"`, `"LAB-0001"`, ...), `peek(prefix)` returns
+the last issued number without changing it (0 if none), and `reset(prefix=None)` resets one prefix or all of them.
+Use `nonlocal` where needed, and **no** globals or classes. Two banks must be independent.
+
+Acceptance checks:
+
+```python
+issue, peek, reset = make_counter_bank()
+assert [issue("RX"), issue("RX"), issue("LAB")] == ["RX-0001", "RX-0002", "LAB-0001"]
+assert peek("RX") == 2 and peek("XR") == 0
+reset("RX"); assert issue("RX") == "RX-0001" and peek("LAB") == 1
+reset(); assert peek("LAB") == 0
+issue2, peek2, _ = make_counter_bank()
+assert issue2("RX") == "RX-0001" and peek("RX") == 0
+```
+
+### FUNC-E05 · Return values and function design (validation pipeline)
+
+Write a validation pipeline: `validate(record, *checks)` runs every check function on a record and returns
+`(is_valid, errors)` where `errors` is a list of strings. Each check returns `None` (ok) or an error message. Write the
+checks as small functions: `required(*fields)` and `in_range(field, lo, hi)` are **check factories** that return
+check functions; `valid_date(field)` checks ISO dates. Validate every ENCOUNTERS row with: required encounter_id,
+patient_id, date; charge in 0..10000; valid date.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+checks = (required("encounter_id", "patient_id", "date", "charge"), in_range("charge", 0, 10000), valid_date("date"))
+results = {e["encounter_id"]: validate(e, *checks) for e in ENCOUNTERS}
+assert results[1001] == (True, [])
+assert results[1010] == (False, ["charge is required", "charge is missing"])
+bad = {"encounter_id": 1, "patient_id": None, "date": "2024-02-30", "charge": -5}
+assert validate(bad, *checks) == (False, ["patient_id is required", "charge -5 outside 0..10000", "date '2024-02-30' is not a valid date"])
+```

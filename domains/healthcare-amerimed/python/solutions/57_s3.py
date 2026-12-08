@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 T = Topic("S3", "57 · Amazon S3 with boto3 (Upload and Download)", "python-libraries/s3-download-and-upload",
           "Subtopics: creating an S3 client, uploading and downloading files (`upload_file`, `download_file`, `put_object`, "
@@ -727,3 +727,316 @@ def _():
     s3.create_bucket(Bucket="amerimed-test")
     s3.put_object(Bucket="amerimed-test", Key="hello.txt", Body=b"hello from the emulator")
     print([o["Key"] for o in s3.list_objects_v2(Bucket="amerimed-test").get("Contents", [])])
+
+
+# ---------------- Expert ----------------
+@T.q(E, "Multipart transfers (part sizing and multipart ETags)", """
+S3 multipart uploads need parts of at least 5 MiB (except the last) and at most 10,000 parts. Write
+`plan_parts(size, preferred=8 * 1024**2)` returning the part size and count (grow the part size in whole MiB when the
+preferred size would need more than 10,000 parts), and `multipart_etag(path, part_size)` that computes the ETag S3 gives
+a multipart object: the MD5 of the concatenated binary MD5s of each part, hex, plus `-<parts>`. This lets you verify an
+upload without downloading it. Single-part objects have a plain MD5 ETag.
+
+Acceptance checks:
+
+```python
+import hashlib
+from pathlib import Path
+Path("small.txt").write_bytes(b"hello")
+assert plan_parts(20 * 1024**2) == (8 * 1024**2, 3)
+assert plan_parts(200 * 1024**3)[1] <= 10_000 and plan_parts(200 * 1024**3)[0] % 1024**2 == 0
+assert plan_parts(1024) == (8 * 1024**2, 1)
+Path("scan.bin").write_bytes(bytes(range(256)) * 50_000)          # 12.8 MB
+etag = multipart_etag("scan.bin", 5 * 1024**2)
+assert etag.endswith("-3") and len(etag) == 34
+assert multipart_etag("small.txt", 5 * 1024**2) == hashlib.md5(b"hello").hexdigest()
+```""")
+def _():
+    import hashlib
+    from pathlib import Path
+
+    MIB = 1024 ** 2
+
+    def plan_parts(size, preferred=8 * MIB, max_parts=10_000, minimum=5 * MIB):
+        part = max(preferred, minimum)
+        while -(-size // part) > max_parts:
+            part += MIB
+        return part, max(1, -(-size // part))
+
+    def multipart_etag(path, part_size):
+        digests = []
+        with open(path, "rb") as f:
+            while chunk := f.read(part_size):
+                digests.append(hashlib.md5(chunk).digest())
+        if len(digests) <= 1:  # single part: the ETag is simply the MD5 of the content
+            return digests[0].hex() if digests else hashlib.md5(b"").hexdigest()
+        return f"{hashlib.md5(b''.join(digests)).hexdigest()}-{len(digests)}"
+
+    Path("small.txt").write_bytes(b"hello")
+    assert plan_parts(20 * MIB) == (8 * MIB, 3)
+    print("200 GiB ->", plan_parts(200 * 1024 ** 3))
+    assert plan_parts(200 * 1024 ** 3)[1] <= 10_000 and plan_parts(200 * 1024 ** 3)[0] % MIB == 0
+    assert plan_parts(1024) == (8 * MIB, 1)
+    Path("scan.bin").write_bytes(bytes(range(256)) * 50_000)
+    etag = multipart_etag("scan.bin", 5 * MIB)
+    print(etag)
+    assert etag.endswith("-3") and len(etag) == 34
+    assert multipart_etag("small.txt", 5 * MIB) == hashlib.md5(b"hello").hexdigest()
+
+
+@T.q(E, "Listing with pagination (folder sizes from a stubbed client)", """
+Write `folder_sizes(client, bucket, prefix, depth=2)` that uses the `list_objects_v2` **paginator** to walk every
+object under a prefix and returns total bytes and object count per "folder" at the given depth (e.g.
+`reports/2024/`), sorted by size descending. Test it offline with `botocore.stub.Stubber` and **three** pages joined by
+`NextContinuationToken`, asserting the stubbed request parameters (including `ContinuationToken`).
+
+Acceptance checks:
+
+```python
+r = stubbed_folder_sizes()
+assert r == [("reports/2024/", 7000, 3), ("reports/2023/", 2500, 2), ("reports/", 10, 1)]
+```""")
+def _():
+    from collections import defaultdict
+    from botocore.stub import Stubber
+
+    def folder_sizes(client, bucket, prefix, depth=2):
+        totals = defaultdict(lambda: [0, 0])
+        for page in client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
+            for obj in page.get("Contents", []):
+                parts = obj["Key"].split("/")[:-1]
+                folder = "/".join(parts[:depth]) + "/"
+                totals[folder][0] += obj["Size"]
+                totals[folder][1] += 1
+        return sorted(((k, v[0], v[1]) for k, v in totals.items()), key=lambda t: -t[1])
+
+    def stubbed_folder_sizes():
+        client = offline_client()
+        pages = [
+            ([("reports/2024/01/claims.csv", 3000), ("reports/2024/02/claims.csv", 2000)], "t1"),
+            ([("reports/2024/03/claims.csv", 2000), ("reports/2023/12/claims.csv", 1500)], "t2"),
+            ([("reports/2023/11/claims.csv", 1000), ("reports/readme.txt", 10)], None),
+        ]
+        with Stubber(client) as stub:
+            token = None
+            for objects, next_token in pages:
+                response = {"Contents": [{"Key": k, "Size": s} for k, s in objects], "KeyCount": len(objects),
+                            "IsTruncated": next_token is not None}
+                if next_token:
+                    response["NextContinuationToken"] = next_token
+                expected = {"Bucket": "amerimed-exports", "Prefix": "reports/"}
+                if token:
+                    expected["ContinuationToken"] = token
+                stub.add_response("list_objects_v2", response, expected)
+                token = next_token
+            result = folder_sizes(client, "amerimed-exports", "reports/")
+            stub.assert_no_pending_responses()
+        return result
+
+    r = stubbed_folder_sizes()
+    print(r)
+    assert r == [("reports/2024/", 7000, 3), ("reports/2023/", 2500, 2), ("reports/", 10, 1)]
+
+
+@T.q(E, "Presigned URLs (inspecting and limiting them)", """
+Generate presigned GET and PUT URLs offline (SigV4, dummy credentials) and write `inspect_url(url)` that parses the
+query string and returns the bucket, key, method hint, expiry seconds and the signed headers. Enforce a policy in
+`safe_presign(client, method, bucket, key, expires)`: at most 1 hour for GET and 15 minutes for PUT, keys must be under
+`patients/<id>/` (no `..`), and PUTs must sign the `Content-Type` so the uploader cannot change it.
+
+Acceptance checks:
+
+```python
+c = offline_client()
+url = safe_presign(c, "get", "amerimed-docs", "patients/101/discharge.pdf", 600)
+info = inspect_url(url)
+assert info["bucket"] == "amerimed-docs" and info["key"] == "patients/101/discharge.pdf" and info["expires"] == 600
+assert info["algorithm"] == "AWS4-HMAC-SHA256" and "host" in info["signed_headers"]
+put = inspect_url(safe_presign(c, "put", "amerimed-docs", "patients/101/scan.png", 300, content_type="image/png"))
+assert "content-type" in put["signed_headers"]
+for args in (("get", "amerimed-docs", "patients/101/x.pdf", 7200), ("get", "amerimed-docs", "patients/../hr/salaries.csv", 60),
+             ("put", "amerimed-docs", "patients/101/x.png", 3600)):
+    try:
+        safe_presign(c, *args); raise AssertionError(args)
+    except ValueError:
+        pass
+```""")
+def _():
+    import re
+    from urllib.parse import parse_qs, urlparse
+
+    LIMITS = {"get": 3600, "put": 900}
+
+    def safe_presign(client, method, bucket, key, expires, content_type=None):
+        if expires > LIMITS[method]:
+            raise ValueError(f"{method} URLs may live at most {LIMITS[method]} s")
+        if ".." in key or not re.fullmatch(r"patients/\d+/[\w.-]+", key):
+            raise ValueError(f"key {key!r} is not under patients/<id>/")
+        params = {"Bucket": bucket, "Key": key}
+        if method == "put":
+            params["ContentType"] = content_type or "application/octet-stream"
+        return client.generate_presigned_url(f"{method}_object", Params=params, ExpiresIn=expires)
+
+    def inspect_url(url):
+        u = urlparse(url)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        host_bucket = u.netloc.split(".s3")[0] if ".s3" in u.netloc else None
+        path = u.path.lstrip("/")
+        bucket, key = (host_bucket, path) if host_bucket else tuple(path.split("/", 1))
+        return {"bucket": bucket, "key": key, "expires": int(q["X-Amz-Expires"]), "algorithm": q["X-Amz-Algorithm"],
+                "signed_headers": q["X-Amz-SignedHeaders"].split(";"), "has_signature": len(q["X-Amz-Signature"]) == 64}
+
+    c = offline_client()
+    url = safe_presign(c, "get", "amerimed-docs", "patients/101/discharge.pdf", 600)
+    info = inspect_url(url)
+    print(info)
+    assert info["bucket"] == "amerimed-docs" and info["key"] == "patients/101/discharge.pdf" and info["expires"] == 600
+    assert info["algorithm"] == "AWS4-HMAC-SHA256" and "host" in info["signed_headers"]
+    put = inspect_url(safe_presign(c, "put", "amerimed-docs", "patients/101/scan.png", 300, content_type="image/png"))
+    print(put["signed_headers"])
+    assert "content-type" in put["signed_headers"]
+    for args in (("get", "amerimed-docs", "patients/101/x.pdf", 7200),
+                 ("get", "amerimed-docs", "patients/../hr/salaries.csv", 60),
+                 ("put", "amerimed-docs", "patients/101/x.png", 3600)):
+        try:
+            safe_presign(c, *args)
+            raise AssertionError(args)
+        except ValueError as e:
+            print("ValueError:", e)
+
+
+@T.q(E, "Uploading and downloading (planning a folder sync)", """
+Write `plan_sync(local_dir, remote_objects, prefix, delete=False)` that compares a local folder with an S3 listing
+(`[{"Key", "Size", "ETag"}]`) the way `aws s3 sync` does, but more precisely: upload when the key is missing remotely or
+the size differs or the MD5 differs (compare with the ETag only for single-part ETags; for multipart ETags (`-N`)
+fall back to size), skip identical files, and when `delete=True` list remote keys with no local file. Keys use `/` even
+on Windows. `md5(text)` is a small helper returning the hex MD5 of a string. Return `{"upload": [...], "skip": [...], "delete": [...]}` sorted.
+
+Acceptance checks:
+
+```python
+make_local()     # exports/a.csv "aaa", exports/b.csv "bbb", exports/sub/c.csv "ccc", exports/big.bin 10 bytes
+remote = [{"Key": "exports/a.csv", "Size": 3, "ETag": '"' + md5("aaa") + '"'},
+          {"Key": "exports/b.csv", "Size": 3, "ETag": '"' + md5("xxx") + '"'},
+          {"Key": "exports/big.bin", "Size": 10, "ETag": '"0123456789abcdef0123456789abcdef-2"'},
+          {"Key": "exports/old.csv", "Size": 5, "ETag": '"x"'}]
+p = plan_sync("exports", remote, "exports/", delete=True)
+assert p == {"upload": ["exports/b.csv", "exports/sub/c.csv"], "skip": ["exports/a.csv", "exports/big.bin"], "delete": ["exports/old.csv"]}
+assert plan_sync("exports", remote, "exports/")["delete"] == []
+```""")
+def _():
+    import hashlib
+    from pathlib import Path
+
+    def md5(text):
+        return hashlib.md5(text.encode()).hexdigest()
+
+    def make_local():
+        for name, data in {"a.csv": b"aaa", "b.csv": b"bbb", "sub/c.csv": b"ccc", "big.bin": b"0123456789"}.items():
+            p = Path("exports", name)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
+
+    def plan_sync(local_dir, remote_objects, prefix, delete=False):
+        remote = {o["Key"]: o for o in remote_objects}
+        local = {prefix + p.relative_to(local_dir).as_posix(): p for p in Path(local_dir).rglob("*") if p.is_file()}
+        upload, skip = [], []
+        for key, path in local.items():
+            obj = remote.get(key)
+            if obj is None or obj["Size"] != path.stat().st_size:
+                upload.append(key)
+                continue
+            etag = obj["ETag"].strip('"')
+            if "-" in etag:  # multipart: the ETag is not the file's MD5, so size is all we can compare cheaply
+                skip.append(key)
+            elif etag == hashlib.md5(path.read_bytes()).hexdigest():
+                skip.append(key)
+            else:
+                upload.append(key)
+        gone = sorted(set(remote) - set(local)) if delete else []
+        return {"upload": sorted(upload), "skip": sorted(skip), "delete": gone}
+
+    make_local()
+    remote = [{"Key": "exports/a.csv", "Size": 3, "ETag": '"' + md5("aaa") + '"'},
+              {"Key": "exports/b.csv", "Size": 3, "ETag": '"' + md5("xxx") + '"'},
+              {"Key": "exports/big.bin", "Size": 10, "ETag": '"0123456789abcdef0123456789abcdef-2"'},
+              {"Key": "exports/old.csv", "Size": 5, "ETag": '"x"'}]
+    p = plan_sync("exports", remote, "exports/", delete=True)
+    print(p)
+    assert p == {"upload": ["exports/b.csv", "exports/sub/c.csv"], "skip": ["exports/a.csv", "exports/big.bin"],
+                 "delete": ["exports/old.csv"]}
+    assert plan_sync("exports", remote, "exports/")["delete"] == []
+
+
+@T.q(E, "Error handling (mapping ClientError codes, exists checks and retries)", """
+Wrap S3 errors in a small API: `exists(client, bucket, key)` uses `head_object` and returns False on 404 (note that
+`head_object` errors carry the HTTP status code `"404"`, not `"NoSuchKey"`), re-raising anything else;
+`read_text(client, bucket, key)` maps `NoSuchKey` to `FileNotFoundError` and `AccessDenied` to `PermissionError` with
+a clear message; and the client is created with `Config(retries={"max_attempts": 5, "mode": "standard"})`. Test every
+path with `Stubber.add_client_error` and `add_response`.
+
+Acceptance checks:
+
+```python
+r = stubbed_error_paths()
+assert r == {"exists_yes": True, "exists_no": False, "read": "patient_id,name", "missing": "FileNotFoundError",
+             "denied": "PermissionError", "other": "ClientError", "retry_mode": "standard"}
+```""")
+def _():
+    import boto3
+    from botocore.config import Config
+    from botocore.exceptions import ClientError
+    from botocore.stub import Stubber
+
+    def make_client():
+        return boto3.client("s3", region_name="us-east-1", aws_access_key_id="testing",
+                            aws_secret_access_key="testing",
+                            config=Config(signature_version="s3v4", retries={"max_attempts": 5, "mode": "standard"}))
+
+    def exists(client, bucket, key):
+        try:
+            client.head_object(Bucket=bucket, Key=key)
+            return True
+        except ClientError as e:
+            if e.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
+                return False
+            raise
+
+    def read_text(client, bucket, key):
+        try:
+            return client.get_object(Bucket=bucket, Key=key)["Body"].read().decode()
+        except ClientError as e:
+            code = e.response["Error"]["Code"]
+            if code == "NoSuchKey":
+                raise FileNotFoundError(f"s3://{bucket}/{key} does not exist") from e
+            if code == "AccessDenied":
+                raise PermissionError(f"no permission to read s3://{bucket}/{key}") from e
+            raise
+
+    def stubbed_error_paths():
+        client, out = make_client(), {}
+        b = "amerimed-exports"
+        with Stubber(client) as stub:
+            stub.add_response("head_object", {"ContentLength": 15}, {"Bucket": b, "Key": "a.csv"})
+            stub.add_client_error("head_object", "404", "Not Found", 404, expected_params={"Bucket": b, "Key": "x.csv"})
+            stub.add_response("get_object", {"Body": streaming_body(b"patient_id,name")}, {"Bucket": b, "Key": "a.csv"})
+            stub.add_client_error("get_object", "NoSuchKey", "missing", 404)
+            stub.add_client_error("get_object", "AccessDenied", "denied", 403)
+            stub.add_client_error("get_object", "SlowDown", "please reduce your request rate", 503)
+            out["exists_yes"] = exists(client, b, "a.csv")
+            out["exists_no"] = exists(client, b, "x.csv")
+            out["read"] = read_text(client, b, "a.csv")
+            for label in ("missing", "denied", "other"):
+                try:
+                    read_text(client, b, "secret.csv")
+                except Exception as e:
+                    out[label] = type(e).__name__
+                    print(label, "->", type(e).__name__, e)
+            stub.assert_no_pending_responses()
+        out["retry_mode"] = client.meta.config.retries["mode"]
+        return out
+
+    r = stubbed_error_paths()
+    print(r)
+    assert r == {"exists_yes": True, "exists_no": False, "read": "patient_id,name", "missing": "FileNotFoundError",
+                 "denied": "PermissionError", "other": "ClientError", "retry_mode": "standard"}

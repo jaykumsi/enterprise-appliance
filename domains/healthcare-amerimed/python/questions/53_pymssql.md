@@ -220,3 +220,118 @@ Cloud SQL Server can drop or refuse connections briefly (failovers). Write `conn
 
 Prototype the claims-aging query logic with SQLite in memory (load CLAIMS and ENCOUNTERS), using CASE buckets like you'd write in T-SQL, and print the
 aging buckets as of 2024-04-30.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### MS-E01 · MERGE upserts (generating T-SQL safely)
+
+Write `merge_sql(table, key_cols, update_cols, n_rows)` that generates a T-SQL `MERGE` statement for **many** rows in one
+call: the source is a `VALUES` list with `%s` placeholders (`(%s, %s, ...), (...)`) aliased `AS src (cols...)`,
+`WHEN MATCHED AND (any column differs) THEN UPDATE`, `WHEN NOT MATCHED BY TARGET THEN INSERT`, an
+`OUTPUT $action, inserted.<key>` clause, and the mandatory terminating `;`. Identifiers are bracket-quoted and must be
+plain names (validate). Return `(sql, flatten(rows))`-ready text. Then check the logic by applying the same rows on the
+SQLite stand-in with `ON CONFLICT`.
+
+Acceptance checks:
+
+```python
+sql = merge_sql("claims", ["claim_id"], ["paid", "status"], 2)
+assert sql.startswith("MERGE [claims] AS tgt USING (VALUES (%s, %s, %s), (%s, %s, %s)) AS src ([claim_id], [paid], [status])")
+assert "WHEN MATCHED AND (tgt.[paid] <> src.[paid] OR tgt.[status] <> src.[status])" in sql
+assert sql.rstrip().endswith("OUTPUT $action, inserted.[claim_id];") and sql.count("%s") == 6
+try:
+    merge_sql("claims; DROP TABLE x", ["claim_id"], ["paid"], 1); raise AssertionError
+except ValueError:
+    pass
+assert apply_on_sqlite([("C-5005", 8010.0, "Paid"), ("C-5010", 0.0, "Pending")]) == {"C-5005": "Paid", "C-5010": "Pending"}
+```
+
+### MS-E02 · Parameters (the 2,100-parameter limit and OPENJSON)
+
+SQL Server allows at most **2,100 parameters** per statement, so `WHERE encounter_id IN (%s, %s, ...)` breaks for large
+id lists. Write `ids_query(ids)` returning `(sql, params)`: up to 2,000 ids use a normal `IN` list; more ids are sent as
+**one** JSON parameter and unpacked with `OPENJSON(%s) WITH (id int '$')`. Prove the strategy on the SQLite stand-in by
+translating `OPENJSON(?)` to SQLite's equivalent `json_each(?)` (`value` column), and show both paths return the same
+encounters.
+
+Acceptance checks:
+
+```python
+import json
+small_sql, small_params = ids_query([1001, 1003])
+assert small_sql.endswith("IN (%s, %s)") and small_params == [1001, 1003]
+big = list(range(1000, 6000))
+big_sql, big_params = ids_query(big)
+assert "OPENJSON(%s)" in big_sql and len(big_params) == 1 and json.loads(big_params[0])[:2] == [1000, 1001]
+assert run_on_sqlite(small_sql, small_params) == [1001, 1003]
+assert run_on_sqlite(big_sql, big_params) == list(range(1001, 1011))
+```
+
+### MS-E03 · Stored procedures (output parameters, tested with a mock)
+
+Write `patient_balance(conn, pid)` that calls the stored procedure `dbo.usp_PatientBalance @PatientId, @Balance OUTPUT`
+with pymssql: `cursor.callproc("dbo.usp_PatientBalance", (pid, pymssql.output(float)))` returns the parameter tuple with
+the output value filled in. Convert a `None` balance to `0.0`, raise `LookupError` when the procedure signals an unknown
+patient (balance `-1`), and always close the cursor. Unit-test it **without SQL Server** using `unittest.mock`: check the
+exact procedure name and that the second argument is a `pymssql.output` object. Include the T-SQL for the procedure in `PROC_SQL`, and write `fake_conn(result)` returning a
+`MagicMock` connection whose cursor's `callproc` returns `result`.
+
+Acceptance checks:
+
+```python
+import pymssql
+conn = fake_conn(result=(101, 100.0))
+assert patient_balance(conn, 101) == 100.0
+args = conn.cursor.return_value.callproc.call_args.args
+assert args[0] == "dbo.usp_PatientBalance" and args[1][0] == 101 and isinstance(args[1][1], pymssql.output)
+assert patient_balance(fake_conn(result=(102, None)), 102) == 0.0
+try:
+    patient_balance(fake_conn(result=(999, -1.0)), 999); raise AssertionError
+except LookupError:
+    pass
+assert conn.cursor.return_value.close.called and "CREATE OR ALTER PROCEDURE dbo.usp_PatientBalance" in PROC_SQL
+```
+
+### MS-E04 · Identity values and OUTPUT (mapping client rows to new ids)
+
+When inserting many new encounters, the app needs each new `encounter_id` **matched to the row it came from**.
+`SCOPE_IDENTITY()` only returns the last id, and `OUTPUT inserted.encounter_id` does not guarantee row order. The
+reliable pattern: send a client-side `ref` column, and `OUTPUT inserted.encounter_id, inserted.ref`. Write the T-SQL text,
+then implement `insert_with_refs(conn, rows)` on the SQLite stand-in (`RETURNING encounter_id, ref`), returning
+`{ref: new_id}`, and prove it is correct even if the returned order were shuffled.
+
+Acceptance checks:
+
+```python
+conn = _sqlite_amerimed(); conn.execute("ALTER TABLE encounters ADD COLUMN ref TEXT")
+rows = [{"ref": "tmp-a", "patient_id": 108, "type": "Outpatient"}, {"ref": "tmp-b", "patient_id": 104, "type": "Emergency"}]
+ids = insert_with_refs(conn, rows, shuffle=True)
+assert ids == {"tmp-a": 1011, "tmp-b": 1012}
+assert conn.execute("SELECT patient_id FROM encounters WHERE encounter_id = ?", (ids["tmp-b"],)).fetchone()[0] == 104
+assert "OUTPUT inserted.encounter_id, inserted.ref" in TSQL
+```
+
+### MS-E05 · Testing T-SQL locally (a small dialect translator)
+
+Developers want to unit-test reporting queries written for SQL Server without a server. Write `to_sqlite(tsql)` that
+translates a safe subset: `SELECT TOP n ...` -> `... LIMIT n`, `[identifier]` -> `"identifier"`, `ISNULL(` ->
+`COALESCE(`, `GETDATE()` -> `CURRENT_TIMESTAMP`, `LEN(` -> `LENGTH(`, `+` string concatenation between quoted literals
+and columns is **not** supported (raise `NotImplementedError` if `N'` literals appear). Run three translated reports on
+the SQLite stand-in and check the results.
+
+Acceptance checks:
+
+```python
+q1 = "SELECT TOP 3 [encounter_id], ISNULL([charge], 0) AS charge FROM [encounters] ORDER BY ISNULL([charge], 0) DESC"
+assert to_sqlite(q1) == 'SELECT "encounter_id", COALESCE("charge", 0) AS charge FROM "encounters" ORDER BY COALESCE("charge", 0) DESC LIMIT 3'
+conn = _sqlite_amerimed()
+assert [r[0] for r in conn.execute(to_sqlite(q1))] == [1005, 1002, 1007]
+q2 = "SELECT TOP 1 [name], LEN([name]) AS n FROM [patients] ORDER BY LEN([name]) DESC, [name]"
+assert conn.execute(to_sqlite(q2)).fetchone() == ("Michael Brown", 13)
+try:
+    to_sqlite("SELECT N'x'"); raise AssertionError
+except NotImplementedError:
+    pass
+```

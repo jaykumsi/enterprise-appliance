@@ -219,3 +219,108 @@ Log what the user typed for auditing but mask sensitive fields: write `audited_i
 
 Use `shlex.split` to parse a command line string with quotes (`'admit --name "Maria Lopez" --ward ICU'`) the way a shell would, then
 build a dict of options. Compare with naive `str.split`.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### INP-E01 · Safe input validation (re-prompting with a retry limit)
+
+Write `ask(prompt, convert, validate=None, attempts=3, input_fn=input)` that keeps asking until `convert` succeeds and
+`validate` returns True, printing a helpful error each time, and raises `ValueError` after `attempts` failures. Empty
+input means "use the default" when a `default=` is given. Use it to collect a patient's systolic BP (int 70-250),
+temperature (float 90-110, default 98.6) and insurance (one of the payers, case-insensitive, returned in canonical
+case). Inject `input_fn` so it can be tested without a keyboard.
+
+Acceptance checks:
+
+```python
+answers = iter(["abc", "300", "142", "", "medicare"])
+fake = lambda prompt: next(answers)
+assert ask("Systolic: ", int, lambda v: 70 <= v <= 250, input_fn=fake) == 142
+assert ask("Temp: ", float, lambda v: 90 <= v <= 110, default=98.6, input_fn=fake) == 98.6
+assert ask("Insurance: ", payer, input_fn=fake) == "Medicare"
+try:
+    ask("Systolic: ", int, input_fn=lambda p: "x", attempts=2); raise AssertionError
+except ValueError:
+    pass
+```
+
+### INP-E02 · Multi-line input (a small REPL)
+
+Build an interactive "triage desk" loop using real `input()`: commands `add <pid> <priority 1-5>`, `next` (serve the
+highest priority, FIFO within a priority), `list`, `help` and `quit`. Unknown commands and bad arguments print an error
+and continue; `EOFError` (Ctrl+D / Ctrl+Z) ends the loop like `quit`. Use `heapq` with a counter for FIFO order.
+Return the list of served patient ids.
+
+Acceptance checks (the build feeds these lines to `input()`):
+
+```text
+add 101 3
+add 102 1
+add 103 1
+add oops
+next
+list
+next
+jump
+quit
+```
+
+The function returns `[102, 103]` and `list` prints `101 (priority 3)`.
+
+### INP-E03 · Command-line arguments (sys.argv without argparse)
+
+Write `parse_argv(argv)` for a script `report.py` **without argparse**: it accepts `--from YYYY-MM-DD`, `--to
+YYYY-MM-DD` (both optional, also as `--from=...`), a repeatable `--type` filter, a `-v` flag that may be stacked
+(`-vv` = verbosity 2) and positional output file names. `--` ends option parsing. Errors raise `SystemExit` with
+code 2 and a usage message. Then run the real script with `subprocess` to check `sys.argv` handling end to end.
+
+Acceptance checks:
+
+```python
+o = parse_argv(["--from=2024-02-01", "--type", "Emergency", "-vv", "--type", "Inpatient", "out.csv", "--", "-odd.csv"])
+assert o == {"from": "2024-02-01", "to": None, "types": ["Emergency", "Inpatient"], "verbose": 2, "files": ["out.csv", "-odd.csv"]}
+for bad in (["--from"], ["--from", "2024-13-01"], ["--colour", "red"]):
+    try:
+        parse_argv(bad); raise AssertionError
+    except SystemExit as e:
+        assert e.code == 2
+```
+
+### INP-E04 · Handling numeric input (units and locales)
+
+Nurses type weights and temperatures in different units. Write `parse_measure(text, kind)` that accepts
+`"72 kg"`, `"158.7 lb"`, `"158.7lbs"`, `"11 st 4 lb"` (stone + pounds) for weight (returns kg rounded to 1 decimal)
+and `"38.2 C"`, `"100.8°F"`, `"100,8 F"` (comma decimal) for temperature (returns °F rounded to 1 decimal). A bare
+number is assumed to be kg / °F. Reject negative values, unknown units and impossible values (weight 0.5-400 kg,
+temperature 85-115 °F) with `ValueError`.
+
+Acceptance checks:
+
+```python
+assert parse_measure("72 kg", "weight") == 72.0 and parse_measure("158.7 lb", "weight") == 72.0
+assert parse_measure("158.7lbs", "weight") == 72.0 and parse_measure("11 st 4 lb", "weight") == 71.7
+assert parse_measure("38.2 C", "temp") == 100.8 and parse_measure("100,8 F", "temp") == 100.8
+assert parse_measure("100.8°F", "temp") == 100.8 and parse_measure("98.6", "temp") == 98.6
+for bad in [("-5 kg", "weight"), ("72 furlongs", "weight"), ("50 C", "temp"), ("", "temp")]:
+    try:
+        parse_measure(*bad); raise AssertionError(bad)
+    except ValueError:
+        pass
+```
+
+### INP-E05 · The input() function (testing interactive code)
+
+Write an interactive `register_patient()` that asks for name, date of birth and state with `input()`, validates each
+answer (re-asking on bad input), and returns a dict. Then test it **three** ways without a keyboard: (1) replace
+`builtins.input` with `unittest.mock.patch` and `side_effect`, (2) redirect `sys.stdin` to an `io.StringIO`, and
+(3) run it in a subprocess with `input=` text. All three must return the same dict.
+
+Acceptance checks:
+
+```python
+expected = {"name": "Maria Lopez", "dob": "1984-03-12", "state": "TX"}
+answers = ["  maria lopez ", "12/03/1984", "1984-03-12", "Texas", "tx"]
+assert via_mock(answers) == via_stdin(answers) == via_subprocess(answers) == expected
+```

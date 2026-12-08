@@ -216,3 +216,121 @@ Write `merged_view(*dicts)` returning a ChainMap and show it is a live view (cha
 
 Build a daily census report using several collections together: `defaultdict(Counter)` for type counts per month, `deque` for the
 last 3 encounters seen, `namedtuple` for report rows, and `OrderedDict` sorted by month. Print the report.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### COLL-E01 · Counter (arithmetic and most_common)
+
+Use `Counter` arithmetic to compare drug usage between two months. January prescriptions:
+`{"Metformin": 40, "Lisinopril": 25, "Atorvastatin": 18, "Warfarin": 5}`, February:
+`{"Metformin": 38, "Lisinopril": 31, "Amoxicillin": 12, "Warfarin": 5}`. Compute: growth (`feb - jan`, only increases),
+decline (`jan - feb`), the total (`+`), the per-drug minimum (`&`) and maximum (`|`), the top 2 by total, and drugs
+that appear in only one month. Also show the trap: `Counter` subtraction drops zero and negative counts, so use
+`.subtract()` when you need them.
+
+Acceptance checks:
+
+```python
+from collections import Counter
+JAN = Counter({"Metformin": 40, "Lisinopril": 25, "Atorvastatin": 18, "Warfarin": 5})
+FEB = Counter({"Metformin": 38, "Lisinopril": 31, "Amoxicillin": 12, "Warfarin": 5})
+r = compare_months(JAN, FEB)
+assert r["growth"] == {"Lisinopril": 6, "Amoxicillin": 12}
+assert r["decline"] == {"Metformin": 2, "Atorvastatin": 18}
+assert r["top2"] == [("Metformin", 78), ("Lisinopril", 56)]
+assert r["min"] == {"Metformin": 38, "Lisinopril": 25, "Warfarin": 5}
+assert r["only_one_month"] == {"Atorvastatin", "Amoxicillin"}
+assert r["signed_change"]["Metformin"] == -2 and r["signed_change"]["Warfarin"] == 0
+```
+
+### COLL-E02 · defaultdict (graphs)
+
+Model patient referrals as a directed graph with `defaultdict(set)`: `refer(from_provider, to_provider)`. Write
+`reachable(graph, start)` (every provider reachable from `start`, breadth-first with a `deque`), `shortest_path(graph,
+a, b)` (fewest hops, or `None`), and `in_degree(graph)` (how many providers refer to each one) using `defaultdict(int)`.
+**Trap:** reading `graph[x]` on a `defaultdict` inserts `x`; your functions must not grow the graph.
+
+Acceptance checks:
+
+```python
+g = build_graph([("Reed", "Nair"), ("Reed", "Kim"), ("Kim", "Ortiz"), ("Nair", "Ortiz"), ("Ortiz", "Rehab")])
+size = len(g)
+assert reachable(g, "Reed") == {"Nair", "Kim", "Ortiz", "Rehab"}
+assert shortest_path(g, "Reed", "Rehab") in (["Reed", "Nair", "Ortiz", "Rehab"], ["Reed", "Kim", "Ortiz", "Rehab"])
+assert shortest_path(g, "Rehab", "Reed") is None and shortest_path(g, "Nobody", "Reed") is None
+assert in_degree(g) == {"Nair": 1, "Kim": 1, "Ortiz": 2, "Rehab": 1}
+assert len(g) == size
+```
+
+### COLL-E03 · deque (sliding-window rate monitor)
+
+Write a `WindowStats(seconds)` class using a `deque` of `(timestamp, value)` that supports `add(ts, value)` and
+`stats(now)` returning `count`, `mean`, `max` over the window `(now - seconds, now]` **in O(1) amortised time per call** for count and
+mean (keep a running sum; pop expired items from the left), and the max using a second monotonic deque. Use it for
+heart-rate readings arriving every few seconds.
+
+Acceptance checks:
+
+```python
+w = WindowStats(60)
+for ts, hr in [(0, 72), (20, 90), (40, 130), (70, 80), (95, 85), (130, 70)]:
+    w.add(ts, hr)
+assert w.stats(130) == {"count": 2, "mean": 77.5, "max": 85}
+w2 = WindowStats(60)
+for ts, hr in [(0, 72), (20, 90), (40, 130), (70, 80)]:
+    w2.add(ts, hr)
+assert w2.stats(70) == {"count": 3, "mean": 100.0, "max": 130}
+assert WindowStats(10).stats(0) == {"count": 0, "mean": None, "max": None}
+```
+
+### COLL-E04 · namedtuple and OrderedDict
+
+Read the CLAIMS into `Claim = namedtuple("Claim", [...], defaults=...)` records where `status` defaults to
+`"Submitted"`. Write `adjust(claim, **changes)` with `_replace` that refuses unknown fields; `as_csv_row` using
+`_fields`; and a fixed-capacity `RecentClaims(n)` built on `OrderedDict` that keeps the `n` most recently **touched**
+claims (`move_to_end`, `popitem(last=False)`).
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS
+claims = [Claim(**c) for c in CLAIMS]
+assert claims[0].payer == "Medicare" and Claim("C-1", 1, "Aetna", 1.0, 0.0).status == "Submitted"
+paid = adjust(claims[2], status="Paid", paid=1000.0)
+assert paid.status == "Paid" and claims[2].status == "Denied"
+try:
+    adjust(claims[0], colour="red"); raise AssertionError
+except ValueError:
+    pass
+assert as_csv_row(claims[0]) == "C-5001,1001,Medicare,180.0,144.0,Paid"
+recent = RecentClaims(2)
+for c in claims[:3]:
+    recent.touch(c)
+recent.touch(claims[1])
+assert list(recent.ids()) == ["C-5003", "C-5002"]
+```
+
+### COLL-E05 · ChainMap (layered configuration)
+
+AmeriMed settings come from four layers, highest priority first: command-line overrides, environment variables
+(`AMERIMED_` prefix, lower-cased, with `"true"/"false"` and digits converted), a site config dict and built-in defaults.
+Build them into a `ChainMap`, write `explain(cm, key)` that returns which layer a value came from, and show that
+writing to the ChainMap only changes the first layer. Use `new_child()` for a temporary override inside a block.
+
+Acceptance checks:
+
+```python
+defaults = {"timeout": 30, "retries": 3, "debug": False, "region": "us-east-1"}
+site = {"timeout": 45, "region": "us-west-2"}
+env = {"AMERIMED_RETRIES": "5", "AMERIMED_DEBUG": "true", "PATH": "/usr/bin"}
+cli = {"timeout": 10}
+cm = build_config(cli, env, site, defaults)
+assert dict(cm) == {"timeout": 10, "retries": 5, "debug": True, "region": "us-west-2"}
+assert [explain(cm, k) for k in ("timeout", "retries", "region", "debug")] == ["cli", "env", "site", "env"]
+cm["region"] = "eu-west-1"
+assert cli["region"] == "eu-west-1" and site["region"] == "us-west-2"
+tmp = cm.new_child({"timeout": 1})
+assert tmp["timeout"] == 1 and cm["timeout"] == 10 and explain(cm, "missing") is None
+```

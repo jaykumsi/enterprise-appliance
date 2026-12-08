@@ -31,6 +31,82 @@ class FakeSMTP:
     def send_message(self, msg, from_addr=None, to_addrs=None):
         FakeSMTP.sent.append(msg)
         return {}
+
+
+def _fake_smtp_server(user="clinic", password="s3cret"):
+    """Helper used by the Expert answers: a tiny local SMTP server (no TLS) that records what it receives.
+
+    Recipients at invalid.example are refused permanently (550); addresses starting with "busy" get a temporary
+    451 the first time and are accepted on the next attempt. Returns (host, port, inbox, stop)."""
+    import base64
+    import socketserver
+    import threading
+
+    inbox, busy_seen = [], set()
+
+    class Handler(socketserver.StreamRequestHandler):
+        def send(self, line):
+            self.wfile.write((line + "\r\n").encode())
+
+        def handle(self):
+            self.send("220 fake.amerimed.example ESMTP")
+            sender, rcpts, authed = None, [], False
+            while True:
+                raw = self.rfile.readline()
+                if not raw:
+                    return
+                line = raw.decode().rstrip("\r\n")
+                cmd = line[:4].upper()
+                if cmd in ("EHLO", "HELO"):
+                    self.send("250-fake.amerimed.example")
+                    self.send("250 AUTH PLAIN")
+                elif cmd == "AUTH":
+                    _, user_, pw = base64.b64decode(line.split()[2]).decode().split("\0")
+                    authed = (user_, pw) == (user, password)
+                    self.send("235 OK" if authed else "535 authentication failed")
+                elif cmd == "MAIL":
+                    if not authed:
+                        self.send("530 authentication required")
+                        continue
+                    sender, rcpts = line[10:].strip("<> "), []
+                    self.send("250 OK")
+                elif cmd == "RCPT":
+                    addr = line[8:].strip("<> ")
+                    if addr.endswith("@invalid.example"):
+                        self.send("550 no such user")
+                    elif addr.startswith("busy") and addr not in busy_seen:
+                        busy_seen.add(addr)
+                        self.send("451 mailbox busy, try later")
+                    else:
+                        rcpts.append(addr)
+                        self.send("250 OK")
+                elif cmd == "DATA":
+                    self.send("354 end with <CRLF>.<CRLF>")
+                    data = []
+                    while (chunk := self.rfile.readline()) not in (b".\r\n", b""):
+                        data.append(chunk[1:] if chunk.startswith(b"..") else chunk)
+                    inbox.append({"from": sender, "to": list(rcpts), "data": b"".join(data)})
+                    self.send("250 queued")
+                elif cmd == "RSET":
+                    sender, rcpts = None, []
+                    self.send("250 OK")
+                elif cmd == "NOOP":
+                    self.send("250 OK")
+                elif cmd == "QUIT":
+                    self.send("221 bye")
+                    return
+                else:
+                    self.send("502 not implemented")
+
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def stop():
+        server.shutdown()
+        server.server_close()
+
+    return "127.0.0.1", server.server_address[1], inbox, stop
 ```
 
 ## Beginner
@@ -277,7 +353,7 @@ print([p["email"] for p in PATIENTS if p["email"] and "@" in p["email"]])
 Output:
 
 ```text
-['maria.lopez@example.com', 'jcarter@example.com', 'aisha.khan@example.com', 'rchen@example.com', 'emily.d@example.com', 'dwilson@example.com', 'sofia.rossi@example.com', 'mbrown@example.com']
+['maria.lopez@example.com', 'jcarter@example.com', 'aisha.khan@example.com', 'emily.d@example.com', 'dwilson@example.com', 'sofia.rossi@example.com', 'mbrown@example.com']
 ```
 
 ### MAIL-B13 · Subject templates
@@ -370,7 +446,7 @@ print([(m["To"], m["Subject"]) for m in FakeSMTP.sent])
 Output:
 
 ```text
-[('rchen@example.com', 'Follow-up for your visit on 2024-02-11'), ('sofia.rossi@example.com', 'Follow-up for your visit on 2024-03-07'), ('aisha.khan@example.com', 'Follow-up for your visit on 2024-03-25')]
+[('sofia.rossi@example.com', 'Follow-up for your visit on 2024-03-07'), ('aisha.khan@example.com', 'Follow-up for your visit on 2024-03-25')]
 ```
 
 ### MAIL-I02 · HTML templates
@@ -581,7 +657,7 @@ print(len(recipients), "Bcc:" in raw)  # smtplib.send_message strips Bcc from th
 Output:
 
 ```text
-8 True
+7 True
 ```
 
 ### MAIL-I10 · Plain-text fallback
@@ -1332,4 +1408,424 @@ Output:
 ```text
 rejected: Header values may not contain linefeed or carriage return ch
 Hi Bcc: everyone@example.com
+```
+
+## Expert
+
+### MAIL-E01 · Sending with smtplib (one connection, partial failures)
+
+Write `send_batch(messages, host, port, user, password)` that opens **one** SMTP connection (`with smtplib.SMTP(...)`),
+logs in, sends every `EmailMessage`, and returns a report: `sent` (message ids), `partially_refused`
+(`{message_id: [addresses]}` from the dict that `send_message` returns when **some** recipients fail) and `failed`
+(`{message_id: reason}` when **all** recipients are refused, `SMTPRecipientsRefused`). A wrong password must raise
+`smtplib.SMTPAuthenticationError` before anything is sent. Test against the local fake server `_fake_smtp_server()` from the helpers section, with a small
+`make_msg(message_id, recipients)` function that builds the messages.
+
+Acceptance checks:
+
+```python
+import smtplib
+host, port, inbox, stop = _fake_smtp_server()
+msgs = [make_msg("m1", ["maria.lopez@example.com"]), make_msg("m2", ["jcarter@example.com", "ghost@invalid.example"]),
+        make_msg("m3", ["nobody@invalid.example"])]
+r = send_batch(msgs, host, port, "clinic", "s3cret")
+assert r["sent"] == ["m1", "m2"] and r["partially_refused"] == {"m2": ["ghost@invalid.example"]}
+assert list(r["failed"]) == ["m3"] and len(inbox) == 2 and inbox[1]["to"] == ["jcarter@example.com"]
+try:
+    send_batch(msgs, host, port, "clinic", "wrong"); raise AssertionError
+except smtplib.SMTPAuthenticationError:
+    pass
+stop()
+```
+
+```python
+import smtplib
+from email.message import EmailMessage
+
+def make_msg(mid, to):
+    m = EmailMessage()
+    m["From"] = "reminders@amerimed.example"
+    m["To"] = ", ".join(to)
+    m["Subject"] = "Appointment reminder"
+    m["Message-ID"] = f"<{mid}@amerimed.example>"
+    m.set_content("Please remember your appointment tomorrow at 10:00.")
+    return m
+
+def send_batch(messages, host, port, user, password):
+    report = {"sent": [], "partially_refused": {}, "failed": {}}
+    with smtplib.SMTP(host, port, timeout=10) as smtp:
+        smtp.login(user, password)  # raises SMTPAuthenticationError before sending
+        for msg in messages:
+            mid = msg["Message-ID"].strip("<>").split("@")[0]
+            try:
+                refused = smtp.send_message(msg)
+            except smtplib.SMTPRecipientsRefused as e:
+                report["failed"][mid] = {addr: code for addr, (code, _) in e.recipients.items()}
+                smtp.rset()
+                continue
+            report["sent"].append(mid)
+            if refused:
+                report["partially_refused"][mid] = sorted(refused)
+    return report
+
+host, port, inbox, stop = _fake_smtp_server()
+try:
+    msgs = [make_msg("m1", ["maria.lopez@example.com"]),
+            make_msg("m2", ["jcarter@example.com", "ghost@invalid.example"]),
+            make_msg("m3", ["nobody@invalid.example"])]
+    r = send_batch(msgs, host, port, "clinic", "s3cret")
+    print(r)
+    assert r["sent"] == ["m1", "m2"] and r["partially_refused"] == {"m2": ["ghost@invalid.example"]}
+    assert list(r["failed"]) == ["m3"] and len(inbox) == 2 and inbox[1]["to"] == ["jcarter@example.com"]
+    try:
+        send_batch(msgs, host, port, "clinic", "wrong")
+        raise AssertionError
+    except smtplib.SMTPAuthenticationError as e:
+        print("SMTPAuthenticationError:", e.smtp_code)
+finally:
+    stop()
+```
+
+Output:
+
+```text
+{'sent': ['m1', 'm2'], 'partially_refused': {'m2': ['ghost@invalid.example']}, 'failed': {'m3': {'nobody@invalid.example': 550}}}
+SMTPAuthenticationError: 535
+```
+
+### MAIL-E02 · HTML emails with attachments (MIME structure)
+
+Build a statement email with the exact MIME tree below using `EmailMessage` (`set_content`, `add_alternative`,
+`add_related`, `add_attachment`): a plain-text body, an HTML alternative that shows the AmeriMed logo **inline** via a
+`cid:` reference, and a CSV of the patient's claims as an attachment. Walk the message to prove the structure, check
+the `Content-ID` matches the HTML reference, and that the CSV decodes back to the same rows.
+
+```text
+multipart/mixed
+├── multipart/alternative
+│   ├── text/plain
+│   └── multipart/related
+│       ├── text/html
+│       └── image/png   (inline, Content-ID)
+└── text/csv            (attachment: claims_101.csv)
+```
+
+Acceptance checks:
+
+```python
+msg = build_statement(101)
+assert [p.get_content_type() for p in msg.walk()] == ["multipart/mixed", "multipart/alternative", "text/plain",
+    "multipart/related", "text/html", "image/png", "text/csv"]
+html = msg.get_body(("html",)).get_content(); logo = next(p for p in msg.walk() if p.get_content_type() == "image/png")
+assert f'cid:{logo["Content-ID"][1:-1]}' in html
+att = next(msg.iter_attachments())
+assert att.get_filename() == "claims_101.csv" and att.get_content().splitlines()[1].startswith("C-5001,")
+```
+
+```python
+import csv
+import io
+from email.message import EmailMessage
+from email.utils import make_msgid
+from amerimed import CLAIMS, ENCOUNTERS, PATIENTS
+
+PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+       b"\x00\x00\x00\rIDATx\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N\x00\x00\x00\x00IEND\xaeB`\x82")
+
+def build_statement(pid):
+    patient = next(p for p in PATIENTS if p["patient_id"] == pid)
+    encs = {e["encounter_id"] for e in ENCOUNTERS if e["patient_id"] == pid}
+    claims = [c for c in CLAIMS if c["encounter_id"] in encs]
+    msg = EmailMessage()
+    msg["From"], msg["To"] = "billing@amerimed.example", patient["email"]
+    msg["Subject"] = f"Your AmeriMed statement ({len(claims)} claims)"
+    msg.set_content(f"Hello {patient['name']},\nYour statement is attached.\n")
+    logo_cid = make_msgid(domain="amerimed.example")
+    msg.add_alternative(f'<p>Hello {patient["name"]},</p><img src="cid:{logo_cid[1:-1]}" alt="AmeriMed">',
+                        subtype="html")
+    msg.get_payload()[1].add_related(PNG, maintype="image", subtype="png", cid=logo_cid)
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=list(CLAIMS[0]), lineterminator="\n")
+    w.writeheader()
+    w.writerows(claims)
+    msg.add_attachment(buf.getvalue(), subtype="csv", filename=f"claims_{pid}.csv")
+    return msg
+
+msg = build_statement(101)
+types = [p.get_content_type() for p in msg.walk()]
+print(types)
+assert types == ["multipart/mixed", "multipart/alternative", "text/plain", "multipart/related", "text/html",
+                 "image/png", "text/csv"]
+html = msg.get_body(("html",)).get_content()
+logo = next(p for p in msg.walk() if p.get_content_type() == "image/png")
+assert f'cid:{logo["Content-ID"][1:-1]}' in html
+att = next(msg.iter_attachments())
+assert att.get_filename() == "claims_101.csv" and att.get_content().splitlines()[1].startswith("C-5001,")
+```
+
+Output:
+
+```text
+['multipart/mixed', 'multipart/alternative', 'text/plain', 'multipart/related', 'text/html', 'image/png', 'text/csv']
+```
+
+### MAIL-E03 · Reading messages back (parsing .eml files)
+
+Patients reply to statements and the replies are saved as `.eml` files. Write `read_reply(path)` with
+`email.parser.BytesParser(policy=email.policy.default)` that returns: the sender's address (from `From`, display name
+removed), the decoded subject (it may be RFC 2047 encoded, e.g. accents), the **plain-text** body (prefer
+`text/plain`; if only HTML exists, strip the tags), the claim ids mentioned (`C-\d{4}`), and saves every attachment into a
+folder with a **sanitised** file name (no path separators). Generate the sample `.eml` files from your code.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+make_samples()
+r = read_reply("reply1.eml")
+assert r["from"] == "maria.lopez@example.com" and r["subject"] == "Re: Relevé C-5001 / C-5004"
+assert r["claims"] == ["C-5001", "C-5004"] and r["body"].startswith("Hola, I paid")
+assert r["saved"] == ["receipt.pdf"] and Path("attachments/receipt.pdf").read_bytes().startswith(b"%PDF")
+r2 = read_reply("reply2.eml")
+assert r2["body"] == "Please call me about claim C-5003." and r2["saved"] == ["etc_passwd"]
+```
+
+```python
+import re
+from email import policy
+from email.message import EmailMessage
+from email.parser import BytesParser
+from email.utils import parseaddr
+from pathlib import Path
+
+def make_samples():
+    m = EmailMessage()
+    m["From"] = "María López <maria.lopez@example.com>"
+    m["To"] = "billing@amerimed.example"
+    m["Subject"] = "Re: Relevé C-5001 / C-5004"
+    m.set_content("Hola, I paid C-5001 and C-5004 last week.\nThanks, María\n")
+    m.add_attachment(b"%PDF-1.4 fake receipt", maintype="application", subtype="pdf", filename="receipt.pdf")
+    Path("reply1.eml").write_bytes(bytes(m))
+    m2 = EmailMessage()
+    m2["From"] = "jcarter@example.com"
+    m2["Subject"] = "question"
+    m2.set_content("<html><body><p>Please call me about <b>claim C-5003</b>.</p></body></html>", subtype="html")
+    m2.add_attachment(b"root:x:0:0", maintype="text", subtype="plain", filename="../../etc/passwd")
+    Path("reply2.eml").write_bytes(bytes(m2))
+
+def safe_name(name):
+    name = name.replace("\\", "/").strip("/")
+    return re.sub(r"[^\w.-]+", "_", "_".join(p for p in name.split("/") if p not in ("", ".", ".."))) or "file"
+
+def read_reply(path, folder="attachments"):
+    with open(path, "rb") as f:
+        msg = BytesParser(policy=policy.default).parse(f)
+    part = msg.get_body(preferencelist=("plain", "html"))
+    body = part.get_content() if part else ""
+    if part and part.get_content_type() == "text/html":
+        body = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body)).strip().replace(" .", ".")
+    saved = []
+    Path(folder).mkdir(exist_ok=True)
+    for att in msg.iter_attachments():
+        name = safe_name(att.get_filename() or "file")
+        Path(folder, name).write_bytes(att.get_payload(decode=True))
+        saved.append(name)
+    return {"from": parseaddr(msg["From"])[1], "subject": str(msg["Subject"]), "body": body.strip(),
+            "claims": sorted(set(re.findall(r"C-\d{4}", f"{msg['Subject']} {body}"))), "saved": saved}
+
+make_samples()
+r = read_reply("reply1.eml")
+print(r)
+assert r["from"] == "maria.lopez@example.com" and r["subject"] == "Re: Relevé C-5001 / C-5004"
+assert r["claims"] == ["C-5001", "C-5004"] and r["body"].startswith("Hola, I paid")
+assert r["saved"] == ["receipt.pdf"] and Path("attachments/receipt.pdf").read_bytes().startswith(b"%PDF")
+r2 = read_reply("reply2.eml")
+print(r2)
+assert r2["body"] == "Please call me about claim C-5003." and r2["saved"] == ["etc_passwd"]
+```
+
+Output:
+
+```text
+{'from': 'maria.lopez@example.com', 'subject': 'Re: Relevé C-5001 / C-5004', 'body': 'Hola, I paid C-5001 and C-5004 last week.\nThanks, María', 'claims': ['C-5001', 'C-5004'], 'saved': ['receipt.pdf']}
+{'from': 'jcarter@example.com', 'subject': 'question', 'body': 'Please call me about claim C-5003.', 'claims': ['C-5003'], 'saved': ['etc_passwd']}
+```
+
+### MAIL-E04 · Building plain-text emails (personalisation and header injection)
+
+Write `reminder(patient, appointment)` that builds a personalised reminder for every PATIENT with an email. It must:
+use a `string.Template` body (`$name`, `$when`, `$clinic`) with `safe_substitute`; format the display name properly
+with `email.headerregistry.Address` so names with commas or accents are quoted/encoded; and **refuse** any header value
+containing a newline (header injection, e.g. a name like `"Eve\r\nBcc: all@x.com"`), raising `ValueError`. Show that
+`email.policy.default` already blocks it and that your check gives a clearer message.
+
+Acceptance checks:
+
+```python
+from amerimed import PATIENTS
+msgs = [reminder(p, "2024-04-02 10:00") for p in PATIENTS if p["email"]]
+assert len(msgs) == 7 and msgs[0]["To"] == "Maria Lopez <maria.lopez@example.com>"
+assert "Dear Maria Lopez," in msgs[0].get_content()
+odd = reminder({"name": "Chen, Robert", "email": "rchen@example.com"}, "2024-04-02 10:00")
+assert odd["To"] == '"Chen, Robert" <rchen@example.com>'
+try:
+    reminder({"name": "Eve\r\nBcc: all@x.com", "email": "eve@example.com"}, "x"); raise AssertionError
+except ValueError as e:
+    assert "newline" in str(e)
+```
+
+```python
+from email.headerregistry import Address
+from email.message import EmailMessage
+from string import Template
+from amerimed import PATIENTS
+
+BODY = Template("Dear $name,\n\nThis is a reminder of your appointment on $when at $clinic.\n"
+                "Reply to this email if you need to reschedule.\n")
+
+def clean_header(value, field):
+    if "\r" in value or "\n" in value:
+        raise ValueError(f"{field} contains a newline (possible header injection): {value!r}")
+    return value
+
+def reminder(patient, when, clinic="AmeriMed Austin"):
+    name = clean_header(patient["name"], "name")
+    user, domain = clean_header(patient["email"], "email").split("@")
+    msg = EmailMessage()
+    msg["From"] = Address("AmeriMed Reminders", "reminders", "amerimed.example")
+    msg["To"] = Address(name, user, domain)
+    msg["Subject"] = clean_header(f"Appointment reminder: {when}", "subject")
+    msg.set_content(BODY.safe_substitute(name=name, when=when, clinic=clinic))
+    return msg
+
+try:  # the default policy refuses it too, with a less specific message
+    EmailMessage()["Subject"] = "Hi\r\nBcc: all@x.com"
+except ValueError as e:
+    print("policy.default:", e)
+
+msgs = [reminder(p, "2024-04-02 10:00") for p in PATIENTS if p["email"]]
+assert len(msgs) == 7 and msgs[0]["To"] == "Maria Lopez <maria.lopez@example.com>"
+assert "Dear Maria Lopez," in msgs[0].get_content()
+odd = reminder({"name": "Chen, Robert", "email": "rchen@example.com"}, "2024-04-02 10:00")
+print(odd["To"])
+assert odd["To"] == '"Chen, Robert" <rchen@example.com>'
+try:
+    reminder({"name": "Eve\r\nBcc: all@x.com", "email": "eve@example.com"}, "x")
+    raise AssertionError
+except ValueError as e:
+    print("ours:", e)
+    assert "newline" in str(e)
+```
+
+Output:
+
+```text
+policy.default: Header values may not contain linefeed or carriage return characters
+"Chen, Robert" <rchen@example.com>
+ours: name contains a newline (possible header injection): 'Eve\r\nBcc: all@x.com'
+```
+
+### MAIL-E05 · Sending reliably (an outbox with retries and a dead-letter list)
+
+Write an `Outbox` that stores pending emails as files (`outbox/*.eml`, so nothing is lost if the process dies) and a
+`deliver(host, port, user, password)` method that sends each one: on success the file is deleted; on a **temporary**
+error (4xx, e.g. `451`) the message stays for the next run with an attempt counter in a sidecar JSON; on a
+**permanent** error (5xx) or after 3 attempts it moves to `dead/`. Run `deliver` twice against the fake server
+(where `busy...` addresses fail once with 451 and `@invalid.example` fails with 550). `simple_msg(to)` builds a
+one-line statement notice.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+host, port, inbox, stop = _fake_smtp_server()
+box = Outbox("outbox")
+for to in ("maria.lopez@example.com", "busy.desk@example.com", "ghost@invalid.example"):
+    box.add(simple_msg(to))
+first = box.deliver(host, port, "clinic", "s3cret")
+assert first == {"sent": 1, "retry": 1, "dead": 1}
+second = box.deliver(host, port, "clinic", "s3cret")
+assert second == {"sent": 1, "retry": 0, "dead": 0}
+assert len(inbox) == 2 and len(list(Path("outbox").glob("*.eml"))) == 0 and len(list(Path("dead").glob("*.eml"))) == 1
+stop()
+```
+
+```python
+import json
+import smtplib
+import uuid
+from email import policy
+from email.message import EmailMessage
+from email.parser import BytesParser
+from pathlib import Path
+
+def simple_msg(to):
+    m = EmailMessage()
+    m["From"], m["To"], m["Subject"] = "billing@amerimed.example", to, "Statement ready"
+    m.set_content("Your statement is ready in the patient portal.")
+    return m
+
+class Outbox:
+    def __init__(self, folder, dead="dead", max_attempts=3):
+        self.folder, self.dead, self.max_attempts = Path(folder), Path(dead), max_attempts
+        self.folder.mkdir(exist_ok=True)
+        self.dead.mkdir(exist_ok=True)
+
+    def add(self, msg):
+        path = self.folder / f"{uuid.uuid4().hex}.eml"
+        path.write_bytes(bytes(msg))
+        return path
+
+    def _attempts(self, path):
+        meta = path.with_suffix(".json")
+        return json.loads(meta.read_text())["attempts"] if meta.exists() else 0
+
+    def _bury(self, path):
+        path.replace(self.dead / path.name)
+        path.with_suffix(".json").unlink(missing_ok=True)
+
+    def deliver(self, host, port, user, password):
+        counts = {"sent": 0, "retry": 0, "dead": 0}
+        with smtplib.SMTP(host, port, timeout=10) as smtp:
+            smtp.login(user, password)
+            for path in sorted(self.folder.glob("*.eml")):
+                msg = BytesParser(policy=policy.default).parsebytes(path.read_bytes())
+                try:
+                    smtp.send_message(msg)
+                except smtplib.SMTPRecipientsRefused as e:
+                    smtp.rset()
+                    code = min(c for c, _ in e.recipients.values())
+                    attempts = self._attempts(path) + 1
+                    if 400 <= code < 500 and attempts < self.max_attempts:
+                        path.with_suffix(".json").write_text(json.dumps({"attempts": attempts, "last": code}))
+                        counts["retry"] += 1
+                    else:
+                        self._bury(path)
+                        counts["dead"] += 1
+                    continue
+                path.unlink()
+                path.with_suffix(".json").unlink(missing_ok=True)
+                counts["sent"] += 1
+        return counts
+
+host, port, inbox, stop = _fake_smtp_server()
+try:
+    box = Outbox("outbox")
+    for to in ("maria.lopez@example.com", "busy.desk@example.com", "ghost@invalid.example"):
+        box.add(simple_msg(to))
+    first = box.deliver(host, port, "clinic", "s3cret")
+    second = box.deliver(host, port, "clinic", "s3cret")
+    print(first, second)
+    assert first == {"sent": 1, "retry": 1, "dead": 1}
+    assert second == {"sent": 1, "retry": 0, "dead": 0}
+    assert len(inbox) == 2 and len(list(Path("outbox").glob("*.eml"))) == 0
+    assert len(list(Path("dead").glob("*.eml"))) == 1
+finally:
+    stop()
+```
+
+Output:
+
+```text
+{'sent': 1, 'retry': 1, 'dead': 1} {'sent': 1, 'retry': 0, 'dead': 0}
 ```

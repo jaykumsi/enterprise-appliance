@@ -214,3 +214,116 @@ for CSV/database loading, then rebuild the nested JSON from the tables and check
 
 Store an append-only audit log as JSON Lines with a sequence number and a hash chain (each entry includes the previous entry's hash).
 Write 4 events, then verify the chain and detect tampering after modifying one line.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### JSON-E01 · json.dumps (custom encoder) and json.loads (object_hook)
+
+Write a `json.JSONEncoder` subclass that serialises `datetime.date`/`datetime` (ISO strings), `Decimal` (as a string to
+keep precision), `set` (sorted list) and dataclasses such as `Visit(encounter_id, charge)`, wrapping each special value as `{"__type__": "date", "value":
+...}`. Write the matching `object_hook` decoder so that `loads(dumps(x)) == x` for nested structures. Plain values must
+stay plain JSON.
+
+Acceptance checks:
+
+```python
+import datetime as dt
+from decimal import Decimal
+rec = {"patient_id": 101, "dob": dt.date(1984, 3, 12), "seen": dt.datetime(2024, 1, 5, 9, 30),
+       "balance": Decimal("100.10"), "codes": {"I10", "E11.9"}, "encounter": Visit(1001, 180.0)}
+text = dumps(rec)
+assert '"__type__": "decimal", "value": "100.10"' in text and '"value": ["E11.9", "I10"]' in text
+assert loads(text) == rec
+assert dumps({"a": 1}) == '{"a": 1}'
+```
+
+### JSON-E02 · json.load (streaming JSON Lines and error recovery)
+
+Large exports are often JSON Lines (one JSON object per line). Write `read_jsonl(path)` as a generator that yields
+`(line_no, record)` and **collects** malformed lines into an errors list (with the `JSONDecodeError` message and column)
+instead of stopping, skips blank lines, and handles a UTF-8 BOM. Then write `write_jsonl(path, records)` that writes
+compact JSON (`separators=(",", ":")`, `ensure_ascii=False`). Round-trip ENCOUNTERS with two corrupted lines added.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+write_jsonl("enc.jsonl", ENCOUNTERS)
+with open("enc.jsonl", "a", encoding="utf-8") as f:
+    f.write('{"encounter_id": 1011, "charge": }\n\n{"encounter_id": 1012\n')
+errors = []
+rows = [r for _, r in read_jsonl("enc.jsonl", errors)]
+assert rows == ENCOUNTERS
+assert [(e[0], e[1]) for e in errors] == [(11, "Expecting value"), (13, "Expecting ',' delimiter")]
+assert open("enc.jsonl", encoding="utf-8").readline().startswith('{"encounter_id":1001,"patient_id":101')
+```
+
+### JSON-E03 · JSON from an API (pagination and nested extraction)
+
+A FHIR-like patient API returns pages: `{"entry": [{"resource": {...}}], "link": [{"relation": "next", "url":
+"..."}]}`. Write `fetch_all(get_json, url)` that follows `next` links until there is none, guards against an infinite
+loop (the same URL twice raises `RuntimeError`), and `flatten_patient(resource)` that extracts
+`id, family, given (joined), birthDate, phone (first telecom with system "phone", else None)`. Use a fake `get_json`
+built from a dict of URL -> JSON text, so it runs offline: `build_fake_pages()` turns PATIENTS[:5] into FHIR
+resources (`name: [{family, given: [...]}]`, `telecom: [{system, value}]`) split into pages of 2, 2 and 1.
+
+Acceptance checks:
+
+```python
+import json
+pages = build_fake_pages()
+rows = [flatten_patient(r) for r in fetch_all(lambda u: json.loads(pages[u]), "/Patient?page=1")]
+assert [r["id"] for r in rows] == ["101", "102", "103", "104", "105"]
+assert rows[0] == {"id": "101", "family": "Lopez", "given": "Maria", "birthDate": "1984-03-12", "phone": "512-555-0101"}
+loop = {"/a": json.dumps({"entry": [], "link": [{"relation": "next", "url": "/a"}]})}
+try:
+    list(fetch_all(lambda u: json.loads(loop[u]), "/a")); raise AssertionError
+except RuntimeError:
+    pass
+```
+
+### JSON-E04 · json.dump (diffing two JSON documents)
+
+Write `json_diff(a, b, path="")` that compares two parsed JSON documents and returns a list of changes
+`("added"|"removed"|"changed", "json.path", old, new)` with paths like `patients[2].email`. Lists are compared by
+position, except when every element is a dict with an `"id"` key: then match elements by id (so a reordered list is not
+a change). Use it to compare yesterday's and today's patient export.
+
+Acceptance checks:
+
+```python
+old = {"patients": [{"id": 101, "email": "m@x.com", "tags": ["a"]}, {"id": 102, "email": None}], "version": 1}
+new = {"patients": [{"id": 102, "email": "j@x.com"}, {"id": 101, "email": "m@x.com", "tags": ["a", "b"]},
+                    {"id": 103, "email": None}], "version": 2}
+assert json_diff(old, new) == [
+    ("added", "patients[id=101].tags[1]", None, "b"),
+    ("changed", "patients[id=102].email", None, "j@x.com"),
+    ("added", "patients[id=103]", None, {"id": 103, "email": None}),
+    ("changed", "version", 1, 2)]
+assert json_diff(new, new) == []
+```
+
+### JSON-E05 · json.dumps (canonical JSON and signing)
+
+Two systems must agree that a claim document has not been altered. Write `canonical(obj)` producing **canonical JSON**
+(sorted keys, no spaces, UTF-8, no NaN/Infinity allowed: `allow_nan=False`) and `sign(obj, key)` / `verify(obj, sig,
+key)` using HMAC-SHA256 over the canonical bytes. Show that key order and whitespace do not change the signature but
+any value change does, and that `float("nan")` is rejected.
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS
+key = b"shared-secret"
+sig = sign(CLAIMS[0], key)
+reordered = dict(reversed(list(CLAIMS[0].items())))
+assert canonical(reordered) == canonical(CLAIMS[0]) and verify(reordered, sig, key)
+assert not verify({**CLAIMS[0], "paid": 145.0}, sig, key)
+assert canonical({"b": 1, "a": "é"}) == '{"a":"é","b":1}'.encode()
+try:
+    canonical({"x": float("nan")}); raise AssertionError
+except ValueError:
+    pass
+```

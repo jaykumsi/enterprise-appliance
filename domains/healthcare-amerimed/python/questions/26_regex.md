@@ -218,3 +218,106 @@ Build a URL router for a patient API: routes like `/patients/<int:pid>`, `/patie
 
 Clean messy phone numbers from a list (`"(512)555 0101"`, `"+1 713.555.0105"`, `"555-0101"`, `"1-800-AMERIMD"`) into
 `ddd-ddd-dddd`, rejecting ones that don't have 10 digits after removing a leading country code 1. Letters map like a phone keypad.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### RE-E01 · Patterns with metacharacters (validating ICD-10 codes)
+
+Write one compiled, commented regex (`re.VERBOSE`) that validates ICD-10-CM codes: a letter (not `U`), two digits
+(the second may be a letter `A`/`B` for a few categories, so allow `[0-9AB]`), then optionally a dot and 1 to 4
+alphanumeric characters, where a 7th-character extension may be `A`, `D` or `S` only when the code has 7 characters.
+Use named groups `category` and `detail`. Test against `ICD10_CODES` plus good and bad samples.
+
+Acceptance checks:
+
+```python
+from amerimed import ICD10_CODES
+assert all(ICD10_PATTERN.fullmatch(c) for c in ICD10_CODES)
+for good in ("E11", "I10", "J45.909", "S52.501A", "C4A.0"):
+    assert ICD10_PATTERN.fullmatch(good), good
+for bad in ("U07.1", "E1", "E11.", "e11.9", "S52.501X", "I10.12345", "E11 9"):
+    assert not ICD10_PATTERN.fullmatch(bad), bad
+m = ICD10_PATTERN.fullmatch("S52.501A")
+assert m["category"] == "S52" and m["detail"] == "501A"
+```
+
+### RE-E02 · re.sub with a function (PHI scrubbing)
+
+Write `scrub(text)` that uses `re.sub` with **replacement functions** to de-identify a clinical note:
+phone numbers in any of `512-555-0101`, `(512) 555-0101`, `512.555.0101` -> `[PHONE-0101]` (keep the last 4);
+emails -> `[EMAIL@domain]` (keep the domain); dates `YYYY-MM-DD` or `MM/DD/YYYY` -> only the year `[2024]`;
+MRNs `MRN: 123456` (any spacing, case-insensitive) -> `MRN: [REDACTED]`. Also return a `Counter` of how many of each
+kind were replaced.
+
+Acceptance checks:
+
+```python
+note = ("Pt seen 2024-01-05, f/u 02/02/2024. Call (512) 555-0101 or 512.555.0199; "
+        "email maria.lopez@example.com. mrn:  884421")
+text, counts = scrub(note)
+assert text == ("Pt seen [2024], f/u [2024]. Call [PHONE-0101] or [PHONE-0199]; "
+                "email [EMAIL@example.com]. MRN: [REDACTED]")
+assert counts == {"date": 2, "phone": 2, "email": 1, "mrn": 1}
+```
+
+### RE-E03 · re.findall and re.finditer (parsing HL7 messages)
+
+An HL7 v2 message has segments separated by `\r`, fields by `|` and components by `^`. Using `re.finditer` with named
+groups, parse this ADT message into a dict: patient id and name from `PID`, the attending doctor from `PV1`, and a list
+of observations `(code, value, unit, flag)` from every `OBX`. Ignore segments you do not know. Do not use `str.split`
+for the segment structure (regex only), but you may split components.
+
+```python
+MSG = ("MSH|^~\\&|AMERIMED|ER|LAB|ER|202401150930||ADT^A01|1|P|2.5\r"
+       "PID|1||103^^^AMERIMED||KHAN^AISHA||19920725|F\r"
+       "PV1|1|E|ER^01^A||||3^KIM^LAURA\r"
+       "OBX|1|NM|8867-4^Heart rate||104|bpm|60-100|H\r"
+       "OBX|2|NM|8310-5^Body temperature||101.3|degF|97-99|H\r"
+       "OBX|3|NM|8480-6^Systolic BP||118|mmHg|90-120|N\r")
+```
+
+Acceptance checks:
+
+```python
+r = parse_hl7(MSG)
+assert r["patient"] == {"id": "103", "last": "KHAN", "first": "AISHA"}
+assert r["attending"] == "Dr. Laura Kim"
+assert r["obs"][0] == ("8867-4", 104.0, "bpm", "H") and len(r["obs"]) == 3
+assert [o[0] for o in r["obs"] if o[3] == "H"] == ["8867-4", "8310-5"]
+```
+
+### RE-E04 · re.split and lookarounds
+
+Split a free-text medication list into individual orders. Orders are separated by `;`, by newlines, or by `, ` **only
+when the next word starts a new drug name** (a capital letter), so `"Metformin 500 mg, twice daily"` stays together.
+Use `re.split` with a **lookahead**. Then parse each order with one regex into `(drug, dose, unit, frequency)` where
+the dose may be a decimal and the frequency is optional (`None`). Units: `mg`, `mcg`, `g`, `mL` (case-insensitive).
+
+Acceptance checks:
+
+```python
+text = "Metformin 500 mg, twice daily; Lisinopril 10mg daily, Warfarin 2.5 MG\nAmoxicillin 500 mg, every 8 hours"
+orders = parse_orders(text)
+assert orders == [("Metformin", 500.0, "mg", "twice daily"), ("Lisinopril", 10.0, "mg", "daily"),
+                  ("Warfarin", 2.5, "mg", None), ("Amoxicillin", 500.0, "mg", "every 8 hours")]
+assert split_orders("A 1 mg, B 2 mg") == ["A 1 mg", "B 2 mg"]
+```
+
+### RE-E05 · Regex performance (catastrophic backtracking)
+
+The pattern `^(\w+\s?)+$` looks harmless but takes exponential time on input that almost matches, such as
+`"aaaa...a!"`. Time it on 18, 20 and 22 characters (with a hard limit so the build never hangs) to show the growth,
+then write an equivalent safe pattern without nested quantifiers (`^\w+(?:\s\w+)*\s?$`) and prove the two patterns
+agree on a set of normal inputs while the safe one stays fast on 10,000 characters.
+
+Acceptance checks:
+
+```python
+for s in ["Maria Lopez", "a", "a b c ", "two  spaces", "", "tab\tname", "ok!"]:
+    assert bool(SLOW.match(s)) == bool(SAFE.match(s)), s
+times = [time_it(SLOW, "a" * n + "!") for n in (18, 20, 22)]
+assert times[2] > times[0] * 3                  # grows exponentially
+assert time_it(SAFE, "a" * 10_000 + "!") < 0.05
+```

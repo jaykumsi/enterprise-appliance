@@ -212,3 +212,100 @@ compared numerically). Use `re.split`.
 Refactor this unreadable one-liner into named functions and prove both give the same result:
 `sorted({p["state"] for p in PATIENTS if (lambda p: p["insurance"] != "Self-Pay")(p)}, key=lambda s: (-sum(1 for x in PATIENTS
 if x["state"] == s), s))`.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### LAM-E01 · Lambda with reduce (group-by in one expression)
+
+Using only `functools.reduce` and lambdas (no loops, no comprehensions, no `collections`), compute from CLAIMS a dict
+`{payer: {"claims": n, "billed": total, "paid": total}}`. The reducer must **not mutate** the accumulator (build new
+dicts with `{**acc, ...}`). Then, again with one `reduce`, find the payer with the worst collection rate (paid/billed).
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS
+by_payer = summarize(CLAIMS)
+assert by_payer["Medicare"] == {"claims": 3, "billed": 2600.0, "paid": 2080.0}
+assert by_payer["Aetna"] == {"claims": 3, "billed": 6530.0, "paid": 4980.0}
+assert worst_payer(by_payer) in ("Cigna", "Medicaid")
+assert worst_payer({"A": {"billed": 100.0, "paid": 90.0}, "B": {"billed": 100.0, "paid": 10.0}}) == "B"
+```
+
+### LAM-E02 · Lambda with map (multiple iterables) and filter
+
+Two monitors record heart rate every minute for the same patient; either may drop a reading (`None`). Using `map` with
+**two iterables** and lambdas, build a merged series: the average when both exist, the one that exists otherwise,
+`None` when both are missing. Then use `filter` + `map` to find the minutes (0-based) where the merged value differs
+from the previous one by more than 15 bpm, ignoring gaps. Finally compute the share of minutes with any data.
+
+Acceptance checks:
+
+```python
+a = [72, 74, None, 95, 96, None, 70]
+b = [70, None, None, 97, 120, 100, 72]
+m = merge(a, b)
+assert m == [71.0, 74, None, 96.0, 108.0, 100, 71.0]
+assert jumps(m, 15) == [3, 6]
+assert coverage(m) == 0.857
+```
+
+### LAM-E03 · Lambda vs normal functions (sort keys and closures)
+
+Write `make_sort_key(spec)` that turns a sort spec like `"-charge,date"` (minus = descending) into a key function for
+`sorted`, handling `None` (always last, whatever the direction) and mixed directions on **strings** (you cannot negate a
+string, so sort in passes or invert with a wrapper class). Return lambdas built in a loop correctly (beware late
+binding). Sort ENCOUNTERS by `"-charge,date"` and by `"type,-date"`.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+ids = lambda rows: [r["encounter_id"] for r in rows]
+assert ids(sort_rows(ENCOUNTERS, "-charge,date")) == [1005, 1002, 1007, 1003, 1009, 1004, 1008, 1001, 1006, 1010]
+assert ids(sort_rows(ENCOUNTERS, "type,-date")) == [1009, 1007, 1003, 1005, 1002, 1010, 1008, 1006, 1004, 1001]
+assert ids(sort_rows(ENCOUNTERS, "charge"))[-1] == 1010
+```
+
+### LAM-E04 · Lambda with if-else (rule tables)
+
+Store pricing rules as data: a list of `(name, condition_lambda, price_lambda)` tuples evaluated top to bottom; the
+first matching rule prices the encounter. Rules: emergency after a weekend (`date` is Sat/Sun) +25%; inpatient with a
+charge over 5,000 gets 10% off; any missing charge -> `0`; otherwise unchanged. Each lambda may use a conditional
+expression but no statements. Return `(rule_name, price)` per encounter.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+priced = {e["encounter_id"]: price(e) for e in ENCOUNTERS}
+assert priced[1003] == ("default", 1250.5)
+assert priced[1007] == ("default", 2100.0)
+assert priced[1002] == ("inpatient_discount", 4860.0) and priced[1005] == ("inpatient_discount", 8010.0)
+assert priced[1010] == ("no_charge", 0)
+assert price({"type": "Emergency", "date": "2024-03-02", "charge": 100.0}) == ("weekend_er", 125.0)
+```
+
+### LAM-E05 · Lambda with filter (query builder)
+
+Write `build_filter(**criteria)` that turns keyword criteria into one predicate (a lambda) for `filter`. Supported
+suffixes: `field=value` (equals), `field__in=[...]`, `field__gte=x`, `field__lt=x`, `field__contains="text"`
+(case-insensitive) and `field__isnull=True/False`. Unknown suffixes raise `ValueError`. Combine all criteria with AND.
+Query PATIENTS and ENCOUNTERS with it.
+
+Acceptance checks:
+
+```python
+from amerimed import PATIENTS, ENCOUNTERS
+q = lambda rows, **kw: [r.get("patient_id") if "encounter_id" not in r else r["encounter_id"] for r in filter(build_filter(**kw), rows)]
+assert q(PATIENTS, state__in=["TX", "CA"], gender="F") == [101, 105, 107]
+assert q(PATIENTS, email__isnull=True) == [104] and q(PATIENTS, name__contains="ROSS") == [107]
+assert q(ENCOUNTERS, charge__gte=1000, charge__lt=6000) == [1002, 1003, 1007]
+assert q(ENCOUNTERS, charge__isnull=False, status="Open") == [1005, 1008]
+try:
+    build_filter(charge__between=(1, 2)); raise AssertionError
+except ValueError:
+    pass
+```

@@ -214,3 +214,119 @@ dicts and `Unpickler.persistent_load` to look them up again from PATIENTS when l
 
 Before loading a pickle from a semi-trusted internal source, list every global it references (module.name) using `pickletools.genops` without
 executing it, and refuse to load if anything outside an allowlist appears.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### PKL-E01 · Security (why unpickling untrusted data runs code)
+
+Demonstrate **safely** why `pickle.loads` on untrusted bytes is dangerous: build a payload whose `__reduce__` makes
+unpickling call a harmless **global** function (`print`, not a shell command), and show it runs during `loads`.
+(A bound method such as `my_list.append` would not work: pickle would copy the list itself.) Then write a `RestrictedUnpickler` (override `find_class`) that only allows an allow-list of
+`(module, name)` pairs (builtins `dict`, `list`, `set`, `datetime.date`) and raises `pickle.UnpicklingError` for
+anything else. Finally sign pickles with HMAC so tampered bytes are rejected **before** unpickling.
+
+Acceptance checks:
+
+```python
+import datetime as dt, pickle
+import contextlib, io
+evil = pickle.dumps(Evil())
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    pickle.loads(evil)
+assert out.getvalue() == "code ran during loads!\n"
+good = {"patient_id": 101, "dob": dt.date(1984, 3, 12), "codes": {"I10"}}
+assert safe_loads(pickle.dumps(good)) == good
+try:
+    safe_loads(evil); raise AssertionError
+except pickle.UnpicklingError:
+    pass
+blob = signed_dumps(good, b"k")
+assert signed_loads(blob, b"k") == good
+try:
+    signed_loads(blob[:-1] + bytes([blob[-1] ^ 1]), b"k"); raise AssertionError
+except ValueError:
+    pass
+```
+
+### PKL-E02 · __getstate__/__setstate__ (versioned objects)
+
+A `PatientCache` object is pickled to disk between runs. It holds an open file handle and a `threading.Lock` (neither
+can be pickled) and its class changes over time. Write `__getstate__` that drops the unpicklable parts and stores a
+`_version`, and `__setstate__` that recreates them and **migrates** old states: version 1 stored `names` as a list of
+`(id, name)` tuples; version 2 stores a dict and adds `hits`. Load a hand-made version-1 state and a current one. Put the class in its own module `patient_cache.py`: pickle
+stores classes by module and name, so a class defined inside a function cannot be pickled.
+
+Acceptance checks:
+
+```python
+import pickle
+from patient_cache import PatientCache
+c = PatientCache("cache.log"); c.add(101, "Maria Lopez"); c.get(101)
+c2 = pickle.loads(pickle.dumps(c))
+assert c2.names == {101: "Maria Lopez"} and c2.hits == 1 and c2.lock is not c.lock and not c2.log.closed
+old = PatientCache.__new__(PatientCache)
+old.__setstate__({"_version": 1, "names": [(102, "James Carter")], "path": "cache.log"})
+assert old.names == {102: "James Carter"} and old.hits == 0
+```
+
+### PKL-E03 · Protocols (size, speed and out-of-band buffers)
+
+Compare pickle protocols 0 to `pickle.HIGHEST_PROTOCOL` on a realistic object (ENCOUNTERS repeated 2,000 times):
+bytes produced and round-trip time. Then show protocol 5's **out-of-band buffers**: pickling a large `bytearray`
+(an imaging blob) with `buffer_callback` produces a tiny pickle plus a `PickleBuffer` that is not copied. Return the
+sizes and assert that higher protocols are smaller than protocol 0 and that the out-of-band pickle is under 200 bytes.
+
+Acceptance checks:
+
+```python
+import pickle
+from amerimed import ENCOUNTERS
+sizes = protocol_sizes(ENCOUNTERS * 2000)
+assert sizes[pickle.HIGHEST_PROTOCOL] < sizes[0] and len(sizes) == pickle.HIGHEST_PROTOCOL + 1
+small, buffers = out_of_band(bytearray(5_000_000))
+assert len(small) < 200 and buffers[0].raw().nbytes == 5_000_000
+```
+
+### PKL-E04 · Custom classes (pickling by reference and copyreg)
+
+Pickle stores **classes by reference** (module + name), so pickling a class defined inside a function fails, and a
+renamed class breaks old pickles. Show both problems. Fix the first by registering a reducer with `copyreg.pickle` for
+a class you cannot change (a `Reading` from a "third-party" module defined with `__slots__` and no `__reduce__`), and the
+second by mapping the old name to the new class in a custom `Unpickler.find_class`. Simulate the third-party module
+with `types.ModuleType("vendor_monitor")` registered in `sys.modules`, and simulate a pickle written before the
+rename with protocol 0 (where class names are plain text lines):
+
+```python
+OLD_PICKLE = pickle.dumps(Reading(102, "bp", 152), protocol=0).replace(b"\nReading\n", b"\nOldReading\n")
+```
+
+Acceptance checks:
+
+```python
+r = pickle.loads(pickle.dumps(Reading(101, "hr", 104)))
+assert (r.pid, r.kind, r.value) == (101, "hr", 104)
+assert renamed_load(OLD_PICKLE) == {"pid": 102, "kind": "bp", "value": 152}
+```
+
+### PKL-E05 · Copying (shallow vs deep, and __deepcopy__ with memo)
+
+A `CarePlan` holds a patient dict, a list of `Task` objects, and a reference to a **shared** `Formulary` object that
+must never be copied (it is a big read-only lookup). Implement `__deepcopy__(self, memo)` so `copy.deepcopy(plan)`
+copies the tasks and patient but keeps the same formulary, and so that two references to the same task inside the plan
+remain **one** object in the copy (use `memo`). Show what `copy.copy` shares.
+
+Acceptance checks:
+
+```python
+import copy
+plan = make_plan()
+shallow, deep = copy.copy(plan), copy.deepcopy(plan)
+assert shallow.tasks is plan.tasks and deep.tasks is not plan.tasks
+assert deep.formulary is plan.formulary
+assert deep.tasks[0] is deep.urgent and deep.tasks[0] is not plan.tasks[0]
+deep.tasks[0].done = True; deep.patient["name"] = "X"
+assert plan.tasks[0].done is False and plan.patient["name"] == "Maria Lopez"
+```

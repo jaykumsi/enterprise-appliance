@@ -1055,7 +1055,7 @@ class Client:
             raise ApiError(f"{status}: {data.get('message') if data else 'error'}")
         return data
 
-db = {p["patient_id"]: p for p in PATIENTS}
+db = {p["patient_id"]: dict(p) for p in PATIENTS}  # copies: PATCH must not change the shared data
 
 def fake_send(method, path, body):
     pid = int(path.rsplit("/", 1)[1])
@@ -1183,4 +1183,378 @@ Output:
 ```text
 chain ok
 chain broken at seq 3
+```
+
+## Expert
+
+### JSON-E01 · json.dumps (custom encoder) and json.loads (object_hook)
+
+Write a `json.JSONEncoder` subclass that serialises `datetime.date`/`datetime` (ISO strings), `Decimal` (as a string to
+keep precision), `set` (sorted list) and dataclasses such as `Visit(encounter_id, charge)`, wrapping each special value as `{"__type__": "date", "value":
+...}`. Write the matching `object_hook` decoder so that `loads(dumps(x)) == x` for nested structures. Plain values must
+stay plain JSON.
+
+Acceptance checks:
+
+```python
+import datetime as dt
+from decimal import Decimal
+rec = {"patient_id": 101, "dob": dt.date(1984, 3, 12), "seen": dt.datetime(2024, 1, 5, 9, 30),
+       "balance": Decimal("100.10"), "codes": {"I10", "E11.9"}, "encounter": Visit(1001, 180.0)}
+text = dumps(rec)
+assert '"__type__": "decimal", "value": "100.10"' in text and '"value": ["E11.9", "I10"]' in text
+assert loads(text) == rec
+assert dumps({"a": 1}) == '{"a": 1}'
+```
+
+```python
+import dataclasses
+import datetime as dt
+import json
+from decimal import Decimal
+
+@dataclasses.dataclass
+class Visit:
+    encounter_id: int
+    charge: float
+
+DATACLASSES = {"Visit": Visit}
+
+class Encoder(json.JSONEncoder):
+    def default(self, o):
+        if isinstance(o, dt.datetime):  # check datetime before date: datetime IS a date
+            return {"__type__": "datetime", "value": o.isoformat()}
+        if isinstance(o, dt.date):
+            return {"__type__": "date", "value": o.isoformat()}
+        if isinstance(o, Decimal):
+            return {"__type__": "decimal", "value": str(o)}
+        if isinstance(o, (set, frozenset)):
+            return {"__type__": "set", "value": sorted(o)}
+        if dataclasses.is_dataclass(o):
+            return {"__type__": "dataclass", "class": type(o).__name__, "value": dataclasses.asdict(o)}
+        return super().default(o)
+
+def hook(d):
+    kind = d.get("__type__")
+    if kind == "datetime":
+        return dt.datetime.fromisoformat(d["value"])
+    if kind == "date":
+        return dt.date.fromisoformat(d["value"])
+    if kind == "decimal":
+        return Decimal(d["value"])
+    if kind == "set":
+        return set(d["value"])
+    if kind == "dataclass":
+        return DATACLASSES[d["class"]](**d["value"])
+    return d
+
+def dumps(obj):
+    return json.dumps(obj, cls=Encoder)
+
+def loads(text):
+    return json.loads(text, object_hook=hook)
+
+rec = {"patient_id": 101, "dob": dt.date(1984, 3, 12), "seen": dt.datetime(2024, 1, 5, 9, 30),
+       "balance": Decimal("100.10"), "codes": {"I10", "E11.9"}, "encounter": Visit(1001, 180.0)}
+text = dumps(rec)
+print(text)
+assert '"__type__": "decimal", "value": "100.10"' in text and '"value": ["E11.9", "I10"]' in text
+assert loads(text) == rec
+assert dumps({"a": 1}) == '{"a": 1}'
+```
+
+Output:
+
+```text
+{"patient_id": 101, "dob": {"__type__": "date", "value": "1984-03-12"}, "seen": {"__type__": "datetime", "value": "2024-01-05T09:30:00"}, "balance": {"__type__": "decimal", "value": "100.10"}, "codes": {"__type__": "set", "value": ["E11.9", "I10"]}, "encounter": {"__type__": "dataclass", "class": "Visit", "value": {"encounter_id": 1001, "charge": 180.0}}}
+```
+
+### JSON-E02 · json.load (streaming JSON Lines and error recovery)
+
+Large exports are often JSON Lines (one JSON object per line). Write `read_jsonl(path)` as a generator that yields
+`(line_no, record)` and **collects** malformed lines into an errors list (with the `JSONDecodeError` message and column)
+instead of stopping, skips blank lines, and handles a UTF-8 BOM. Then write `write_jsonl(path, records)` that writes
+compact JSON (`separators=(",", ":")`, `ensure_ascii=False`). Round-trip ENCOUNTERS with two corrupted lines added.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+write_jsonl("enc.jsonl", ENCOUNTERS)
+with open("enc.jsonl", "a", encoding="utf-8") as f:
+    f.write('{"encounter_id": 1011, "charge": }\n\n{"encounter_id": 1012\n')
+errors = []
+rows = [r for _, r in read_jsonl("enc.jsonl", errors)]
+assert rows == ENCOUNTERS
+assert [(e[0], e[1]) for e in errors] == [(11, "Expecting value"), (13, "Expecting ',' delimiter")]
+assert open("enc.jsonl", encoding="utf-8").readline().startswith('{"encounter_id":1001,"patient_id":101')
+```
+
+```python
+import json
+from amerimed import ENCOUNTERS
+
+def write_jsonl(path, records):
+    with open(path, "w", encoding="utf-8") as f:
+        for r in records:
+            f.write(json.dumps(r, separators=(",", ":"), ensure_ascii=False) + "\n")
+
+def read_jsonl(path, errors):
+    with open(path, encoding="utf-8-sig") as f:
+        for n, line in enumerate(f, 1):
+            if not line.strip():
+                continue
+            try:
+                yield n, json.loads(line)
+            except json.JSONDecodeError as e:
+                errors.append((n, e.msg, e.colno))
+
+write_jsonl("enc.jsonl", ENCOUNTERS)
+with open("enc.jsonl", "a", encoding="utf-8") as f:
+    f.write('{"encounter_id": 1011, "charge": }\n\n{"encounter_id": 1012\n')
+errors = []
+rows = [r for _, r in read_jsonl("enc.jsonl", errors)]
+print(errors)
+assert rows == ENCOUNTERS
+assert [(e[0], e[1]) for e in errors] == [(11, "Expecting value"), (13, "Expecting ',' delimiter")]
+assert open("enc.jsonl", encoding="utf-8").readline().startswith('{"encounter_id":1001,"patient_id":101')
+```
+
+Output:
+
+```text
+[(11, 'Expecting value', 34), (13, "Expecting ',' delimiter", 1)]
+```
+
+### JSON-E03 · JSON from an API (pagination and nested extraction)
+
+A FHIR-like patient API returns pages: `{"entry": [{"resource": {...}}], "link": [{"relation": "next", "url":
+"..."}]}`. Write `fetch_all(get_json, url)` that follows `next` links until there is none, guards against an infinite
+loop (the same URL twice raises `RuntimeError`), and `flatten_patient(resource)` that extracts
+`id, family, given (joined), birthDate, phone (first telecom with system "phone", else None)`. Use a fake `get_json`
+built from a dict of URL -> JSON text, so it runs offline: `build_fake_pages()` turns PATIENTS[:5] into FHIR
+resources (`name: [{family, given: [...]}]`, `telecom: [{system, value}]`) split into pages of 2, 2 and 1.
+
+Acceptance checks:
+
+```python
+import json
+pages = build_fake_pages()
+rows = [flatten_patient(r) for r in fetch_all(lambda u: json.loads(pages[u]), "/Patient?page=1")]
+assert [r["id"] for r in rows] == ["101", "102", "103", "104", "105"]
+assert rows[0] == {"id": "101", "family": "Lopez", "given": "Maria", "birthDate": "1984-03-12", "phone": "512-555-0101"}
+loop = {"/a": json.dumps({"entry": [], "link": [{"relation": "next", "url": "/a"}]})}
+try:
+    list(fetch_all(lambda u: json.loads(loop[u]), "/a")); raise AssertionError
+except RuntimeError:
+    pass
+```
+
+```python
+import json
+from amerimed import PATIENTS
+
+def to_fhir(p):
+    given, family = p["name"].rsplit(" ", 1)
+    telecom = [{"system": "email", "value": p["email"]}] if p["email"] else []
+    if p["phone"]:
+        telecom.append({"system": "phone", "value": p["phone"]})
+    return {"resourceType": "Patient", "id": str(p["patient_id"]),
+            "name": [{"family": family, "given": given.split()}], "birthDate": p["dob"], "telecom": telecom}
+
+def build_fake_pages():
+    chunks = [PATIENTS[0:2], PATIENTS[2:4], PATIENTS[4:5]]
+    pages = {}
+    for i, chunk in enumerate(chunks, 1):
+        link = [{"relation": "self", "url": f"/Patient?page={i}"}]
+        if i < len(chunks):
+            link.append({"relation": "next", "url": f"/Patient?page={i + 1}"})
+        pages[f"/Patient?page={i}"] = json.dumps({"entry": [{"resource": to_fhir(p)} for p in chunk],
+                                                  "link": link})
+    return pages
+
+def fetch_all(get_json, url):
+    seen = set()
+    while url:
+        if url in seen:
+            raise RuntimeError(f"pagination loop at {url}")
+        seen.add(url)
+        page = get_json(url)
+        for entry in page.get("entry", []):
+            yield entry["resource"]
+        url = next((l["url"] for l in page.get("link", []) if l.get("relation") == "next"), None)
+
+def flatten_patient(resource):
+    name = (resource.get("name") or [{}])[0]
+    phone = next((t["value"] for t in resource.get("telecom", []) if t.get("system") == "phone"), None)
+    return {"id": resource["id"], "family": name.get("family"), "given": " ".join(name.get("given", [])),
+            "birthDate": resource.get("birthDate"), "phone": phone}
+
+pages = build_fake_pages()
+rows = [flatten_patient(r) for r in fetch_all(lambda u: json.loads(pages[u]), "/Patient?page=1")]
+for r in rows:
+    print(r)
+assert [r["id"] for r in rows] == ["101", "102", "103", "104", "105"]
+assert rows[0] == {"id": "101", "family": "Lopez", "given": "Maria", "birthDate": "1984-03-12",
+                   "phone": "512-555-0101"}
+loop = {"/a": json.dumps({"entry": [], "link": [{"relation": "next", "url": "/a"}]})}
+try:
+    list(fetch_all(lambda u: json.loads(loop[u]), "/a"))
+    raise AssertionError
+except RuntimeError as e:
+    print("RuntimeError:", e)
+```
+
+Output:
+
+```text
+{'id': '101', 'family': 'Lopez', 'given': 'Maria', 'birthDate': '1984-03-12', 'phone': '512-555-0101'}
+{'id': '102', 'family': 'Carter', 'given': 'James', 'birthDate': '1959-11-02', 'phone': '212-555-0102'}
+{'id': '103', 'family': 'Khan', 'given': 'Aisha', 'birthDate': '1992-07-25', 'phone': '312-555-0103'}
+{'id': '104', 'family': 'Chen', 'given': 'Robert', 'birthDate': '1975-01-30', 'phone': '415-555-0104'}
+{'id': '105', 'family': 'Davis', 'given': 'Emily', 'birthDate': '2001-09-14', 'phone': '713-555-0105'}
+RuntimeError: pagination loop at /a
+```
+
+### JSON-E04 · json.dump (diffing two JSON documents)
+
+Write `json_diff(a, b, path="")` that compares two parsed JSON documents and returns a list of changes
+`("added"|"removed"|"changed", "json.path", old, new)` with paths like `patients[2].email`. Lists are compared by
+position, except when every element is a dict with an `"id"` key: then match elements by id (so a reordered list is not
+a change). Use it to compare yesterday's and today's patient export.
+
+Acceptance checks:
+
+```python
+old = {"patients": [{"id": 101, "email": "m@x.com", "tags": ["a"]}, {"id": 102, "email": None}], "version": 1}
+new = {"patients": [{"id": 102, "email": "j@x.com"}, {"id": 101, "email": "m@x.com", "tags": ["a", "b"]},
+                    {"id": 103, "email": None}], "version": 2}
+assert json_diff(old, new) == [
+    ("added", "patients[id=101].tags[1]", None, "b"),
+    ("changed", "patients[id=102].email", None, "j@x.com"),
+    ("added", "patients[id=103]", None, {"id": 103, "email": None}),
+    ("changed", "version", 1, 2)]
+assert json_diff(new, new) == []
+```
+
+```python
+def json_diff(a, b, path=""):
+    if isinstance(a, dict) and isinstance(b, dict):
+        out = []
+        for k in list(a) + [k for k in b if k not in a]:
+            p = f"{path}.{k}" if path else k
+            if k not in b:
+                out.append(("removed", p, a[k], None))
+            elif k not in a:
+                out.append(("added", p, None, b[k]))
+            else:
+                out += json_diff(a[k], b[k], p)
+        return out
+    if isinstance(a, list) and isinstance(b, list):
+        keyed = all(isinstance(x, dict) and "id" in x for x in a + b) and (a or b)
+        if keyed:
+            ia, ib = {x["id"]: x for x in a}, {x["id"]: x for x in b}
+            out = []
+            for k in sorted(ia.keys() | ib.keys()):
+                p = f"{path}[id={k}]"
+                if k not in ib:
+                    out.append(("removed", p, ia[k], None))
+                elif k not in ia:
+                    out.append(("added", p, None, ib[k]))
+                else:
+                    out += json_diff(ia[k], ib[k], p)
+            return out
+        out = []
+        for i in range(max(len(a), len(b))):
+            p = f"{path}[{i}]"
+            if i >= len(b):
+                out.append(("removed", p, a[i], None))
+            elif i >= len(a):
+                out.append(("added", p, None, b[i]))
+            else:
+                out += json_diff(a[i], b[i], p)
+        return out
+    return [] if a == b and type(a) is type(b) else [("changed", path, a, b)]
+
+old = {"patients": [{"id": 101, "email": "m@x.com", "tags": ["a"]}, {"id": 102, "email": None}], "version": 1}
+new = {"patients": [{"id": 102, "email": "j@x.com"}, {"id": 101, "email": "m@x.com", "tags": ["a", "b"]},
+                    {"id": 103, "email": None}], "version": 2}
+changes = json_diff(old, new)
+for c in changes:
+    print(c)
+assert changes == [
+    ("added", "patients[id=101].tags[1]", None, "b"),
+    ("changed", "patients[id=102].email", None, "j@x.com"),
+    ("added", "patients[id=103]", None, {"id": 103, "email": None}),
+    ("changed", "version", 1, 2)]
+assert json_diff(new, new) == []
+```
+
+Output:
+
+```text
+('added', 'patients[id=101].tags[1]', None, 'b')
+('changed', 'patients[id=102].email', None, 'j@x.com')
+('added', 'patients[id=103]', None, {'id': 103, 'email': None})
+('changed', 'version', 1, 2)
+```
+
+### JSON-E05 · json.dumps (canonical JSON and signing)
+
+Two systems must agree that a claim document has not been altered. Write `canonical(obj)` producing **canonical JSON**
+(sorted keys, no spaces, UTF-8, no NaN/Infinity allowed: `allow_nan=False`) and `sign(obj, key)` / `verify(obj, sig,
+key)` using HMAC-SHA256 over the canonical bytes. Show that key order and whitespace do not change the signature but
+any value change does, and that `float("nan")` is rejected.
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS
+key = b"shared-secret"
+sig = sign(CLAIMS[0], key)
+reordered = dict(reversed(list(CLAIMS[0].items())))
+assert canonical(reordered) == canonical(CLAIMS[0]) and verify(reordered, sig, key)
+assert not verify({**CLAIMS[0], "paid": 145.0}, sig, key)
+assert canonical({"b": 1, "a": "é"}) == '{"a":"é","b":1}'.encode()
+try:
+    canonical({"x": float("nan")}); raise AssertionError
+except ValueError:
+    pass
+```
+
+```python
+import hashlib
+import hmac
+import json
+from amerimed import CLAIMS
+
+def canonical(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                      allow_nan=False).encode("utf-8")
+
+def sign(obj, key):
+    return hmac.new(key, canonical(obj), hashlib.sha256).hexdigest()
+
+def verify(obj, signature, key):
+    return hmac.compare_digest(sign(obj, key), signature)
+
+key = b"shared-secret"
+sig = sign(CLAIMS[0], key)
+reordered = dict(reversed(list(CLAIMS[0].items())))
+assert canonical(reordered) == canonical(CLAIMS[0]) and verify(reordered, sig, key)
+assert not verify({**CLAIMS[0], "paid": 145.0}, sig, key)
+assert canonical({"b": 1, "a": "é"}) == '{"a":"é","b":1}'.encode()
+try:
+    canonical({"x": float("nan")})
+    raise AssertionError
+except ValueError as e:
+    print("ValueError:", e)
+print(canonical(CLAIMS[0]).decode(), sig[:16] + "...")
+```
+
+Output:
+
+```text
+ValueError: Out of range float values are not JSON compliant: nan
+{"billed":180.0,"claim_id":"C-5001","encounter_id":1001,"paid":144.0,"payer":"Medicare","status":"Paid"} 29641a66a35bf547...
 ```

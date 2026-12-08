@@ -239,3 +239,111 @@ Poetry.
 
 Build a small comparison table (as printed rows) of pip+venv, Poetry and uv for: lock file, dependency groups, building packages, speed, and when you'd
 pick each for AmeriMed projects.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### POET-E01 · Version constraints (implementing caret and tilde semantics)
+
+Poetry's `^` and `~` constraints confuse people. Implement `to_range(constraint)` returning `(lower_inclusive,
+upper_exclusive)` version tuples for: `^1.2.3` (`>=1.2.3,<2.0.0`), `^0.2.3` (`>=0.2.3,<0.3.0`), `^0.0.3`
+(`>=0.0.3,<0.0.4`), `~1.2.3` (`>=1.2.3,<1.3.0`), `~1.2` (`>=1.2,<1.3`), `~1` (`>=1,<2`), `1.2.*` and exact `1.2.3`.
+Then `allows(constraint, version)` and use it to decide which versions of a package a project can get.
+
+Acceptance checks:
+
+```python
+assert to_range("^1.2.3") == ((1, 2, 3), (2, 0, 0)) and to_range("^0.2.3") == ((0, 2, 3), (0, 3, 0))
+assert to_range("^0.0.3") == ((0, 0, 3), (0, 0, 4)) and to_range("~1.2") == ((1, 2, 0), (1, 3, 0))
+assert to_range("~1") == ((1, 0, 0), (2, 0, 0)) and to_range("1.2.*") == ((1, 2, 0), (1, 3, 0))
+versions = ["1.9.0", "2.0.0", "2.1.4", "2.31.0", "3.0.0"]
+assert [v for v in versions if allows("^2.1", v)] == ["2.1.4", "2.31.0"]
+assert [v for v in versions if allows("~2.1", v)] == ["2.1.4"] and allows("2.0.0", "2.0") and not allows("2.0.0", "2.0.1")
+```
+
+### POET-E02 · The lock file (is poetry.lock in sync with pyproject.toml?)
+
+Read a Poetry `pyproject.toml` and a `poetry.lock` (both TOML, use `tomllib`) and write `lock_status(pyproject, lock)`
+that reports: direct dependencies per group (`main`, `dev`), dependencies declared in pyproject but **missing** from the
+lock, locked versions that **violate** the pyproject constraint (reuse caret/tilde logic: `^` and `>=` are enough here),
+and transitive packages (locked but not declared). If anything is missing or violated, the status is
+`"run poetry lock"`. Sample data (write it as two TOML strings `PYPROJECT` and `LOCK`): the pyproject declares
+`python = "^3.10"`, `pandas = "^2.1"`, `requests = "^2.31"` and a dev group with `pytest = ">=7.4"`; the lock has
+certifi 2024.2.2, numpy 1.26.4, pandas 2.2.1, pytest 8.1.1, requests 2.31.0 and urllib3 2.2.1.
+
+Acceptance checks:
+
+```python
+r = lock_status(PYPROJECT, LOCK)
+assert r["direct"] == {"main": ["pandas", "requests"], "dev": ["pytest"]}
+assert r["missing"] == [] and r["violations"] == [] and r["transitive"] == ["certifi", "numpy", "urllib3"]
+assert r["status"] == "ok"
+bad = lock_status(PYPROJECT.replace('requests = "^2.31"', 'requests = "^3.0"\nboto3 = "^1.34"'), LOCK)
+assert bad["missing"] == ["boto3"] and bad["violations"] == ["requests 2.31.0 does not satisfy ^3.0"]
+assert bad["status"] == "run poetry lock"
+```
+
+### POET-E03 · Adding dependencies (migrating requirements.txt to pyproject.toml)
+
+Write `migrate(requirements_text, name)` that converts a `requirements.txt` into a Poetry `pyproject.toml` **text**:
+`pkg==1.2.3` -> `"1.2.3"`, `pkg>=1.2` -> `">=1.2"`, `pkg~=1.4.2` -> `"~1.4.2"`, `pkg` -> `"*"`, extras
+(`requests[socks]>=2`) -> an inline table `{version = ">=2", extras = ["socks"]}`, and lines after a `# dev` comment
+go into `[tool.poetry.group.dev.dependencies]`. The output must parse with `tomllib` and keep the requirement order.
+
+Acceptance checks:
+
+```python
+import tomllib
+REQS = "pandas==2.2.1\nrequests[socks]>=2.31\npytz\nfastavro~=1.9.4\n# dev\npytest>=8\n"
+text = migrate(REQS, "amerimed-etl")
+cfg = tomllib.loads(text)["tool"]["poetry"]
+assert cfg["name"] == "amerimed-etl" and cfg["dependencies"]["python"] == "^3.10"
+assert list(cfg["dependencies"]) == ["python", "pandas", "requests", "pytz", "fastavro"]
+assert cfg["dependencies"]["requests"] == {"version": ">=2.31", "extras": ["socks"]}
+assert cfg["dependencies"]["fastavro"] == "~1.9.4" and cfg["dependencies"]["pytz"] == "*"
+assert cfg["group"]["dev"]["dependencies"] == {"pytest": ">=8"}
+```
+
+### POET-E04 · Dependency groups and trees (poetry show --tree and --why)
+
+From the `poetry.lock` packages and their `[package.dependencies]` tables, build the dependency graph and write:
+`tree(root_packages)` that renders a `poetry show --tree` style text tree (children sorted, already-shown packages
+marked `(*)` instead of repeating their subtree), `why(package)` returning every path from a direct dependency down to
+that package, and `find_cycles()` that detects circular dependencies. Use the lock text below, which contains a cycle.
+
+```python
+LOCK_DEPS = {"pandas": ["numpy", "python-dateutil", "pytz"], "python-dateutil": ["six"], "requests": ["urllib3",
+             "certifi", "idna"], "botocore": ["urllib3", "jmespath", "python-dateutil"], "boto3": ["botocore",
+             "jmespath", "s3transfer"], "s3transfer": ["botocore"], "loop-a": ["loop-b"], "loop-b": ["loop-a"]}
+```
+
+Acceptance checks:
+
+```python
+t = tree(["boto3", "pandas"]).splitlines()
+assert t[0] == "boto3" and t[1] == "├── botocore"
+assert "└── botocore (*)" in "\n".join(t)
+assert why("six") == [["boto3", "botocore", "python-dateutil", "six"], ["boto3", "s3transfer", "botocore", "python-dateutil", "six"],
+                    ["pandas", "python-dateutil", "six"]]
+assert find_cycles() == [["loop-a", "loop-b", "loop-a"]]
+```
+
+### POET-E05 · Versioning (poetry version bump without losing comments)
+
+Implement `bump(pyproject_text, rule)` like `poetry version <rule>` for rules `patch`, `minor`, `major`,
+`prerelease` (`1.2.3` -> `1.2.4a0`, `1.2.4a0` -> `1.2.4a1`) and an explicit version string. It must change **only**
+the `version = "..."` line inside `[tool.poetry]` (a `version` key in another table, comments and formatting stay
+untouched), validate the result with `tomllib`, and return `(old, new, new_text)`. A pre-release bumped with `patch`
+becomes the release (`1.2.4a1` -> `1.2.4`).
+
+Acceptance checks:
+
+```python
+SRC = '# AmeriMed ETL\n[tool.poetry]\nname = "etl"\nversion = "1.2.3"  # keep me\n\n[tool.other]\nversion = "9.9.9"\n'
+assert bump(SRC, "patch")[:2] == ("1.2.3", "1.2.4") and bump(SRC, "minor")[1] == "1.3.0" and bump(SRC, "major")[1] == "2.0.0"
+old, new, text = bump(SRC, "prerelease")
+assert new == "1.2.4a0" and bump(text, "prerelease")[1] == "1.2.4a1" and bump(bump(text, "prerelease")[2], "patch")[1] == "1.2.4"
+assert '# keep me' in text and 'version = "9.9.9"' in text and text.startswith("# AmeriMed ETL")
+assert bump(SRC, "3.0.0rc1")[1] == "3.0.0rc1"
+```

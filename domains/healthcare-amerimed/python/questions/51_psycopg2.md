@@ -253,3 +253,115 @@ SQL, insert only valid rows into `claims` with `INSERT ... SELECT ... ON CONFLIC
 
 Show how the same query looks with the async driver `asyncpg` (or psycopg 3's async API): connect, `fetch` with `$1` placeholders, and close — and explain
 when async drivers help.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### PG-E01 · Transactions and rollback (savepoints for partial batch failure)
+
+A nightly import loads 1,000 claim adjustments. A few rows are bad (unknown claim, negative amount). Requirement: good
+rows are committed, bad rows are skipped and reported, and **the whole batch** is rolled back if more than 5% fail.
+Implement it with one transaction and a `SAVEPOINT` per row (`SAVEPOINT row`, `ROLLBACK TO SAVEPOINT row`,
+`RELEASE SAVEPOINT row`): the exact SQL works on PostgreSQL with psycopg2. Test on the SQLite stand-in from the helpers.
+
+Acceptance checks:
+
+```python
+conn = _sqlite_amerimed()
+rows = [("C-5001", 10.0), ("C-9999", 5.0), ("C-5002", -1.0), ("C-5003", 100.0)]
+report = apply_adjustments(conn, rows, max_fail_ratio=0.6)
+assert report == {"applied": 2, "failed": [("C-9999", "unknown claim"), ("C-5002", "negative amount")], "committed": True}
+assert conn.execute("SELECT paid FROM claims WHERE claim_id = 'C-5001'").fetchone()[0] == 154.0
+conn2 = _sqlite_amerimed()
+assert apply_adjustments(conn2, rows, max_fail_ratio=0.05)["committed"] is False
+assert conn2.execute("SELECT paid FROM claims WHERE claim_id = 'C-5001'").fetchone()[0] == 144.0
+```
+
+### PG-E02 · Safe SQL (dynamic filters, sorting and paging without injection)
+
+A reporting screen lets users filter encounters by any of `status`, `type`, `patient_id`, a charge range, sort by a
+column chosen from a dropdown, and page through results. Write `build_query(filters, sort, page, per_page,
+placeholder="%s")` that returns `(sql, params)`: values are **always** parameters, column names come only from a
+whitelist (anything else raises `ValueError`), sort direction is `asc`/`desc` only, and paging uses `LIMIT/OFFSET` with
+validated ints. On PostgreSQL you would also wrap identifiers with `psycopg2.sql.Identifier`; here prove it on SQLite.
+
+Acceptance checks:
+
+```python
+sql, params = build_query({"status": "Closed", "min_charge": 500}, "charge desc", page=1, per_page=3, placeholder="?")
+assert sql == "SELECT encounter_id, charge FROM encounters WHERE status = ? AND charge >= ? ORDER BY charge DESC LIMIT 3 OFFSET 0"
+assert [r[0] for r in _sqlite_amerimed().execute(sql, params)] == [1002, 1007, 1003]
+for bad in ({"status; DROP TABLE x": 1}, "charge; DROP TABLE encounters", "name asc"):
+    try:
+        build_query(bad if isinstance(bad, dict) else {}, bad if isinstance(bad, str) else "date asc", 1, 10); raise AssertionError
+    except ValueError:
+        pass
+assert build_query({"status": "x'; DROP TABLE encounters; --"}, "date asc", 1, 10)[1] == ["x'; DROP TABLE encounters; --"]
+```
+
+### PG-E03 · Inserting and updating (idempotent upserts with RETURNING)
+
+The claims feed is re-sent several times a day. Write `upsert_claims(conn, rows)` using
+`INSERT ... ON CONFLICT (claim_id) DO UPDATE SET ... WHERE <something changed> RETURNING claim_id, (xmax = 0)`-style
+logic so that: new claims are inserted, changed claims are updated, **unchanged** claims are not touched (no write), and
+the function returns counts of inserted/updated/unchanged. On SQLite use `RETURNING claim_id` and compare before/after
+(SQLite has no `xmax`). Running the same feed twice must report everything unchanged the second time.
+
+Acceptance checks:
+
+```python
+conn = _sqlite_amerimed()
+feed = [("C-5001", 1001, "Medicare", 180.0, 144.0, "Paid"),        # unchanged
+        ("C-5005", 1005, "Medicaid", 8900.0, 8010.0, "Paid"),       # updated
+        ("C-5009", 1010, "Cigna", 95.0, 0.0, "Pending")]            # new
+assert upsert_claims(conn, feed) == {"inserted": 1, "updated": 1, "unchanged": 1}
+assert upsert_claims(conn, feed) == {"inserted": 0, "updated": 0, "unchanged": 3}
+assert conn.execute("SELECT status FROM claims WHERE claim_id = 'C-5005'").fetchone()[0] == "Paid"
+```
+
+### PG-E04 · Fetching (keyset pagination vs OFFSET on a large table)
+
+Load 50,000 synthetic encounters and compare two ways of paging through them 500 at a time: `LIMIT/OFFSET` and
+**keyset** pagination (`WHERE encounter_id > ? ORDER BY encounter_id LIMIT ?`). Show that keyset is faster for deep pages
+and, more importantly, **correct** when rows are inserted while paging: inserting a row with a small id between page 1
+and page 2 makes OFFSET return a duplicate row, while keyset does not. Use `fetchmany` with `cursor.arraysize`.
+
+Acceptance checks:
+
+```python
+r = paging_demo()
+assert r["keyset_total"] == r["offset_total"] == 50_000
+assert r["offset_duplicates"] == 1 and r["keyset_duplicates"] == 0
+assert r["deep_page_keyset_ms"] < r["deep_page_offset_ms"]
+```
+
+### PG-E05 · Error classes (retrying serialization failures and deadlocks)
+
+Under `SERIALIZABLE` isolation PostgreSQL may abort a transaction with `psycopg2.errors.SerializationFailure`
+(SQLSTATE `40001`) or `DeadlockDetected` (`40P01`); the right response is to **roll back and retry the whole
+transaction**. Write a decorator `@retry_transaction(max_attempts=4)` that calls `fn(conn)` inside a transaction, commits
+on success, rolls back and retries (with exponential backoff and jitter, sleep injectable) only on those two error
+classes, and re-raises anything else immediately. Test it with a fake connection whose work function fails twice with
+real `psycopg2.errors` exception classes.
+
+Acceptance checks:
+
+```python
+conn = FakeConn()
+calls = []
+@retry_transaction(max_attempts=4, sleep=lambda s: None)
+def transfer(conn):
+    calls.append(1)
+    if len(calls) < 3:
+        raise (psycopg2.errors.SerializationFailure if len(calls) == 1 else psycopg2.errors.DeadlockDetected)()
+    return "done"
+assert transfer(conn) == "done" and conn.log == ["rollback", "rollback", "commit"]
+@retry_transaction(sleep=lambda s: None)
+def broken(conn):
+    raise psycopg2.errors.UniqueViolation()
+try:
+    broken(FakeConn()); raise AssertionError
+except psycopg2.errors.UniqueViolation:
+    pass
+```

@@ -1402,3 +1402,445 @@ bases: ['Staff'] | mro: ['Nurse', 'Staff', 'object']
   attr max_patients = 5
   method assign(self, pid, *, shift='Day')
 ```
+
+## Expert
+
+### DUNDER-E01 · __add__, comparison and __hash__ (a Money value type)
+
+Write an immutable `Money(amount, currency="USD")` value type that stores cents as an int. Support `+`, `-`,
+`*` by an int/float (rounded half-up to the cent), `sum()` (needs `__radd__` with 0), `==`/`<` (via
+`functools.total_ordering`), `__hash__` consistent with `__eq__`, `__bool__` (zero is falsy), and `__str__` like
+`$1,250.50`. Adding different currencies raises `TypeError`. Return `NotImplemented` for unsupported operand types.
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS
+total = sum(Money(c["billed"]) for c in CLAIMS)
+assert str(total) == "$19,280.50" and total == Money(19280.5)
+assert str(Money(1250.50) * 0.85) == "$1,062.93"
+assert Money(5) - Money(7.5) == Money(-2.5) and str(Money(-2.5)) == "-$2.50"
+assert len({Money(1), Money(1.00), Money(2)}) == 2 and not Money(0) and Money(1) < Money(2)
+try:
+    Money(1) + Money(1, "EUR"); raise AssertionError
+except TypeError:
+    pass
+try:
+    Money(1) + 5; raise AssertionError
+except TypeError:
+    pass
+```
+
+```python
+import functools
+from decimal import Decimal, ROUND_HALF_UP
+from amerimed import CLAIMS
+
+@functools.total_ordering
+class Money:
+    __slots__ = ("cents", "currency")
+
+    def __init__(self, amount, currency="USD", *, cents=None):
+        c = cents if cents is not None else int(Decimal(str(amount)).scaleb(2).quantize(0, ROUND_HALF_UP))
+        object.__setattr__(self, "cents", c)
+        object.__setattr__(self, "currency", currency)
+
+    def __setattr__(self, name, value):
+        raise AttributeError("Money is immutable")
+
+    def _same(self, other):
+        if not isinstance(other, Money):
+            return False
+        if other.currency != self.currency:
+            raise TypeError(f"cannot mix {self.currency} and {other.currency}")
+        return True
+
+    def __add__(self, other):
+        if not self._same(other):
+            return NotImplemented
+        return Money(0, self.currency, cents=self.cents + other.cents)
+
+    def __radd__(self, other):
+        if other == 0:  # sum() starts with 0
+            return self
+        return NotImplemented
+
+    def __sub__(self, other):
+        if not self._same(other):
+            return NotImplemented
+        return Money(0, self.currency, cents=self.cents - other.cents)
+
+    def __mul__(self, factor):
+        if not isinstance(factor, (int, float)) or isinstance(factor, bool):
+            return NotImplemented
+        cents = (Decimal(self.cents) * Decimal(str(factor))).quantize(0, ROUND_HALF_UP)
+        return Money(0, self.currency, cents=int(cents))
+
+    __rmul__ = __mul__
+
+    def __eq__(self, other):
+        if not isinstance(other, Money):
+            return NotImplemented
+        return (self.cents, self.currency) == (other.cents, other.currency)
+
+    def __lt__(self, other):
+        if not self._same(other):
+            return NotImplemented
+        return self.cents < other.cents
+
+    def __hash__(self):
+        return hash((self.cents, self.currency))
+
+    def __bool__(self):
+        return self.cents != 0
+
+    def __str__(self):
+        sign = "-" if self.cents < 0 else ""
+        return f"{sign}${abs(self.cents) / 100:,.2f}"
+
+    def __repr__(self):
+        return f"Money({self.cents / 100!r}, {self.currency!r})"
+
+total = sum(Money(c["billed"]) for c in CLAIMS)
+assert str(total) == "$19,280.50" and total == Money(19280.5)
+assert str(Money(1250.50) * 0.85) == "$1,062.93"
+assert Money(5) - Money(7.5) == Money(-2.5) and str(Money(-2.5)) == "-$2.50"
+assert len({Money(1), Money(1.00), Money(2)}) == 2 and not Money(0) and Money(1) < Money(2)
+for bad in (lambda: Money(1) + Money(1, "EUR"), lambda: Money(1) + 5):
+    try:
+        bad()
+        raise AssertionError
+    except TypeError as e:
+        print("TypeError:", e)
+print(total, repr(total), Money(1250.50) * 0.85)
+```
+
+Output:
+
+```text
+TypeError: cannot mix USD and EUR
+TypeError: unsupported operand type(s) for +: 'Money' and 'int'
+$19,280.50 Money(19280.5, 'USD') $1,062.93
+```
+
+### DUNDER-E02 · __getitem__, __setitem__, __len__ and __iter__ (a typed table)
+
+Write a `Table` class wrapping a list of row dicts that behaves like a mini DataFrame:
+`len(t)`, iteration over rows, `t[3]` (a row), `t[2:5]` (a new `Table`), `t["charge"]` (a column list),
+`t[["encounter_id", "charge"]]` (a new Table with only those columns), `t["discounted"] = [...]` (adds a column; the
+length must match, else `ValueError`), and a boolean-mask filter `t[[True, False, ...]]`. Any other key type raises
+`TypeError`.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+t = Table(ENCOUNTERS)
+assert len(t) == 10 and t[0]["encounter_id"] == 1001 and len(t[2:5]) == 3 and isinstance(t[2:5], Table)
+assert t["charge"][-1] is None
+slim = t[["encounter_id", "charge"]]
+assert list(slim[0]) == ["encounter_id", "charge"]
+t["open"] = [e["status"] == "Open" for e in t]
+assert [r["encounter_id"] for r in t[t["open"]]] == [1005, 1008, 1010]
+assert "open" not in ENCOUNTERS[0]
+for bad in (lambda: t.__setitem__("x", [1]), lambda: t[1.5]):
+    try:
+        bad(); raise AssertionError
+    except (ValueError, TypeError):
+        pass
+```
+
+```python
+from amerimed import ENCOUNTERS
+
+class Table:
+    def __init__(self, rows):
+        self._rows = [dict(r) for r in rows]  # copy: never change the caller's data
+
+    def __len__(self):
+        return len(self._rows)
+
+    def __iter__(self):
+        return iter(self._rows)
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return self._rows[key]
+        if isinstance(key, slice):
+            return Table(self._rows[key])
+        if isinstance(key, str):
+            return [r.get(key) for r in self._rows]
+        if isinstance(key, list) and key and all(isinstance(k, bool) for k in key):
+            if len(key) != len(self):
+                raise ValueError("mask length does not match")
+            return Table(r for r, keep in zip(self._rows, key) if keep)
+        if isinstance(key, list) and all(isinstance(k, str) for k in key):
+            return Table({k: r.get(k) for k in key} for r in self._rows)
+        raise TypeError(f"unsupported key {key!r}")
+
+    def __setitem__(self, column, values):
+        if not isinstance(column, str):
+            raise TypeError("column name must be a string")
+        values = list(values)
+        if len(values) != len(self):
+            raise ValueError(f"expected {len(self)} values, got {len(values)}")
+        for r, v in zip(self._rows, values):
+            r[column] = v
+
+    def __repr__(self):
+        return f"Table({len(self)} rows)"
+
+t = Table(ENCOUNTERS)
+assert len(t) == 10 and t[0]["encounter_id"] == 1001 and len(t[2:5]) == 3 and isinstance(t[2:5], Table)
+assert t["charge"][-1] is None
+slim = t[["encounter_id", "charge"]]
+assert list(slim[0]) == ["encounter_id", "charge"]
+t["open"] = [e["status"] == "Open" for e in t]
+assert [r["encounter_id"] for r in t[t["open"]]] == [1005, 1008, 1010]
+assert "open" not in ENCOUNTERS[0]
+for bad in (lambda: t.__setitem__("x", [1]), lambda: t[1.5]):
+    try:
+        bad()
+        raise AssertionError
+    except (ValueError, TypeError) as e:
+        print(type(e).__name__, e)
+print(t, t[t["open"]], slim[0])
+```
+
+Output:
+
+```text
+ValueError expected 10 values, got 1
+TypeError unsupported key 1.5
+Table(10 rows) Table(3 rows) {'encounter_id': 1001, 'charge': 180.0}
+```
+
+### DUNDER-E03 · __enter__/__exit__ and __del__ (a context manager class)
+
+Write a class `AuditSession(user, log)` used with `with`: `__enter__` appends `"open <user>"` and returns the session;
+inside the block the code calls `session.record(action)`; `__exit__` appends `"close <user> ok"` or
+`"close <user> error <ExceptionName>"`, **re-raises** every exception except `PermissionError`, which it logs and
+suppresses (return True). Also give it a `__del__` that appends `"gc <user>"` only if the session was never closed,
+and show why you should not rely on `__del__` for cleanup.
+
+Acceptance checks:
+
+```python
+log = []
+with AuditSession("nurse1", log) as s:
+    s.record("view 101")
+with AuditSession("nurse2", log) as s:
+    raise PermissionError("no access to 108")
+try:
+    with AuditSession("nurse3", log) as s:
+        raise KeyError("bad")
+except KeyError:
+    pass
+assert log == ["open nurse1", "nurse1: view 101", "close nurse1 ok", "open nurse2",
+               "close nurse2 error PermissionError", "open nurse3", "close nurse3 error KeyError"]
+```
+
+```python
+import gc
+
+class AuditSession:
+    def __init__(self, user, log):
+        self.user, self.log, self.closed = user, log, False
+
+    def __enter__(self):
+        self.log.append(f"open {self.user}")
+        return self
+
+    def record(self, action):
+        self.log.append(f"{self.user}: {action}")
+
+    def __exit__(self, exc_type, exc, tb):
+        self.closed = True
+        if exc_type is None:
+            self.log.append(f"close {self.user} ok")
+            return False
+        self.log.append(f"close {self.user} error {exc_type.__name__}")
+        return issubclass(exc_type, PermissionError)  # True suppresses the exception
+
+    def __del__(self):
+        if not self.closed:  # runs at an unpredictable time (or never): not a cleanup strategy
+            self.log.append(f"gc {self.user}")
+
+log = []
+with AuditSession("nurse1", log) as s:
+    s.record("view 101")
+with AuditSession("nurse2", log) as s:
+    raise PermissionError("no access to 108")
+try:
+    with AuditSession("nurse3", log) as s:
+        raise KeyError("bad")
+except KeyError:
+    pass
+assert log == ["open nurse1", "nurse1: view 101", "close nurse1 ok", "open nurse2",
+               "close nurse2 error PermissionError", "open nurse3", "close nurse3 error KeyError"]
+leaked = []
+AuditSession("nurse4", leaked)  # never entered or closed
+gc.collect()
+print(log)
+print("never closed:", leaked)
+```
+
+Output:
+
+```text
+['open nurse1', 'nurse1: view 101', 'close nurse1 ok', 'open nurse2', 'close nurse2 error PermissionError', 'open nurse3', 'close nurse3 error KeyError']
+never closed: ['gc nurse4']
+```
+
+### DUNDER-E04 · __repr__, __str__, __format__ and __eq__ (a vital-sign reading)
+
+Write a `Reading(kind, value, unit)` class where: `repr` round-trips (`eval(repr(r)) == r`), `str` is friendly
+(`"BP 128/82 mmHg"` for blood pressure stored as a tuple, `"Temp 98.6 °F"`), and `format(r, "c")` converts temperatures
+to Celsius (`"Temp 37.0 °C"`) while `format(r, "")` equals `str(r)`; an unknown format spec raises `ValueError`.
+Readings compare equal when kind, value and unit match. Use it in an f-string table of VITALS for patient 101.
+
+Acceptance checks:
+
+```python
+bp, t = Reading("BP", (128, 82), "mmHg"), Reading("Temp", 98.6, "°F")
+assert str(bp) == "BP 128/82 mmHg" and str(t) == "Temp 98.6 °F"
+assert eval(repr(bp)) == bp and eval(repr(t)) == t
+assert f"{t:c}" == "Temp 37.0 °C" and f"{t}" == str(t) and f"{bp:c}" == str(bp)
+try:
+    format(t, "k"); raise AssertionError
+except ValueError:
+    pass
+```
+
+```python
+from amerimed import VITALS
+
+class Reading:
+    def __init__(self, kind, value, unit):
+        self.kind, self.value, self.unit = kind, value, unit
+
+    def __repr__(self):
+        return f"Reading({self.kind!r}, {self.value!r}, {self.unit!r})"
+
+    def __str__(self):
+        v = "/".join(map(str, self.value)) if isinstance(self.value, tuple) else self.value
+        return f"{self.kind} {v} {self.unit}"
+
+    def __format__(self, spec):
+        if spec == "":
+            return str(self)
+        if spec == "c":
+            if self.unit == "°F":
+                return f"{self.kind} {(self.value - 32) * 5 / 9:.1f} °C"
+            return str(self)
+        raise ValueError(f"unknown format spec {spec!r} for Reading")
+
+    def __eq__(self, other):
+        if not isinstance(other, Reading):
+            return NotImplemented
+        return (self.kind, self.value, self.unit) == (other.kind, other.value, other.unit)
+
+bp, t = Reading("BP", (128, 82), "mmHg"), Reading("Temp", 98.6, "°F")
+assert str(bp) == "BP 128/82 mmHg" and str(t) == "Temp 98.6 °F"
+assert eval(repr(bp)) == bp and eval(repr(t)) == t
+assert f"{t:c}" == "Temp 37.0 °C" and f"{t}" == str(t) and f"{bp:c}" == str(bp)
+try:
+    format(t, "k")
+    raise AssertionError
+except ValueError as e:
+    print("ValueError:", e)
+for v in VITALS:
+    if v["patient_id"] == 101:
+        r1 = Reading("BP", (v["systolic"], v["diastolic"]), "mmHg")
+        r2 = Reading("Temp", v["temp_f"], "°F")
+        print(f"{v['date']}  {r1!s:<16} {r2:c}")
+```
+
+Output:
+
+```text
+ValueError: unknown format spec 'k' for Reading
+2024-01-05  BP 128/82 mmHg   Temp 37.0 °C
+2024-02-02  BP 135/85 mmHg   Temp 36.9 °C
+```
+
+### DUNDER-E05 · __class__, __bases__, __dict__ and __doc__ (introspection)
+
+Write `describe_class(cls)` that returns a dict describing any class: its name, docstring's first line, the full
+MRO as names (`__mro__`), direct bases (`__bases__`), the public methods **defined on the class itself** (from
+`cls.__dict__`, sorted), class attributes that are not callables, and properties. Write `instance_state(obj)` that
+returns `vars(obj)` plus `__slots__` values. Test it on a small `Claim` / `DeniedClaim` hierarchy.
+
+Acceptance checks:
+
+```python
+d = describe_class(DeniedClaim)
+assert d["name"] == "DeniedClaim" and d["doc"] == "A claim the payer refused."
+assert d["mro"] == ["DeniedClaim", "Claim", "object"] and d["bases"] == ["Claim"]
+assert d["methods"] == ["appeal"] and d["attributes"] == {"STATUS": "Denied"} and d["properties"] == ["days_open"]
+assert describe_class(Claim)["methods"] == ["total"]
+assert instance_state(DeniedClaim("C-5003", 1250.5)) == {"claim_id": "C-5003", "billed": 1250.5}
+```
+
+```python
+class Claim:
+    """An insurance claim.
+
+    Longer description that should not be returned."""
+    STATUS = "Submitted"
+
+    def __init__(self, claim_id, billed):
+        self.claim_id, self.billed = claim_id, billed
+
+    def total(self):
+        return self.billed
+
+class DeniedClaim(Claim):
+    """A claim the payer refused."""
+    STATUS = "Denied"
+
+    def appeal(self):
+        return f"appeal {self.claim_id}"
+
+    @property
+    def days_open(self):
+        return 30
+
+    def _internal(self):
+        pass
+
+def describe_class(cls):
+    own = cls.__dict__
+    return {
+        "name": cls.__name__,
+        "doc": (cls.__doc__ or "").strip().splitlines()[0] if cls.__doc__ else "",
+        "mro": [c.__name__ for c in cls.__mro__],
+        "bases": [b.__name__ for b in cls.__bases__],
+        "methods": sorted(n for n, v in own.items() if callable(v) and not n.startswith("_")),
+        "attributes": {n: v for n, v in own.items()
+                       if not n.startswith("_") and not callable(v) and not isinstance(v, property)},
+        "properties": sorted(n for n, v in own.items() if isinstance(v, property)),
+    }
+
+def instance_state(obj):
+    state = dict(getattr(obj, "__dict__", {}))
+    for name in getattr(type(obj), "__slots__", ()):
+        if hasattr(obj, name):
+            state[name] = getattr(obj, name)
+    return state
+
+d = describe_class(DeniedClaim)
+print(d)
+assert d["name"] == "DeniedClaim" and d["doc"] == "A claim the payer refused."
+assert d["mro"] == ["DeniedClaim", "Claim", "object"] and d["bases"] == ["Claim"]
+assert d["methods"] == ["appeal"] and d["attributes"] == {"STATUS": "Denied"} and d["properties"] == ["days_open"]
+assert describe_class(Claim)["methods"] == ["total"]
+assert describe_class(Claim)["doc"] == "An insurance claim."
+assert instance_state(DeniedClaim("C-5003", 1250.5)) == {"claim_id": "C-5003", "billed": 1250.5}
+```
+
+Output:
+
+```text
+{'name': 'DeniedClaim', 'doc': 'A claim the payer refused.', 'mro': ['DeniedClaim', 'Claim', 'object'], 'bases': ['Claim'], 'methods': ['appeal'], 'attributes': {'STATUS': 'Denied'}, 'properties': ['days_open']}
+```

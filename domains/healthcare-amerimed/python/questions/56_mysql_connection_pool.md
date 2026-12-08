@@ -227,3 +227,115 @@ and the connection is still returned. Count slow queries per caller.
 
 Write a function that recommends pool settings from workload numbers (peak RPS, p95 query time, app instances, DB max_connections): pool_size, overflow, get
 timeout (2 × p95 query time, min 1 s) and recycle (below the server's wait_timeout). Print for two workloads.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### POOL-E01 · Why connection pools (build a thread-safe pool from scratch)
+
+To understand what `MySQLConnectionPool` does, build your own `Pool(factory, size, timeout)` with a `queue.Queue`:
+connections are created lazily up to `size`; `get()` waits at most `timeout` seconds and then raises `PoolExhausted`;
+connections are returned with a context manager (`with pool.connection() as conn:`), even when the block raises; a
+**health check** (`SELECT 1`) on checkout replaces broken connections; and `stats()` reports created, in use, idle and
+total waits. Run 20 threads doing short queries against a pool of 3.
+
+Acceptance checks:
+
+```python
+pool = Pool(_sqlite_pool_factory("pool.db"), size=3, timeout=2)
+results = run_threads(pool, 20)
+assert results == list(range(20)) and pool.stats()["created"] == 3 and pool.stats()["in_use"] == 0
+with pool.connection() as c1, pool.connection() as c2, pool.connection() as c3:
+    try:
+        Pool.get(pool, timeout=0.1); raise AssertionError
+    except PoolExhausted:
+        pass
+broken = pool._idle.get(); broken.close(); pool._idle.put(broken)          # simulate a dropped connection
+with pool.connection() as conn:
+    assert conn.execute("SELECT 1").fetchone() == (1,)
+assert pool.stats()["replaced"] >= 1
+```
+
+### POOL-E02 · Returning connections (session state must be reset)
+
+A pooled connection keeps its **session state**: an uncommitted transaction, temporary tables, session variables. If a
+request forgets to commit, the next borrower inherits its open transaction (and its locks). Demonstrate this with a
+minimal pool on SQLite: borrower A inserts without committing and returns the connection; borrower B on the same
+connection sees the uncommitted row and its own commit accidentally commits A's work. Then add `reset_session(conn)`
+on return (`rollback()` plus dropping temp tables, like `pool_reset_session=True` in mysql-connector) and show the
+problem is gone.
+
+Acceptance checks:
+
+```python
+assert leaky_demo(reset=False) == {"b_sees_a_row": True, "a_row_committed": True}
+assert leaky_demo(reset=True) == {"b_sees_a_row": False, "a_row_committed": False}
+```
+
+### POOL-E03 · Pool size and exhaustion (finding leaks)
+
+A connection leak (code that never returns a connection) slowly exhausts the pool. Add **leak detection** to a pool:
+record the stack (`traceback.extract_stack`) and checkout time of every borrowed connection, and `leaks(older_than)`
+returns the file/line/function that borrowed each connection held longer than the limit. Use `weakref.finalize` so a
+connection object that is garbage-collected without being returned is reported too. Show both kinds of leak.
+
+Acceptance checks:
+
+```python
+import gc
+pool = TrackingPool(_sqlite_pool_factory("leak.db"), size=2, clock=lambda: now[0])
+now = [0.0]
+good_request(pool); leaky_request(pool)
+now[0] = 31
+report = pool.leaks(older_than=30)
+assert len(report) == 1 and report[0]["function"] == "leaky_request" and report[0]["held"] == 31
+forgotten_request(pool); gc.collect()
+assert pool.gc_leaks == ["forgotten_request"]
+```
+
+### POOL-E04 · A pool module used by callers (sizing with a load simulation)
+
+How big should the pool be? Simulate 40 requests arriving at once, each holding a connection for 50 ms of "query time",
+against pool sizes 1, 2, 4, 8 and 16 (use a `threading.BoundedSemaphore` as the pool and `time.sleep` for the query).
+Measure total time and the average **wait** for a connection. Show that time drops as the pool grows but stops
+improving once the pool is larger than the database can serve (simulate a database that runs at most 4 queries at
+once with a second semaphore). Return the table and the smallest size within 10% of the best time.
+
+Acceptance checks:
+
+```python
+table, best = sizing()
+assert [row["size"] for row in table] == [1, 2, 4, 8, 16]
+assert table[0]["seconds"] > table[2]["seconds"] * 3
+assert abs(table[3]["seconds"] - table[2]["seconds"]) < table[2]["seconds"] * 0.35
+assert best == 4
+```
+
+### POOL-E05 · Getting connections (configuration, retries and a mysql-connector pool wrapper)
+
+Write a `connpool.py`-style module function `make_pool(env)` that builds a `mysql.connector.pooling.MySQLConnectionPool`
+from environment variables (`AMERIMED_DB_HOST`, `..._PORT` int, `..._USER`, `..._PASSWORD`, `..._NAME`,
+`..._POOL_SIZE` default 5, max 32), validating everything **before** connecting and never logging the password. Add
+`get_connection_with_retry(pool, attempts=3)` that retries `mysql.connector.errors.PoolError` (pool exhausted) with a
+short backoff. Test with `unittest.mock.patch` on `MySQLConnectionPool` so no server is needed.
+
+Acceptance checks:
+
+```python
+from unittest import mock
+import mysql.connector
+env = {"AMERIMED_DB_HOST": "db.local", "AMERIMED_DB_PORT": "3306", "AMERIMED_DB_USER": "app",
+       "AMERIMED_DB_PASSWORD": "s3cret", "AMERIMED_DB_NAME": "amerimed"}
+with mock.patch("mysql.connector.pooling.MySQLConnectionPool") as P:
+    make_pool(env)
+    kwargs = P.call_args.kwargs
+assert kwargs["pool_size"] == 5 and kwargs["port"] == 3306 and kwargs["pool_reset_session"] is True
+for bad in ({**env, "AMERIMED_DB_PORT": "x"}, {**env, "AMERIMED_DB_POOL_SIZE": "64"}, {k: v for k, v in env.items() if k != "AMERIMED_DB_HOST"}):
+    try:
+        make_pool(bad); raise AssertionError
+    except ValueError as e:
+        assert "s3cret" not in str(e)
+pool = mock.Mock(); pool.get_connection.side_effect = [mysql.connector.errors.PoolError("exhausted"), "conn"]
+assert get_connection_with_retry(pool, sleep=lambda s: None) == "conn"
+```

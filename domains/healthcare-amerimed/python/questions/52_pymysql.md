@@ -228,3 +228,101 @@ counts; each check is a (name, sql) pair.
 ### MY-A15 · Exporting to CSV
 
 Export a large query to CSV efficiently with an SSCursor and `csv.writer`, writing the header from `cur.description`; never hold all rows in memory.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### MY-E01 · Updates (optimistic locking with a version column)
+
+Two front-desk clerks edit the same patient at the same time; the second save must **not** silently overwrite the
+first. Add optimistic locking: every row has a `version` column; `save_patient(conn, pid, changes, expected_version)`
+runs `UPDATE patients SET ..., version = version + 1 WHERE patient_id = %s AND version = %s` and checks
+`cursor.rowcount`: 0 rows means someone else saved first, so raise `StaleWrite` with the current version. Column names in
+`changes` come from a whitelist. Simulate both clerks on the SQLite stand-in (`?` placeholders).
+
+Acceptance checks:
+
+```python
+conn = _sqlite_amerimed()
+v = load(conn, 104)["version"]
+save_patient(conn, 104, {"email": "rchen@example.com"}, v)            # clerk A
+try:
+    save_patient(conn, 104, {"state": "NV"}, v); raise AssertionError    # clerk B used the old version
+except StaleWrite as e:
+    assert e.current_version == v + 1
+assert load(conn, 104) == {"patient_id": 104, "email": "rchen@example.com", "state": "CA", "version": 2}
+```
+
+### MY-E02 · Bulk inserts (chunked executemany with per-chunk commits and timing)
+
+PyMySQL's `executemany` rewrites `INSERT ... VALUES (%s, ...)` into one multi-row statement, so very large batches can
+exceed `max_allowed_packet`. Write `bulk_load(conn, rows, chunk=1000)` that inserts in chunks inside a transaction per
+chunk, returns the number of chunks and rows, and on failure reports **which chunk** failed while keeping the earlier
+chunks committed. Compare the time of 20,000 single-row inserts with commits after each row vs chunked loading.
+
+Acceptance checks:
+
+```python
+conn = _sqlite_amerimed(); conn.execute("CREATE TABLE vitals_big (id INTEGER PRIMARY KEY, pid INT, systolic INT)")
+rows = [(i, 101 + i % 8, 100 + i % 80) for i in range(20_000)]
+r = bulk_load(conn, rows, chunk=5000)
+assert r == {"chunks": 4, "rows": 20_000, "failed_chunk": None}
+bad = rows[:3] + [(1, 0, 0)]   # duplicate primary key 1 in the second chunk
+conn2 = _sqlite_amerimed(); conn2.execute("CREATE TABLE vitals_big (id INTEGER PRIMARY KEY, pid INT, systolic INT)")
+r2 = bulk_load(conn2, bad, chunk=2)
+assert r2["failed_chunk"] == 2 and conn2.execute("SELECT COUNT(*) FROM vitals_big").fetchone()[0] == 2
+assert timing_demo()["speedup"] > 5
+```
+
+### MY-E03 · Character sets (utf8 vs utf8mb4 and collation surprises)
+
+MySQL's legacy `utf8` charset stores at most **3 bytes** per character, so emoji and some CJK characters fail or get
+mangled; `utf8mb4` is required (and `charset="utf8mb4"` in `pymysql.connect`). Write `check_text(value)` that reports
+whether a string fits `utf8mb3`, its byte length in UTF-8 and its length in characters (a `VARCHAR(n)` limit counts
+characters, not bytes). Then write `fit_varchar(value, n)` that truncates safely at `n` characters **without** splitting
+a combining sequence (keep `e` + combining accent together, using `unicodedata`).
+
+Acceptance checks:
+
+```python
+assert check_text("Maria Lopez") == {"utf8mb3_ok": True, "bytes": 11, "chars": 11}
+assert check_text("Zoë 😀") == {"utf8mb3_ok": False, "bytes": 9, "chars": 5}
+assert fit_varchar("Jose\u0301 Garci\u0301a", 4) == "Jose\u0301"
+assert fit_varchar("abc", 10) == "abc" and fit_varchar("😀😀😀", 2) == "😀😀"
+```
+
+### MY-E04 · Cursors (DictCursor-style rows and streaming with SSCursor)
+
+PyMySQL's default cursor buffers the **whole** result in memory; `SSCursor` streams rows from the server. Write
+`stream_rows(conn, sql, params, batch=500)`, a generator that yields rows as dicts (like `DictCursor`, built from
+`cursor.description`) using `fetchmany(batch)` so memory stays flat, and `export_csv(conn, path)` that streams
+`encounters JOIN patients` to CSV. Count how many `fetchmany` calls were made for 10,000 rows with batch 500.
+
+Acceptance checks:
+
+```python
+conn = _sqlite_amerimed()
+rows = list(stream_rows(conn, "SELECT patient_id, name FROM patients WHERE state = ? ORDER BY patient_id", ("TX",)))
+assert rows == [{"patient_id": 101, "name": "Maria Lopez"}, {"patient_id": 105, "name": "Emily Davis"}]
+assert export_csv(conn, "visits.csv") == 10 and open("visits.csv").readline().strip() == "encounter_id,date,name,charge"
+assert fetch_calls_for(10_000, 500) == 21
+```
+
+### MY-E05 · Report queries (GROUP BY WITH ROLLUP and its Python equivalent)
+
+MySQL's `GROUP BY payer, status WITH ROLLUP` adds subtotal rows (with `NULL` in the rolled-up column) and a grand total.
+Write the query (as text, for MySQL), then compute the **same** result on the SQLite stand-in with `UNION ALL` of three
+grouping levels, and once more in pure Python with `itertools.groupby`, and prove all give identical rows ordered
+payer, status with subtotals after each payer and the grand total last.
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS
+a, b = rollup_sql(_sqlite_amerimed()), rollup_python(CLAIMS)
+assert a == b
+assert a[0] == ("Aetna", "Denied", 1, 980.0) and ("Aetna", None, 3, 6530.0) in a
+assert a[-1] == (None, None, 8, 19280.5)
+assert MYSQL_SQL.strip().endswith("WITH ROLLUP")
+```

@@ -129,7 +129,7 @@ with open("patients.avro", "rb") as f:
 Output:
 
 ```text
-0
+1
 ```
 
 ### AVRO-B06 · Type errors
@@ -274,7 +274,7 @@ print(sizes["deflate"] < sizes["null"], sizes)
 Output:
 
 ```text
-True {'null': 93092, 'deflate': 2969}
+True {'null': 89492, 'deflate': 2917}
 ```
 
 ### AVRO-B13 · Metadata
@@ -1189,4 +1189,379 @@ Output:
 | state | string | no | "-" | US state code |
 | insurance | string | no | "-" | Primary payer |
 | email | string | yes | null | Contact email, optional |
+```
+
+## Expert
+
+### AVRO-E01 · Schema evolution (reader vs writer schemas)
+
+Version 1 of the encounter schema had `encounter_id`, `patient_id`, `charge` (nullable double) and `type` (enum
+Outpatient/Inpatient/Emergency). Version 2: renames `charge` to `amount` (use `aliases`), adds `status` with default
+`"Unknown"`, drops `patient_id`, and **adds** enum symbol `Telehealth` with an enum `default` of `"Outpatient"`.
+Write ENCOUNTERS with v1, read them with v2 as the reader schema, and show that a file written by v2 containing
+`Telehealth` can still be read by a v1 reader thanks to the enum default.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+rows = evolve_v1_to_v2(ENCOUNTERS)
+assert rows[0] == {"encounter_id": 1001, "amount": 180.0, "type": "Outpatient", "status": "Unknown"}
+assert rows[-1]["amount"] is None and "patient_id" not in rows[0]
+assert read_v2_with_v1([{"encounter_id": 2001, "amount": 50.0, "type": "Telehealth", "status": "Open"}]) == \
+       [{"encounter_id": 2001, "patient_id": None, "charge": None, "type": "Outpatient"}]
+```
+
+```python
+import io
+import fastavro
+from amerimed import ENCOUNTERS
+
+V1 = fastavro.parse_schema({
+    "type": "record", "name": "Encounter", "namespace": "amerimed",
+    "fields": [{"name": "encounter_id", "type": "int"},
+               {"name": "patient_id", "type": ["null", "int"], "default": None},
+               {"name": "charge", "type": ["null", "double"], "default": None},
+               {"name": "type", "type": {"type": "enum", "name": "EncType",
+                                         "symbols": ["Outpatient", "Inpatient", "Emergency"],
+                                         "default": "Outpatient"}}]})
+V2 = fastavro.parse_schema({
+    "type": "record", "name": "Encounter", "namespace": "amerimed",
+    "fields": [{"name": "encounter_id", "type": "int"},
+               {"name": "amount", "aliases": ["charge"], "type": ["null", "double"], "default": None},
+               {"name": "type", "type": {"type": "enum", "name": "EncType",
+                                         "symbols": ["Outpatient", "Inpatient", "Emergency", "Telehealth"],
+                                         "default": "Outpatient"}},
+               {"name": "status", "type": "string", "default": "Unknown"}]})
+
+def roundtrip(writer_schema, reader_schema, records):
+    buf = io.BytesIO()
+    fastavro.writer(buf, writer_schema, records)
+    buf.seek(0)
+    return list(fastavro.reader(buf, reader_schema=reader_schema))
+
+def evolve_v1_to_v2(encounters):
+    v1_rows = [{k: e[k] for k in ("encounter_id", "patient_id", "charge", "type")} for e in encounters]
+    return roundtrip(V1, V2, v1_rows)
+
+def read_v2_with_v1(records):
+    return roundtrip(V2, V1, records)
+
+rows = evolve_v1_to_v2(ENCOUNTERS)
+print(rows[:2])
+assert rows[0] == {"encounter_id": 1001, "amount": 180.0, "type": "Outpatient", "status": "Unknown"}
+assert rows[-1]["amount"] is None and "patient_id" not in rows[0]
+back = read_v2_with_v1([{"encounter_id": 2001, "amount": 50.0, "type": "Telehealth", "status": "Open"}])
+print(back)
+assert back == [{"encounter_id": 2001, "patient_id": None, "charge": None, "type": "Outpatient"}]
+```
+
+Output:
+
+```text
+[{'encounter_id': 1001, 'amount': 180.0, 'type': 'Outpatient', 'status': 'Unknown'}, {'encounter_id': 1002, 'amount': 5400.0, 'type': 'Inpatient', 'status': 'Unknown'}]
+[{'encounter_id': 2001, 'type': 'Outpatient', 'patient_id': None, 'charge': None}]
+```
+
+### AVRO-E02 · Logical types (decimal, date and timestamp)
+
+Money must not be stored as a float. Write a schema where `billed` and `paid` use the `decimal` logical type
+(`bytes`, precision 10, scale 2), `service_date` uses `date` and `loaded_at` uses `timestamp-millis`. Convert CLAIMS
+(joined to encounter dates) into records with `Decimal` and `datetime.date` values, write them, read them back and
+prove the totals are **exact**. Show what happens when a value has more decimal places than the scale allows.
+
+Acceptance checks:
+
+```python
+import datetime as dt
+from decimal import Decimal
+rows = write_and_read_claims()
+assert sum(r["billed"] for r in rows) == Decimal("19280.50") and sum(r["paid"] for r in rows) == Decimal("7060.00")
+assert rows[0]["service_date"] == dt.date(2024, 1, 5) and rows[0]["loaded_at"].tzinfo is not None
+try:
+    write_one({"claim_id": "X", "billed": Decimal("1.005"), "paid": Decimal("0"), "service_date": dt.date(2024, 1, 1),
+               "loaded_at": dt.datetime(2024, 1, 1, tzinfo=dt.timezone.utc)}); raise AssertionError
+except ValueError:
+    pass
+```
+
+```python
+import datetime as dt
+import io
+from decimal import Decimal
+import fastavro
+from amerimed import CLAIMS, ENCOUNTERS
+
+MONEY = {"type": "bytes", "logicalType": "decimal", "precision": 10, "scale": 2}
+SCHEMA = fastavro.parse_schema({
+    "type": "record", "name": "Claim", "namespace": "amerimed",
+    "fields": [{"name": "claim_id", "type": "string"},
+               {"name": "billed", "type": MONEY}, {"name": "paid", "type": MONEY},
+               {"name": "service_date", "type": {"type": "int", "logicalType": "date"}},
+               {"name": "loaded_at", "type": {"type": "long", "logicalType": "timestamp-millis"}}]})
+
+def write_one(record):
+    buf = io.BytesIO()
+    fastavro.writer(buf, SCHEMA, [record])
+    return buf
+
+def write_and_read_claims():
+    dates = {e["encounter_id"]: dt.date.fromisoformat(e["date"]) for e in ENCOUNTERS}
+    now = dt.datetime(2024, 4, 1, 12, 0, tzinfo=dt.timezone.utc)
+    records = [{"claim_id": c["claim_id"], "billed": Decimal(str(c["billed"])).quantize(Decimal("0.01")),
+                "paid": Decimal(str(c["paid"])).quantize(Decimal("0.01")),
+                "service_date": dates[c["encounter_id"]], "loaded_at": now} for c in CLAIMS]
+    buf = io.BytesIO()
+    fastavro.writer(buf, SCHEMA, records)
+    buf.seek(0)
+    return list(fastavro.reader(buf))
+
+rows = write_and_read_claims()
+print(rows[0])
+assert sum(r["billed"] for r in rows) == Decimal("19280.50") and sum(r["paid"] for r in rows) == Decimal("7060.00")
+assert rows[0]["service_date"] == dt.date(2024, 1, 5) and rows[0]["loaded_at"].tzinfo is not None
+try:
+    write_one({"claim_id": "X", "billed": Decimal("1.005"), "paid": Decimal("0"),
+               "service_date": dt.date(2024, 1, 1), "loaded_at": dt.datetime(2024, 1, 1, tzinfo=dt.timezone.utc)})
+    raise AssertionError
+except ValueError as e:
+    print("ValueError:", e)
+```
+
+Output:
+
+```text
+{'claim_id': 'C-5001', 'billed': Decimal('180.00'), 'paid': Decimal('144.00'), 'service_date': datetime.date(2024, 1, 5), 'loaded_at': datetime.datetime(2024, 4, 1, 12, 0, tzinfo=datetime.timezone.utc)}
+ValueError: Scale provided in schema does not match the decimal
+```
+
+### AVRO-E03 · Writing Avro files (append, codecs and metadata)
+
+Write a nightly job that **appends** each day's encounters to one Avro file (`fastavro.writer` in `"a+b"` mode with the
+schema taken from the existing file), uses the `deflate` codec, stores custom metadata (`amerimed.source`,
+`amerimed.version`) in the header, and a `sync_interval` small enough to create several blocks. Then read the header
+metadata, count blocks with `fastavro.block_reader`, and compare file sizes with codec `null` vs `deflate` for 5,000
+repeated encounters.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+info = nightly_append("enc.avro", [ENCOUNTERS[:4], ENCOUNTERS[4:8], ENCOUNTERS[8:]])
+assert info["records"] == 10 and info["meta"]["amerimed.source"] == "ehr" and info["codec"] == "deflate"
+assert info["blocks"] >= 3
+sizes = codec_sizes(ENCOUNTERS * 500)
+assert sizes["deflate"] < sizes["null"] / 3
+```
+
+```python
+import os
+import fastavro
+from amerimed import ENCOUNTERS
+
+SCHEMA = fastavro.parse_schema({
+    "type": "record", "name": "Encounter", "namespace": "amerimed",
+    "fields": [{"name": "encounter_id", "type": "int"}, {"name": "patient_id", "type": "int"},
+               {"name": "provider_id", "type": "int"}, {"name": "date", "type": "string"},
+               {"name": "type", "type": "string"}, {"name": "status", "type": "string"},
+               {"name": "charge", "type": ["null", "double"]}]})
+
+def nightly_append(path, batches):
+    for i, batch in enumerate(batches):
+        if not os.path.exists(path):
+            with open(path, "wb") as f:
+                fastavro.writer(f, SCHEMA, batch, codec="deflate", sync_interval=200,
+                                metadata={"amerimed.source": "ehr", "amerimed.version": "2"})
+        else:
+            with open(path, "a+b") as f:
+                fastavro.writer(f, None, batch, codec="deflate", sync_interval=200)  # schema read from the file
+    with open(path, "rb") as f:
+        reader = fastavro.reader(f)
+        meta, codec = reader.metadata, reader.codec
+        records = sum(1 for _ in reader)
+    with open(path, "rb") as f:
+        blocks = sum(1 for _ in fastavro.block_reader(f))
+    return {"records": records, "meta": meta, "codec": codec, "blocks": blocks}
+
+def codec_sizes(records):
+    sizes = {}
+    for codec in ("null", "deflate"):
+        name = f"size_{codec}.avro"
+        with open(name, "wb") as f:
+            fastavro.writer(f, SCHEMA, records, codec=codec)
+        sizes[codec] = os.path.getsize(name)
+    return sizes
+
+info = nightly_append("enc.avro", [ENCOUNTERS[:4], ENCOUNTERS[4:8], ENCOUNTERS[8:]])
+print(info)
+assert info["records"] == 10 and info["meta"]["amerimed.source"] == "ehr" and info["codec"] == "deflate"
+assert info["blocks"] >= 3
+sizes = codec_sizes(ENCOUNTERS * 500)
+print(sizes)
+assert sizes["deflate"] < sizes["null"] / 3
+```
+
+Output:
+
+```text
+{'records': 10, 'meta': {'amerimed.source': 'ehr', 'amerimed.version': '2', 'avro.codec': 'deflate', 'avro.schema': '{"type": "record", "name": "amerimed.Encounter", "fields": [{"name": "encounter_id", "type": "int"}, {"name": "patient_id", "type": "int"}, {"name": "provider_id", "type": "int"}, {"name": "date", "type": "string"}, {"name": "type", "type": "string"}, {"name": "status", "type": "string"}, {"name": "charge", "type": ["null", "double"]}]}'}, 'codec': 'deflate', 'blocks': 3}
+{'null': 206163, 'deflate': 4565}
+```
+
+### AVRO-E04 · Schema generation (inferring an Avro schema from records)
+
+Write `infer_avro_schema(name, records)` that builds an Avro record schema from Python dicts: `int`/`long` (by range),
+`double`, `boolean`, `string`, nullable unions `["null", T]` with `default: null` when any record has `None` (or the
+key is missing), nested records for dict values and `{"type": "array", "items": T}` for lists. Validate every input
+record against the result with `fastavro.validation.validate_many` and round-trip PATIENTS and a nested document.
+
+Acceptance checks:
+
+```python
+from amerimed import PATIENTS
+s = infer_avro_schema("Patient", PATIENTS)
+fields = {f["name"]: f["type"] for f in s["fields"]}
+assert fields["patient_id"] == "int" and fields["email"] == ["null", "string"] and fields["name"] == "string"
+doc = [{"id": 1, "tags": ["a", "b"], "address": {"state": "TX", "zip": None}, "big": 2**40}]
+s2 = infer_avro_schema("Doc", doc)
+f2 = {f["name"]: f["type"] for f in s2["fields"]}
+assert f2["tags"] == {"type": "array", "items": "string"} and f2["big"] == "long"
+assert f2["address"]["type"] == "record" and roundtrip(s2, doc) == doc and roundtrip(s, PATIENTS) == PATIENTS
+```
+
+```python
+import io
+import fastavro
+from fastavro.validation import validate_many
+from amerimed import PATIENTS
+
+def avro_type(values, name):
+    present = [v for v in values if v is not None]
+    nullable = len(present) < len(values)
+    if not present:
+        t = "string"
+    elif all(isinstance(v, bool) for v in present):
+        t = "boolean"
+    elif all(isinstance(v, int) and not isinstance(v, bool) for v in present):
+        t = "int" if all(-2**31 <= v < 2**31 for v in present) else "long"
+    elif all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in present):
+        t = "double"
+    elif all(isinstance(v, dict) for v in present):
+        t = infer_avro_schema(name.capitalize(), present)
+    elif all(isinstance(v, list) for v in present):
+        t = {"type": "array", "items": avro_type([x for v in present for x in v], name + "_item")}
+    else:
+        t = "string"
+    return ["null", t] if nullable else t
+
+def infer_avro_schema(name, records):
+    keys = list(dict.fromkeys(k for r in records for k in r))
+    fields = []
+    for k in keys:
+        t = avro_type([r.get(k) for r in records], k)
+        field = {"name": k, "type": t}
+        if isinstance(t, list) and t[0] == "null":
+            field["default"] = None
+        fields.append(field)
+    return {"type": "record", "name": name, "fields": fields}
+
+def roundtrip(schema, records):
+    parsed = fastavro.parse_schema(schema)
+    assert validate_many(records, parsed)
+    buf = io.BytesIO()
+    fastavro.writer(buf, parsed, records)
+    buf.seek(0)
+    return list(fastavro.reader(buf))
+
+s = infer_avro_schema("Patient", PATIENTS)
+fields = {f["name"]: f["type"] for f in s["fields"]}
+print(fields)
+assert fields["patient_id"] == "int" and fields["email"] == ["null", "string"] and fields["name"] == "string"
+doc = [{"id": 1, "tags": ["a", "b"], "address": {"state": "TX", "zip": None}, "big": 2**40}]
+s2 = infer_avro_schema("Doc", doc)
+f2 = {f["name"]: f["type"] for f in s2["fields"]}
+assert f2["tags"] == {"type": "array", "items": "string"} and f2["big"] == "long"
+assert f2["address"]["type"] == "record" and roundtrip(s2, doc) == doc and roundtrip(s, PATIENTS) == PATIENTS
+```
+
+Output:
+
+```text
+{'patient_id': 'int', 'name': 'string', 'dob': 'string', 'gender': 'string', 'state': 'string', 'region': 'string', 'insurance': 'string', 'phone': ['null', 'string'], 'email': ['null', 'string']}
+```
+
+### AVRO-E05 · Reading Avro files (projection, filtering and conversion to CSV)
+
+Write `avro_to_csv(avro_path, csv_path, columns, where=None)` that streams an Avro file of encounters, reads **only the
+requested columns** by passing a projected reader schema (a subset of fields: Avro skips the others while decoding),
+applies an optional predicate, and writes CSV with a header. Return the number of rows written. Also write
+`avro_stats(path)` returning the record count, the writer schema's field names and the codec without loading all
+records into a list.
+
+Acceptance checks:
+
+```python
+write_encounters("enc.avro")
+n = avro_to_csv("enc.avro", "open.csv", ["encounter_id", "charge"], where=lambda r: r["charge"] is None or r["charge"] > 1000)
+assert n == 5 and open("open.csv").read().splitlines()[:2] == ["encounter_id,charge", "1002,5400.0"]
+st = avro_stats("enc.avro")
+assert st == {"records": 10, "fields": ["encounter_id", "patient_id", "provider_id", "date", "type", "status", "charge"], "codec": "null"}
+```
+
+```python
+import csv
+import fastavro
+from amerimed import ENCOUNTERS
+
+SCHEMA = {"type": "record", "name": "Encounter", "namespace": "amerimed",
+          "fields": [{"name": "encounter_id", "type": "int"}, {"name": "patient_id", "type": "int"},
+                     {"name": "provider_id", "type": "int"}, {"name": "date", "type": "string"},
+                     {"name": "type", "type": "string"}, {"name": "status", "type": "string"},
+                     {"name": "charge", "type": ["null", "double"]}]}
+
+def write_encounters(path):
+    with open(path, "wb") as f:
+        fastavro.writer(f, fastavro.parse_schema(SCHEMA), ENCOUNTERS)
+
+def avro_to_csv(avro_path, csv_path, columns, where=None):
+    with open(avro_path, "rb") as f:
+        writer_schema = fastavro.reader(f).writer_schema
+    projected = {**writer_schema, "fields": [fl for fl in writer_schema["fields"] if fl["name"] in columns]}
+    n = 0
+    with open(avro_path, "rb") as src, open(csv_path, "w", newline="") as dst:
+        w = csv.DictWriter(dst, fieldnames=columns)
+        w.writeheader()
+        for rec in fastavro.reader(src, reader_schema=projected):
+            if where is None or where(rec):
+                w.writerow(rec)
+                n += 1
+    return n
+
+def avro_stats(path):
+    with open(path, "rb") as f:
+        reader = fastavro.reader(f)
+        count = sum(1 for _ in reader)  # streams; nothing is kept
+        return {"records": count, "fields": [fl["name"] for fl in reader.writer_schema["fields"]],
+                "codec": reader.codec}
+
+write_encounters("enc.avro")
+n = avro_to_csv("enc.avro", "open.csv", ["encounter_id", "charge"],
+                where=lambda r: r["charge"] is None or r["charge"] > 1000)
+print(n, open("open.csv").read())
+assert n == 5 and open("open.csv").read().splitlines()[:2] == ["encounter_id,charge", "1002,5400.0"]
+st = avro_stats("enc.avro")
+assert st == {"records": 10,
+              "fields": ["encounter_id", "patient_id", "provider_id", "date", "type", "status", "charge"],
+              "codec": "null"}
+```
+
+Output:
+
+```text
+5 encounter_id,charge
+1002,5400.0
+1003,1250.5
+1005,8900.0
+1007,2100.0
+1010,
 ```

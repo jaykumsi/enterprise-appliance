@@ -228,3 +228,123 @@ print the success count, the dead letters, and raise a summary `RuntimeError` on
 
 Install a custom `sys.excepthook` that prints a one-line friendly message for uncaught `AmeriMedError`s and delegates other
 errors to the default hook. Demonstrate by calling the hook directly with an exception (don't crash the run). Restore it.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### EXC-E01 · Custom exceptions (hierarchy)
+
+Design an exception hierarchy for the claims engine: `ClaimError` (base, carries `claim_id`), `ValidationError`
+(carries a list of `problems`), `PayerError` (carries `payer` and a `retryable` flag) and `DuplicateClaimError`
+(a `ValidationError`). `__str__` must include the claim id. Write `submit(claim, seen)` that raises the right one and
+`submit_all(claims)` that catches **only** `ClaimError`s, groups failures by exception class name and returns
+`(accepted_ids, failures)`. A programming bug (e.g. `KeyError`) must not be swallowed.
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS
+claims = CLAIMS + [CLAIMS[0], {**CLAIMS[1], "claim_id": "C-6000", "billed": -1}, {**CLAIMS[2], "claim_id": "C-6001", "payer": "Humana"}]
+ok, failed = submit_all(claims)
+assert ok == [c["claim_id"] for c in CLAIMS]
+assert failed == {"DuplicateClaimError": ["C-5001"], "ValidationError": ["C-6000"], "PayerError": ["C-6001"]}
+assert issubclass(DuplicateClaimError, ValidationError) and issubclass(PayerError, ClaimError)
+try:
+    submit_all([{"claim_id": "C-1"}]); raise AssertionError
+except KeyError:
+    pass
+```
+
+### EXC-E02 · Raising exceptions (chaining with from)
+
+Write `load_vitals(raw_rows)` that converts text rows `{"patient_id": "101", "systolic": "128", ...}` to typed rows.
+When a value cannot be converted, raise `DataError("row 3, field 'systolic': 'abc' is not an int")` **chained** to the
+original exception with `raise ... from err`, so `__cause__` is the `ValueError`. Also show `raise ... from None` for a
+missing field, where the `KeyError` context must be hidden (`__suppress_context__` is True).
+
+Acceptance checks:
+
+```python
+good = load_vitals([{"patient_id": "101", "systolic": "128", "temp_f": "98.6"}])
+assert good == [{"patient_id": 101, "systolic": 128, "temp_f": 98.6}]
+try:
+    load_vitals([{"patient_id": "101", "systolic": "128", "temp_f": "98.6"}] * 2 + [{"patient_id": "1", "systolic": "abc", "temp_f": "1"}])
+except DataError as e:
+    assert str(e) == "row 3, field 'systolic': 'abc' is not an int" and isinstance(e.__cause__, ValueError)
+try:
+    load_vitals([{"patient_id": "101"}])
+except DataError as e:
+    assert e.__cause__ is None and e.__suppress_context__ and "missing field 'systolic'" in str(e)
+```
+
+### EXC-E03 · finally and else (resource safety)
+
+Write a context-manager-free `transfer_bed(beds, pid, src, dst, log)` that moves a patient between wards in a dict of
+sets and **always** appends a line to `log` in `finally`: `"OK"`, or `"FAIL <ExceptionName>"`. The move must be
+atomic: if anything fails after the patient was removed from `src`, put them back before re-raising. Use `try/except/
+else/finally` and test the four outcomes: success, unknown source ward, patient not in source, destination full
+(capacity 2).
+
+Acceptance checks:
+
+```python
+beds, log = {"ICU": {101, 102}, "ER": {103}}, []
+transfer_bed(beds, 103, "ER", "Ward", log)
+beds["Full"] = {7, 8}
+for args, exc in (((1, "Ghost", "ICU"), KeyError), ((999, "ICU", "ER"), LookupError), ((101, "ICU", "Full"), OverflowError)):
+    try:
+        transfer_bed(beds, *args, log); raise AssertionError
+    except exc:
+        pass
+assert beds == {"ICU": {101, 102}, "ER": set(), "Ward": {103}, "Full": {7, 8}}
+assert log == ["OK", "FAIL KeyError", "FAIL LookupError", "FAIL OverflowError"]
+```
+
+### EXC-E04 · Handling multiple exceptions (retry with backoff)
+
+Write `retry(fn, attempts=4, retry_on=(ConnectionError, TimeoutError), base_delay=0.01, sleep=time.sleep)` that calls
+`fn()` and retries only on the listed exceptions with exponential backoff (`base_delay * 2**n`). Any other exception
+is raised immediately. When all attempts fail, raise the **last** error. Record the delays used (inject `sleep` so the
+test does not wait). Test with a fake payer API that fails twice then succeeds.
+
+Acceptance checks:
+
+```python
+calls, waits = [], []
+def flaky():
+    calls.append(1)
+    if len(calls) < 3:
+        raise (ConnectionError if len(calls) == 1 else TimeoutError)("payer API down")
+    return {"status": "Paid"}
+assert retry(flaky, sleep=waits.append) == {"status": "Paid"} and waits == [0.01, 0.02]
+def always(): raise TimeoutError("still down")
+try: retry(always, attempts=3, sleep=waits.append); raise AssertionError
+except TimeoutError as e: assert str(e) == "still down"
+def bug(): raise ValueError("bad payload")
+n = len(waits)
+try: retry(bug, sleep=waits.append); raise AssertionError
+except ValueError: assert len(waits) == n
+```
+
+### EXC-E05 · Exception groups (Python 3.11+)
+
+When validating a whole batch you want **all** errors, not just the first. Write `validate_batch(rows)` that collects one
+`ValueError` per bad VITALS row (systolic outside 70..250, temp outside 90..110, heart rate outside 30..220 when present)
+and raises an `ExceptionGroup("vitals batch", errors)` if any. Handle it with `except*` to count errors, and show that
+`eg.split(...)` can separate temperature errors from the rest. Add three bad rows to VITALS for the test.
+
+Acceptance checks:
+
+```python
+from amerimed import VITALS
+bad = [{**VITALS[0], "systolic": 300}, {**VITALS[1], "temp_f": 120.0}, {**VITALS[2], "heart_rate": 10, "temp_f": 80.0}]
+validate_batch(VITALS)                     # no error
+try:
+    validate_batch(VITALS + bad); raise AssertionError
+except ExceptionGroup as eg:
+    assert len(eg.exceptions) == 4
+    temps, rest = eg.split(lambda e: "temp" in str(e))
+    assert len(temps.exceptions) == 2 and len(rest.exceptions) == 2
+assert count_errors(VITALS + bad) == 4
+```

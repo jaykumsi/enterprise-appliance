@@ -208,3 +208,110 @@ with SQL and compare with the Python totals.
 
 Generate a monthly billing report CSV with a header block (title and generated date as comment lines starting with `#`), the data rows,
 and a totals row. Then read it back while skipping comment lines (filter the file iterator before giving it to csv).
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### CSV-E01 · csv.reader (dialects, quoting and embedded newlines)
+
+A partner sends a semicolon-separated file with a UTF-8 BOM, quoted fields that contain `;`, doubled quotes and a
+**newline inside a quoted note**. Write the file exactly as below, then read it with `csv.Sniffer` to detect the
+dialect, `encoding="utf-8-sig"` to drop the BOM and `newline=""` so the embedded newline survives. Return a list of
+dicts with `billed` as float (comma decimal separator!).
+
+```python
+raw = ('\ufeffclaim_id;payer;billed;note\r\n'
+       'C-5001;Medicare;180,00;"ok"\r\n'
+       'C-5003;Cigna;1250,50;"denied; resubmit ""code 97"""\r\n'
+       'C-5005;Medicaid;8900,00;"line one\r\nline two"\r\n')
+Path("partner.csv").write_bytes(raw.encode("utf-8"))
+```
+
+Acceptance checks:
+
+```python
+rows = read_partner("partner.csv")
+assert list(rows[0]) == ["claim_id", "payer", "billed", "note"]
+assert rows[1] == {"claim_id": "C-5003", "payer": "Cigna", "billed": 1250.5, "note": 'denied; resubmit "code 97"'}
+assert rows[2]["note"] == "line one\r\nline two" and len(rows) == 3
+```
+
+### CSV-E02 · csv.DictWriter (CSV injection and Excel safety)
+
+Values that start with `=`, `+`, `-`, `@`, tab or carriage return are executed as formulas when a CSV is opened in
+Excel ("CSV injection"). Write `safe_export(rows, path, fields)` with `csv.DictWriter` that prefixes such **text**
+values with a single quote, leaves real numbers (including negative numbers) alone, writes `None` as an empty cell,
+quotes every non-numeric field (`QUOTE_NONNUMERIC`) and uses `utf-8-sig` so Excel shows accents correctly.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+rows = [{"name": "=HYPERLINK(\"http://x\")", "balance": -20.5, "note": "@SUM(A1)", "city": "São Paulo"},
+        {"name": "Maria Lopez", "balance": None, "note": "-ok", "city": "Austin"}]
+safe_export(rows, "out.csv", ["name", "balance", "note", "city"])
+text = Path("out.csv").read_text(encoding="utf-8-sig")
+assert text.splitlines()[1] == '"\'=HYPERLINK(""http://x"")",-20.5,"\'@SUM(A1)","São Paulo"'
+assert text.splitlines()[2] == '"Maria Lopez","","\'-ok","Austin"'
+assert Path("out.csv").read_bytes()[:3] == b"\xef\xbb\xbf"
+```
+
+### CSV-E03 · csv.DictReader (joining two files and streaming aggregation)
+
+Export ENCOUNTERS and CLAIMS to two CSV files, then, reading them back **only with `csv.DictReader`** (no pandas),
+produce `provider_month.csv` with one row per provider and month: `provider_id, month, encounters, charged, paid,
+denied`. Load the smaller file (claims) into a dict for the join and stream the larger one. Empty charge cells count as
+0. Rows are sorted by provider then month; money has 2 decimals.
+
+Acceptance checks:
+
+```python
+import csv
+build_inputs()
+summarize("encounters.csv", "claims.csv", "provider_month.csv")
+rows = list(csv.DictReader(open("provider_month.csv", newline="")))
+assert rows[0] == {"provider_id": "1", "month": "2024-01", "encounters": "1", "charged": "5400.00", "paid": "4860.00", "denied": "0"}
+assert {"provider_id": "3", "month": "2024-03", "encounters": "1", "charged": "980.00", "paid": "0.00", "denied": "1"} in rows
+assert len(rows) == 9 and sum(float(r["charged"]) for r in rows) == 19490.5
+```
+
+### CSV-E04 · csv.writer (splitting a file by key and size)
+
+Write `split_csv(path, by, max_rows, out_dir)` that splits a large CSV into one file per value of the `by` column
+(e.g. per payer), and further into numbered parts when a file would exceed `max_rows` data rows
+(`Aetna_001.csv`, `Aetna_002.csv`). Every part repeats the header. Keep at most one open file per key (close a part
+before opening the next) and return `{file_name: row_count}`. Test with CLAIMS repeated 5 times (40 rows) written to `claims_x5.csv` with a header.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+parts = split_csv("claims_x5.csv", "payer", 6, "parts")
+assert parts == {"Aetna_001.csv": 6, "Aetna_002.csv": 6, "Aetna_003.csv": 3, "Cigna_001.csv": 5,
+                 "Medicaid_001.csv": 5, "Medicare_001.csv": 6, "Medicare_002.csv": 6, "Medicare_003.csv": 3}
+assert Path("parts/Aetna_003.csv").read_text().splitlines()[0] == "claim_id,encounter_id,payer,billed,paid,status"
+```
+
+### CSV-E05 · Writing specific columns (schema mapping)
+
+A payer requires a different layout. Write `remap(rows, mapping)` where `mapping` is a list of
+`(output_column, source)` and `source` is either a column name, a constant `("const", value)`, or a function
+`(row) -> value`. Write the result with `csv.writer` so that column **order** follows the mapping. Map CLAIMS to:
+`ClaimNumber` (claim_id without `C-`), `PayerCode` (first 3 letters upper-case), `Billed` (2 decimals), `Balance`
+(billed - paid, 2 decimals), `Submitter` (`"AMERIMED"`), `Status` (as is).
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+from amerimed import CLAIMS
+mapping = [("ClaimNumber", lambda r: r["claim_id"].removeprefix("C-")), ("PayerCode", lambda r: r["payer"][:3].upper()),
+           ("Billed", lambda r: f"{r['billed']:.2f}"), ("Balance", lambda r: f"{r['billed'] - r['paid']:.2f}"),
+           ("Submitter", ("const", "AMERIMED")), ("Status", "status")]
+write_mapped(CLAIMS, mapping, "payer_feed.csv")
+lines = Path("payer_feed.csv").read_text().splitlines()
+assert lines[0] == "ClaimNumber,PayerCode,Billed,Balance,Submitter,Status"
+assert lines[3] == "5003,CIG,1250.50,1250.50,AMERIMED,Denied"
+assert len(lines) == 9
+```

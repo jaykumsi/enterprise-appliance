@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 T = Topic("LOOP", "07 · Iterative Loops", "python-core-language/iterative-loops",
           "Subtopics: for loops, while loops, nested loops, looping through range, break, continue, pass, looping through "
@@ -563,3 +563,230 @@ def _():
                     continue
             printed += 1
         print(word, "printed", printed, "of", len(CLAIMS))
+
+
+# ---------------- Expert ----------------
+@T.q(E, "while loops", """
+Simulate an ER waiting room minute by minute with a `while` loop. `simulate(arrivals, doctors)` takes a list of
+`(arrival_minute, patient_id, treatment_minutes)` sorted by arrival and a number of doctors. Each minute: free doctors
+whose patient is done, then admit waiting patients in arrival order. Return `{patient_id: wait_minutes}` and the
+minute the last patient leaves. The loop must stop as soon as everyone is treated.
+
+Acceptance checks:
+
+```python
+arrivals = [(0, 101, 30), (5, 102, 10), (6, 103, 20), (10, 104, 5), (40, 105, 5)]
+waits, end = simulate(arrivals, 2)
+assert waits == {101: 0, 102: 0, 103: 9, 104: 20, 105: 0} and end == 45
+waits1, end1 = simulate(arrivals, 1)
+assert waits1 == {101: 0, 102: 25, 103: 34, 104: 50, 105: 25} and end1 == 70
+assert simulate([], 3) == ({}, 0)
+```""")
+def _():
+    def simulate(arrivals, doctors):
+        minute, nxt, waiting, busy, waits = 0, 0, [], [], {}  # busy: list of finish minutes
+        end = 0
+        while nxt < len(arrivals) or waiting or busy:
+            busy = [f for f in busy if f > minute]
+            while nxt < len(arrivals) and arrivals[nxt][0] <= minute:
+                waiting.append(arrivals[nxt])
+                nxt += 1
+            while waiting and len(busy) < doctors:
+                arrived, pid, treat = waiting.pop(0)
+                waits[pid] = minute - arrived
+                busy.append(minute + treat)
+                end = max(end, minute + treat)
+            if not busy and not waiting and nxt == len(arrivals):
+                break
+            minute += 1
+        return waits, end
+
+    arrivals = [(0, 101, 30), (5, 102, 10), (6, 103, 20), (10, 104, 5), (40, 105, 5)]
+    waits, end = simulate(arrivals, 2)
+    print(waits, end)
+    assert waits == {101: 0, 102: 0, 103: 9, 104: 20, 105: 0} and end == 45
+    waits1, end1 = simulate(arrivals, 1)
+    print(waits1, end1)
+    assert waits1 == {101: 0, 102: 25, 103: 34, 104: 50, 105: 25} and end1 == 70
+    assert simulate([], 3) == ({}, 0)
+
+
+@T.q(E, "Nested loops with break and else", """
+Assign each PRESCRIPTIONS row a pharmacist. Pharmacists `{"Ann": 3, "Ben": 2, "Cy": 2}` can each take that many
+prescriptions, and nobody may verify a drug on their own `conflicts` list (`{"Ann": {"Warfarin"}, "Ben": {"Lisinopril"}}`).
+Use nested `for` loops with `break` and a `for ... else` to report prescriptions nobody can take.
+Assign greedily in rx order, trying pharmacists in the given order.
+
+Acceptance checks:
+
+```python
+from amerimed import PRESCRIPTIONS
+plan, unassigned = assign(PRESCRIPTIONS, {"Ann": 3, "Ben": 2, "Cy": 2}, {"Ann": {"Warfarin"}, "Ben": {"Lisinopril"}})
+assert plan == {9001: "Ann", 9002: "Ann", 9003: "Ann", 9004: "Ben", 9005: "Ben", 9006: "Cy", 9007: "Cy"}
+assert unassigned == []
+plan2, un2 = assign(PRESCRIPTIONS, {"Ann": 1, "Ben": 5}, {"Ben": {"Lisinopril", "Warfarin"}})
+assert un2 == [9003, 9005, 9007]
+```""")
+def _():
+    from amerimed import PRESCRIPTIONS
+
+    def assign(rxs, capacity, conflicts):
+        left = dict(capacity)
+        plan, unassigned = {}, []
+        for rx in rxs:
+            for name in left:
+                if left[name] > 0 and rx["drug"] not in conflicts.get(name, set()):
+                    plan[rx["rx_id"]] = name
+                    left[name] -= 1
+                    break
+            else:  # no break: nobody could take it
+                unassigned.append(rx["rx_id"])
+        return plan, unassigned
+
+    plan, unassigned = assign(PRESCRIPTIONS, {"Ann": 3, "Ben": 2, "Cy": 2}, {"Ann": {"Warfarin"}, "Ben": {"Lisinopril"}})
+    print(plan, unassigned)
+    assert plan == {9001: "Ann", 9002: "Ann", 9003: "Ann", 9004: "Ben", 9005: "Ben", 9006: "Cy", 9007: "Cy"}
+    assert unassigned == []
+    plan2, un2 = assign(PRESCRIPTIONS, {"Ann": 1, "Ben": 5}, {"Ben": {"Lisinopril", "Warfarin"}})
+    print(plan2, un2)
+    assert un2 == [9003, 9005, 9007]
+
+
+@T.q(E, "Looping through dictionaries", """
+Write `group_totals(rows, keys, value)` that groups any list of dicts by one **or more** key fields and totals a value
+field, skipping `None` values but still counting the row. Return a dict `{group_tuple: {"rows": n, "total": t}}`
+with groups sorted by key. Do it with plain loops (no `itertools.groupby`, no pandas). Then group ENCOUNTERS by
+`(type, status)`.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS, CLAIMS
+g = group_totals(ENCOUNTERS, ["type", "status"], "charge")
+assert list(g)[0] == ("Emergency", "Closed")
+assert g[("Outpatient", "Open")] == {"rows": 2, "total": 210.0}
+assert g[("Inpatient", "Closed")] == {"rows": 1, "total": 5400.0}
+assert sum(v["rows"] for v in g.values()) == 10
+assert group_totals(CLAIMS, ["status"], "paid")[("Denied",)] == {"rows": 2, "total": 0.0}
+```""")
+def _():
+    from amerimed import ENCOUNTERS, CLAIMS
+
+    def group_totals(rows, keys, value):
+        groups = {}
+        for row in rows:
+            key = tuple(row[k] for k in keys)
+            if key not in groups:
+                groups[key] = {"rows": 0, "total": 0.0}
+            groups[key]["rows"] += 1
+            if row[value] is not None:
+                groups[key]["total"] += row[value]
+        return {k: groups[k] for k in sorted(groups)}
+
+    g = group_totals(ENCOUNTERS, ["type", "status"], "charge")
+    for k, v in g.items():
+        print(k, v)
+    assert list(g)[0] == ("Emergency", "Closed")
+    assert g[("Outpatient", "Open")] == {"rows": 2, "total": 210.0}
+    assert g[("Inpatient", "Closed")] == {"rows": 1, "total": 5400.0}
+    assert sum(v["rows"] for v in g.values()) == 10
+    assert group_totals(CLAIMS, ["status"], "paid")[("Denied",)] == {"rows": 2, "total": 0.0}
+
+
+@T.q(E, "Looping with an index", """
+Find "readmission" pairs: a patient whose next encounter starts within `days` days of the previous one.
+Write `readmissions(encounters, days)` that sorts by patient then date, loops once with `enumerate` (comparing item `i`
+to item `i - 1`), and returns `(patient_id, first_encounter, second_encounter, gap_days)` tuples. Also return the
+longest streak of consecutive encounters for one patient that are each within `days` of the previous.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+pairs, streak = readmissions(ENCOUNTERS, 30)
+assert pairs == [(101, 1001, 1004, 28)]
+pairs60, streak60 = readmissions(ENCOUNTERS, 70)
+assert pairs60 == [(101, 1001, 1004, 28), (102, 1002, 1009, 69), (103, 1003, 1010, 70)]
+assert streak == (101, 2)
+extra = ENCOUNTERS + [{"encounter_id": 1011, "patient_id": 101, "date": "2024-02-20"}]
+assert readmissions(extra, 30)[1] == (101, 3)
+```""")
+def _():
+    from datetime import date
+    from amerimed import ENCOUNTERS
+
+    def readmissions(encounters, days):
+        rows = sorted(encounters, key=lambda e: (e["patient_id"], e["date"]))
+        pairs, best, run = [], (None, 0), 1
+        for i, e in enumerate(rows):
+            if i == 0:
+                continue
+            prev = rows[i - 1]
+            gap = (date.fromisoformat(e["date"]) - date.fromisoformat(prev["date"])).days
+            if prev["patient_id"] == e["patient_id"] and gap <= days:
+                pairs.append((e["patient_id"], prev["encounter_id"], e["encounter_id"], gap))
+                run += 1
+                if run > best[1]:
+                    best = (e["patient_id"], run)
+            else:
+                run = 1
+        return pairs, best
+
+    pairs, streak = readmissions(ENCOUNTERS, 30)
+    pairs60, streak60 = readmissions(ENCOUNTERS, 70)
+    print(pairs, streak)
+    print(pairs60, streak60)
+    assert pairs == [(101, 1001, 1004, 28)]
+    assert pairs60 == [(101, 1001, 1004, 28), (102, 1002, 1009, 69), (103, 1003, 1010, 70)]
+    assert streak == (101, 2)
+    extra = ENCOUNTERS + [{"encounter_id": 1011, "patient_id": 101, "date": "2024-02-20"}]
+    assert readmissions(extra, 30)[1] == (101, 3)
+
+
+@T.q(E, "for loops, continue and pass", """
+Write `reconcile(encounters, claims)` that loops over encounters once and builds a reconciliation report with a
+`continue` for each case that is fully handled. Categories: `unbilled` (no claim; open encounters with no charge go
+to `not_ready` instead), `short_paid` (paid claim where paid < 75% of billed), `denied`, `pending`, and `ok`.
+Return `{category: [encounter_id, ...]}` with every encounter in exactly one category.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS, CLAIMS
+r = reconcile(ENCOUNTERS, CLAIMS)
+assert r == {"not_ready": [1010], "unbilled": [1008], "short_paid": [], "denied": [1003, 1009],
+             "pending": [1005], "ok": [1001, 1002, 1004, 1006, 1007]}
+assert sorted(sum(r.values(), [])) == sorted(e["encounter_id"] for e in ENCOUNTERS)
+r2 = reconcile(ENCOUNTERS, [{**CLAIMS[0], "paid": 100.0}])
+assert r2["short_paid"] == [1001]
+```""")
+def _():
+    from amerimed import ENCOUNTERS, CLAIMS
+
+    def reconcile(encounters, claims):
+        by_enc = {c["encounter_id"]: c for c in claims}
+        report = {k: [] for k in ("not_ready", "unbilled", "short_paid", "denied", "pending", "ok")}
+        for e in encounters:
+            eid, claim = e["encounter_id"], by_enc.get(e["encounter_id"])
+            if claim is None:
+                report["not_ready" if e["status"] == "Open" and e["charge"] is None else "unbilled"].append(eid)
+                continue
+            if claim["status"] == "Denied":
+                report["denied"].append(eid)
+                continue
+            if claim["status"] == "Pending":
+                report["pending"].append(eid)
+                continue
+            if claim["paid"] < 0.75 * claim["billed"]:
+                report["short_paid"].append(eid)
+                continue
+            report["ok"].append(eid)
+        return report
+
+    r = reconcile(ENCOUNTERS, CLAIMS)
+    print(r)
+    assert r == {"not_ready": [1010], "unbilled": [1008], "short_paid": [], "denied": [1003, 1009],
+                 "pending": [1005], "ok": [1001, 1002, 1004, 1006, 1007]}
+    assert sorted(sum(r.values(), [])) == sorted(e["encounter_id"] for e in ENCOUNTERS)
+    r2 = reconcile(ENCOUNTERS, [{**CLAIMS[0], "paid": 100.0}])
+    assert r2["short_paid"] == [1001]

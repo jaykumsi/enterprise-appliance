@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 T = Topic("COLL", "25 · collections Module", "python-libraries/collections",
           "Subtopics: Counter, defaultdict, deque, namedtuple, OrderedDict and ChainMap.")
@@ -618,3 +618,313 @@ def _():
     for row in report.values():
         print(row)
     print("recent:", list(recent))
+
+
+# ---------------- Expert ----------------
+@T.q(E, "Counter (arithmetic and most_common)", """
+Use `Counter` arithmetic to compare drug usage between two months. January prescriptions:
+`{"Metformin": 40, "Lisinopril": 25, "Atorvastatin": 18, "Warfarin": 5}`, February:
+`{"Metformin": 38, "Lisinopril": 31, "Amoxicillin": 12, "Warfarin": 5}`. Compute: growth (`feb - jan`, only increases),
+decline (`jan - feb`), the total (`+`), the per-drug minimum (`&`) and maximum (`|`), the top 2 by total, and drugs
+that appear in only one month. Also show the trap: `Counter` subtraction drops zero and negative counts, so use
+`.subtract()` when you need them.
+
+Acceptance checks:
+
+```python
+from collections import Counter
+JAN = Counter({"Metformin": 40, "Lisinopril": 25, "Atorvastatin": 18, "Warfarin": 5})
+FEB = Counter({"Metformin": 38, "Lisinopril": 31, "Amoxicillin": 12, "Warfarin": 5})
+r = compare_months(JAN, FEB)
+assert r["growth"] == {"Lisinopril": 6, "Amoxicillin": 12}
+assert r["decline"] == {"Metformin": 2, "Atorvastatin": 18}
+assert r["top2"] == [("Metformin", 78), ("Lisinopril", 56)]
+assert r["min"] == {"Metformin": 38, "Lisinopril": 25, "Warfarin": 5}
+assert r["only_one_month"] == {"Atorvastatin", "Amoxicillin"}
+assert r["signed_change"]["Metformin"] == -2 and r["signed_change"]["Warfarin"] == 0
+```""")
+def _():
+    from collections import Counter
+
+    JAN = Counter({"Metformin": 40, "Lisinopril": 25, "Atorvastatin": 18, "Warfarin": 5})
+    FEB = Counter({"Metformin": 38, "Lisinopril": 31, "Amoxicillin": 12, "Warfarin": 5})
+
+    def compare_months(jan, feb):
+        signed = Counter(feb)
+        signed.subtract(jan)  # keeps zero and negative counts
+        return {"growth": feb - jan, "decline": jan - feb, "total": jan + feb, "min": jan & feb, "max": jan | feb,
+                "top2": (jan + feb).most_common(2), "only_one_month": set(jan) ^ set(feb),
+                "signed_change": signed}
+
+    r = compare_months(JAN, FEB)
+    for k, v in r.items():
+        print(k, dict(v) if isinstance(v, Counter) else v)
+    assert r["growth"] == {"Lisinopril": 6, "Amoxicillin": 12}
+    assert r["decline"] == {"Metformin": 2, "Atorvastatin": 18}
+    assert r["top2"] == [("Metformin", 78), ("Lisinopril", 56)]
+    assert r["min"] == {"Metformin": 38, "Lisinopril": 25, "Warfarin": 5}
+    assert r["only_one_month"] == {"Atorvastatin", "Amoxicillin"}
+    assert r["signed_change"]["Metformin"] == -2 and r["signed_change"]["Warfarin"] == 0
+
+
+@T.q(E, "defaultdict (graphs)", """
+Model patient referrals as a directed graph with `defaultdict(set)`: `refer(from_provider, to_provider)`. Write
+`reachable(graph, start)` (every provider reachable from `start`, breadth-first with a `deque`), `shortest_path(graph,
+a, b)` (fewest hops, or `None`), and `in_degree(graph)` (how many providers refer to each one) using `defaultdict(int)`.
+**Trap:** reading `graph[x]` on a `defaultdict` inserts `x`; your functions must not grow the graph.
+
+Acceptance checks:
+
+```python
+g = build_graph([("Reed", "Nair"), ("Reed", "Kim"), ("Kim", "Ortiz"), ("Nair", "Ortiz"), ("Ortiz", "Rehab")])
+size = len(g)
+assert reachable(g, "Reed") == {"Nair", "Kim", "Ortiz", "Rehab"}
+assert shortest_path(g, "Reed", "Rehab") in (["Reed", "Nair", "Ortiz", "Rehab"], ["Reed", "Kim", "Ortiz", "Rehab"])
+assert shortest_path(g, "Rehab", "Reed") is None and shortest_path(g, "Nobody", "Reed") is None
+assert in_degree(g) == {"Nair": 1, "Kim": 1, "Ortiz": 2, "Rehab": 1}
+assert len(g) == size
+```""")
+def _():
+    from collections import defaultdict, deque
+
+    def build_graph(edges):
+        g = defaultdict(set)
+        for a, b in edges:
+            g[a].add(b)
+        return g
+
+    def neighbours(graph, node):
+        return graph.get(node, set())  # .get never inserts
+
+    def reachable(graph, start):
+        seen, queue = set(), deque([start])
+        while queue:
+            for nxt in sorted(neighbours(graph, queue.popleft())):
+                if nxt not in seen and nxt != start:
+                    seen.add(nxt)
+                    queue.append(nxt)
+        return seen
+
+    def shortest_path(graph, a, b):
+        prev, queue = {a: None}, deque([a])
+        while queue:
+            node = queue.popleft()
+            if node == b:
+                path = []
+                while node is not None:
+                    path.append(node)
+                    node = prev[node]
+                return path[::-1]
+            for nxt in sorted(neighbours(graph, node)):
+                if nxt not in prev:
+                    prev[nxt] = node
+                    queue.append(nxt)
+        return None
+
+    def in_degree(graph):
+        deg = defaultdict(int)
+        for targets in list(graph.values()):
+            for t in targets:
+                deg[t] += 1
+        return dict(deg)
+
+    g = build_graph([("Reed", "Nair"), ("Reed", "Kim"), ("Kim", "Ortiz"), ("Nair", "Ortiz"), ("Ortiz", "Rehab")])
+    size = len(g)
+    assert reachable(g, "Reed") == {"Nair", "Kim", "Ortiz", "Rehab"}
+    print(shortest_path(g, "Reed", "Rehab"))
+    assert shortest_path(g, "Reed", "Rehab") in (["Reed", "Nair", "Ortiz", "Rehab"], ["Reed", "Kim", "Ortiz", "Rehab"])
+    assert shortest_path(g, "Rehab", "Reed") is None and shortest_path(g, "Nobody", "Reed") is None
+    assert in_degree(g) == {"Nair": 1, "Kim": 1, "Ortiz": 2, "Rehab": 1}
+    assert len(g) == size
+    print(in_degree(g))
+
+
+@T.q(E, "deque (sliding-window rate monitor)", """
+Write a `WindowStats(seconds)` class using a `deque` of `(timestamp, value)` that supports `add(ts, value)` and
+`stats(now)` returning `count`, `mean`, `max` over the window `(now - seconds, now]` **in O(1) amortised time per call** for count and
+mean (keep a running sum; pop expired items from the left), and the max using a second monotonic deque. Use it for
+heart-rate readings arriving every few seconds.
+
+Acceptance checks:
+
+```python
+w = WindowStats(60)
+for ts, hr in [(0, 72), (20, 90), (40, 130), (70, 80), (95, 85), (130, 70)]:
+    w.add(ts, hr)
+assert w.stats(130) == {"count": 2, "mean": 77.5, "max": 85}
+w2 = WindowStats(60)
+for ts, hr in [(0, 72), (20, 90), (40, 130), (70, 80)]:
+    w2.add(ts, hr)
+assert w2.stats(70) == {"count": 3, "mean": 100.0, "max": 130}
+assert WindowStats(10).stats(0) == {"count": 0, "mean": None, "max": None}
+```""")
+def _():
+    from collections import deque
+
+    class WindowStats:
+        def __init__(self, seconds):
+            self.seconds = seconds
+            self.items = deque()     # (ts, value)
+            self.maxq = deque()      # (ts, value) with decreasing values
+            self.total = 0
+
+        def _expire(self, now):
+            while self.items and self.items[0][0] <= now - self.seconds:
+                _, v = self.items.popleft()
+                self.total -= v
+            while self.maxq and self.maxq[0][0] <= now - self.seconds:
+                self.maxq.popleft()
+
+        def add(self, ts, value):
+            self._expire(ts)
+            self.items.append((ts, value))
+            self.total += value
+            while self.maxq and self.maxq[-1][1] <= value:
+                self.maxq.pop()  # can never be the max again
+            self.maxq.append((ts, value))
+
+        def stats(self, now):
+            self._expire(now)
+            n = len(self.items)
+            return {"count": n, "mean": round(self.total / n, 2) if n else None,
+                    "max": self.maxq[0][1] if self.maxq else None}
+
+    w = WindowStats(60)
+    for ts, hr in [(0, 72), (20, 90), (40, 130), (70, 80), (95, 85), (130, 70)]:
+        w.add(ts, hr)
+    print(w.stats(130))
+    assert w.stats(130) == {"count": 2, "mean": 77.5, "max": 85}
+    w2 = WindowStats(60)
+    for ts, hr in [(0, 72), (20, 90), (40, 130), (70, 80)]:
+        w2.add(ts, hr)
+    assert w2.stats(70) == {"count": 3, "mean": 100.0, "max": 130}
+    assert WindowStats(10).stats(0) == {"count": 0, "mean": None, "max": None}
+
+
+@T.q(E, "namedtuple and OrderedDict", """
+Read the CLAIMS into `Claim = namedtuple("Claim", [...], defaults=...)` records where `status` defaults to
+`"Submitted"`. Write `adjust(claim, **changes)` with `_replace` that refuses unknown fields; `as_csv_row` using
+`_fields`; and a fixed-capacity `RecentClaims(n)` built on `OrderedDict` that keeps the `n` most recently **touched**
+claims (`move_to_end`, `popitem(last=False)`).
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS
+claims = [Claim(**c) for c in CLAIMS]
+assert claims[0].payer == "Medicare" and Claim("C-1", 1, "Aetna", 1.0, 0.0).status == "Submitted"
+paid = adjust(claims[2], status="Paid", paid=1000.0)
+assert paid.status == "Paid" and claims[2].status == "Denied"
+try:
+    adjust(claims[0], colour="red"); raise AssertionError
+except ValueError:
+    pass
+assert as_csv_row(claims[0]) == "C-5001,1001,Medicare,180.0,144.0,Paid"
+recent = RecentClaims(2)
+for c in claims[:3]:
+    recent.touch(c)
+recent.touch(claims[1])
+assert list(recent.ids()) == ["C-5003", "C-5002"]
+```""")
+def _():
+    from collections import OrderedDict, namedtuple
+    from amerimed import CLAIMS
+
+    Claim = namedtuple("Claim", ["claim_id", "encounter_id", "payer", "billed", "paid", "status"],
+                       defaults=["Submitted"])
+
+    def adjust(claim, **changes):
+        unknown = set(changes) - set(claim._fields)
+        if unknown:
+            raise ValueError(f"unknown fields: {sorted(unknown)}")
+        return claim._replace(**changes)
+
+    def as_csv_row(claim):
+        return ",".join(str(getattr(claim, f)) for f in claim._fields)
+
+    class RecentClaims:
+        def __init__(self, n):
+            self.n, self.data = n, OrderedDict()
+
+        def touch(self, claim):
+            self.data[claim.claim_id] = claim
+            self.data.move_to_end(claim.claim_id)
+            if len(self.data) > self.n:
+                self.data.popitem(last=False)
+
+        def ids(self):
+            return self.data.keys()
+
+    claims = [Claim(**c) for c in CLAIMS]
+    assert claims[0].payer == "Medicare" and Claim("C-1", 1, "Aetna", 1.0, 0.0).status == "Submitted"
+    paid = adjust(claims[2], status="Paid", paid=1000.0)
+    assert paid.status == "Paid" and claims[2].status == "Denied"
+    try:
+        adjust(claims[0], colour="red")
+        raise AssertionError
+    except ValueError as e:
+        print("ValueError:", e)
+    assert as_csv_row(claims[0]) == "C-5001,1001,Medicare,180.0,144.0,Paid"
+    recent = RecentClaims(2)
+    for c in claims[:3]:
+        recent.touch(c)
+    recent.touch(claims[1])
+    assert list(recent.ids()) == ["C-5003", "C-5002"]
+    print(paid, list(recent.ids()))
+
+
+@T.q(E, "ChainMap (layered configuration)", """
+AmeriMed settings come from four layers, highest priority first: command-line overrides, environment variables
+(`AMERIMED_` prefix, lower-cased, with `"true"/"false"` and digits converted), a site config dict and built-in defaults.
+Build them into a `ChainMap`, write `explain(cm, key)` that returns which layer a value came from, and show that
+writing to the ChainMap only changes the first layer. Use `new_child()` for a temporary override inside a block.
+
+Acceptance checks:
+
+```python
+defaults = {"timeout": 30, "retries": 3, "debug": False, "region": "us-east-1"}
+site = {"timeout": 45, "region": "us-west-2"}
+env = {"AMERIMED_RETRIES": "5", "AMERIMED_DEBUG": "true", "PATH": "/usr/bin"}
+cli = {"timeout": 10}
+cm = build_config(cli, env, site, defaults)
+assert dict(cm) == {"timeout": 10, "retries": 5, "debug": True, "region": "us-west-2"}
+assert [explain(cm, k) for k in ("timeout", "retries", "region", "debug")] == ["cli", "env", "site", "env"]
+cm["region"] = "eu-west-1"
+assert cli["region"] == "eu-west-1" and site["region"] == "us-west-2"
+tmp = cm.new_child({"timeout": 1})
+assert tmp["timeout"] == 1 and cm["timeout"] == 10 and explain(cm, "missing") is None
+```""")
+def _():
+    from collections import ChainMap
+
+    LAYERS = ("cli", "env", "site", "defaults")
+
+    def from_env(env, prefix="AMERIMED_"):
+        def convert(v):
+            if v.lower() in ("true", "false"):
+                return v.lower() == "true"
+            return int(v) if v.isdigit() else v
+        return {k[len(prefix):].lower(): convert(v) for k, v in env.items() if k.startswith(prefix)}
+
+    def build_config(cli, env, site, defaults):
+        return ChainMap(cli, from_env(env), site, defaults)
+
+    def explain(cm, key):
+        for name, layer in zip(LAYERS, cm.maps):
+            if key in layer:
+                return name
+        return None
+
+    defaults = {"timeout": 30, "retries": 3, "debug": False, "region": "us-east-1"}
+    site = {"timeout": 45, "region": "us-west-2"}
+    env = {"AMERIMED_RETRIES": "5", "AMERIMED_DEBUG": "true", "PATH": "/usr/bin"}
+    cli = {"timeout": 10}
+    cm = build_config(cli, env, site, defaults)
+    print(dict(cm))
+    assert dict(cm) == {"timeout": 10, "retries": 5, "debug": True, "region": "us-west-2"}
+    assert [explain(cm, k) for k in ("timeout", "retries", "region", "debug")] == ["cli", "env", "site", "env"]
+    cm["region"] = "eu-west-1"
+    assert cli["region"] == "eu-west-1" and site["region"] == "us-west-2"
+    tmp = cm.new_child({"timeout": 1})
+    assert tmp["timeout"] == 1 and cm["timeout"] == 10 and explain(cm, "missing") is None
+    print(cli, site)

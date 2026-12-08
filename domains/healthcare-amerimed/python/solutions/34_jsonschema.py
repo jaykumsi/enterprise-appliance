@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 PATIENT_SCHEMA = {
     "type": "object",
@@ -706,3 +706,359 @@ def _():
         return sorted(issues)
 
     print(breaking(v1, v2))
+
+
+# ---------------- Expert ----------------
+@T.q(E, "Conditional schemas (if/then/else, dependentRequired, oneOf)", """
+Write one Draft 2020-12 schema for a claim where: `status` is `Paid`, `Denied` or `Pending`; **if** status is `Paid`
+**then** `paid` must be > 0 and `paid_date` is required; **if** status is `Denied` then `denial_code` is required and
+`paid` must be exactly 0;
+`dependentRequired`: if `appeal_id` is present then `appeal_date` is required; `payer` is `oneOf` a known payer name
+or an object `{"name": ..., "plan_id": ...}`. Return the sorted list of failing JSON paths + keywords for each test
+document.
+
+Acceptance checks:
+
+```python
+ok = {"claim_id": "C-5001", "payer": "Medicare", "billed": 180.0, "paid": 144.0, "status": "Paid", "paid_date": "2024-02-01"}
+assert errors_of(ok) == []
+assert errors_of({k: v for k, v in ok.items() if k != "paid_date"}) == [("$", "required")]
+assert errors_of({**ok, "status": "Denied"}) == [("$", "required"), ("$.paid", "const")]
+assert errors_of({**ok, "appeal_id": "A1"}) == [("$", "dependentRequired")]
+assert errors_of({**ok, "payer": {"name": "Aetna", "plan_id": "PPO-1"}}) == []
+assert errors_of({**ok, "payer": "Humana"}) == [("$.payer", "oneOf")]
+```""")
+def _():
+    from jsonschema import Draft202012Validator
+
+    CLAIM_SCHEMA = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "required": ["claim_id", "payer", "billed", "paid", "status"],
+        "properties": {
+            "claim_id": {"type": "string", "pattern": "^C-[0-9]{4}$"},
+            "payer": {"oneOf": [
+                {"enum": ["Medicare", "Medicaid", "Aetna", "Cigna"]},
+                {"type": "object", "required": ["name", "plan_id"],
+                 "properties": {"name": {"type": "string"}, "plan_id": {"type": "string"}},
+                 "additionalProperties": False}]},
+            "billed": {"type": "number", "minimum": 0},
+            "paid": {"type": "number", "minimum": 0},
+            "status": {"enum": ["Paid", "Denied", "Pending"]},
+            "paid_date": {"type": "string", "format": "date"},
+            "denial_code": {"type": "string"},
+            "appeal_id": {"type": "string"},
+            "appeal_date": {"type": "string"},
+        },
+        "dependentRequired": {"appeal_id": ["appeal_date"]},
+        "allOf": [
+            {"if": {"properties": {"status": {"const": "Paid"}}},
+             "then": {"required": ["paid_date"], "properties": {"paid": {"exclusiveMinimum": 0}}}},
+            {"if": {"properties": {"status": {"const": "Denied"}}},
+             "then": {"required": ["denial_code"], "properties": {"paid": {"const": 0}}}},
+        ],
+    }
+    validator = Draft202012Validator(CLAIM_SCHEMA)
+
+    def errors_of(doc):
+        return sorted((e.json_path, e.validator) for e in validator.iter_errors(doc))
+
+    ok = {"claim_id": "C-5001", "payer": "Medicare", "billed": 180.0, "paid": 144.0, "status": "Paid",
+          "paid_date": "2024-02-01"}
+    assert errors_of(ok) == []
+    assert errors_of({k: v for k, v in ok.items() if k != "paid_date"}) == [("$", "required")]
+    assert errors_of({**ok, "status": "Denied"}) == [("$", "required"), ("$.paid", "const")]
+    assert errors_of({**ok, "appeal_id": "A1"}) == [("$", "dependentRequired")]
+    assert errors_of({**ok, "payer": {"name": "Aetna", "plan_id": "PPO-1"}}) == []
+    assert errors_of({**ok, "payer": "Humana"}) == [("$.payer", "oneOf")]
+    for e in validator.iter_errors({**ok, "status": "Denied", "appeal_id": "A1"}):
+        print(e.json_path, e.validator, "-", e.message)
+
+
+@T.q(E, "$ref and $defs (a reusable schema registry)", """
+Split the patient schema into separate documents that reference each other by URI: `https://amerimed.example/address`,
+`https://amerimed.example/contact` and `https://amerimed.example/patient` (which `$ref`s the other two and uses
+`$defs` for a local `isoDate`). Load them into a `referencing.Registry` and validate PATIENTS documents with a nested
+address. Show that a broken reference raises `referencing.exceptions.Unresolvable` (wrapped by jsonschema).
+
+Acceptance checks:
+
+```python
+v = patient_validator()
+doc = {"patient_id": 101, "name": "Maria Lopez", "dob": "1984-03-12",
+       "address": {"state": "TX", "zip": "78701"}, "contact": {"phone": "512-555-0101", "email": None}}
+assert list(v.iter_errors(doc)) == []
+bad = {**doc, "dob": "12/03/1984", "address": {"state": "Texas"}, "contact": {"phone": "5551234"}}
+assert sorted(e.json_path for e in v.iter_errors(bad)) == ["$.address", "$.address.state", "$.contact.phone", "$.dob"]
+```""")
+def _():
+    from jsonschema import Draft202012Validator
+    from referencing import Registry, Resource
+    from referencing.exceptions import Unresolvable
+
+    D = "https://json-schema.org/draft/2020-12/schema"
+    ADDRESS = {"$schema": D, "$id": "https://amerimed.example/address", "type": "object",
+               "required": ["state", "zip"],
+               "properties": {"state": {"type": "string", "pattern": "^[A-Z]{2}$"},
+                              "zip": {"type": "string", "pattern": "^[0-9]{5}$"}}}
+    CONTACT = {"$schema": D, "$id": "https://amerimed.example/contact", "type": "object",
+               "properties": {"phone": {"type": ["string", "null"], "pattern": "^[0-9]{3}-[0-9]{3}-[0-9]{4}$"},
+                              "email": {"type": ["string", "null"]}}}
+    PATIENT = {"$schema": D, "$id": "https://amerimed.example/patient", "type": "object",
+               "required": ["patient_id", "name", "dob"],
+               "$defs": {"isoDate": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}},
+               "properties": {"patient_id": {"type": "integer"}, "name": {"type": "string", "minLength": 1},
+                              "dob": {"$ref": "#/$defs/isoDate"},
+                              "address": {"$ref": "https://amerimed.example/address"},
+                              "contact": {"$ref": "contact"}}}  # relative to the patient's $id
+
+    def patient_validator(schemas=(ADDRESS, CONTACT, PATIENT)):
+        registry = Registry().with_resources((s["$id"], Resource.from_contents(s)) for s in schemas)
+        return Draft202012Validator(PATIENT, registry=registry)
+
+    v = patient_validator()
+    doc = {"patient_id": 101, "name": "Maria Lopez", "dob": "1984-03-12",
+           "address": {"state": "TX", "zip": "78701"}, "contact": {"phone": "512-555-0101", "email": None}}
+    assert list(v.iter_errors(doc)) == []
+    bad = {**doc, "dob": "12/03/1984", "address": {"state": "Texas"}, "contact": {"phone": "5551234"}}
+    for e in sorted(v.iter_errors(bad), key=lambda e: e.json_path):
+        print(e.json_path, "-", e.message)
+    assert sorted(e.json_path for e in v.iter_errors(bad)) == ["$.address", "$.address.state", "$.contact.phone",
+                                                                "$.dob"]
+    try:
+        list(patient_validator((ADDRESS, PATIENT)).iter_errors(doc))  # contact schema missing
+        raise AssertionError
+    except Exception as e:  # jsonschema wraps it in _WrappedReferencingError
+        assert isinstance(e, Unresolvable)
+        print("Unresolvable:", e)
+
+
+@T.q(E, "Custom validation (custom keywords and format checkers)", """
+Extend jsonschema with: a **format checker** for `"npi"` (10-digit US National Provider Identifier with a valid Luhn
+check digit using the `80840` prefix rule) and `"icd10"`; and a **custom keyword**
+`"dateOrder": ["admit", "discharge"]` for objects, meaning the second date field must not be before the first. Build the validator with `jsonschema.validators.extend` and validate encounters.
+
+Acceptance checks:
+
+```python
+v = encounter_validator()
+good = {"npi": "1234567893", "dx": "E11.9", "admit": "2024-02-11", "discharge": "2024-02-14"}
+assert list(v.iter_errors(good)) == []
+bad = {"npi": "1234567890", "dx": "XYZ", "admit": "2024-02-14", "discharge": "2024-02-11"}
+assert sorted(e.validator for e in v.iter_errors(bad)) == ["dateOrder", "format", "format"]
+assert is_valid_npi("1245319599") and not is_valid_npi("124531959")
+```""")
+def _():
+    import re
+    from jsonschema import Draft202012Validator, FormatChecker, ValidationError, validators
+
+    def is_valid_npi(value):
+        if not re.fullmatch(r"\d{10}", value or ""):
+            return False
+        digits = [int(d) for d in "80840" + value[:-1]]
+        total = 0
+        for i, d in enumerate(reversed(digits)):  # Luhn: double every second digit from the right
+            if i % 2 == 0:
+                d *= 2
+                d = d - 9 if d > 9 else d
+            total += d
+        return (10 - total % 10) % 10 == int(value[-1])
+
+    checker = FormatChecker()
+    checker.checks("npi")(is_valid_npi)
+    checker.checks("icd10")(lambda v: bool(re.fullmatch(r"[A-TV-Z][0-9][0-9AB](\.[0-9A-Z]{1,4})?", v)))
+
+    def date_order(validator, fields, instance, schema):
+        first, second = fields
+        if validator.is_type(instance, "object") and first in instance and second in instance:
+            if instance[second] < instance[first]:
+                yield ValidationError(f"{second} {instance[second]} is before {first} {instance[first]}")
+
+    AmeriMedValidator = validators.extend(Draft202012Validator, {"dateOrder": date_order})
+
+    SCHEMA = {"type": "object",
+              "properties": {"npi": {"type": "string", "format": "npi"},
+                             "dx": {"type": "string", "format": "icd10"},
+                             "admit": {"type": "string", "format": "date"},
+                             "discharge": {"type": "string", "format": "date"}},
+              "dateOrder": ["admit", "discharge"]}
+
+    def encounter_validator():
+        return AmeriMedValidator(SCHEMA, format_checker=checker)
+
+    v = encounter_validator()
+    good = {"npi": "1234567893", "dx": "E11.9", "admit": "2024-02-11", "discharge": "2024-02-14"}
+    assert list(v.iter_errors(good)) == []
+    bad = {"npi": "1234567890", "dx": "XYZ", "admit": "2024-02-14", "discharge": "2024-02-11"}
+    for e in v.iter_errors(bad):
+        print(e.validator, "-", e.message)
+    assert sorted(e.validator for e in v.iter_errors(bad)) == ["dateOrder", "format", "format"]
+    assert is_valid_npi("1245319599") and not is_valid_npi("124531959")
+
+
+@T.q(E, "Validator classes and iter_errors (human-friendly error reports)", """
+Raw jsonschema messages are hard for clinic staff. Write `friendly_errors(validator, doc)` that walks
+`iter_errors`, descends into `oneOf`/`anyOf` failures via `error.context` and picks the **best match**
+(`jsonschema.exceptions.best_match` for the summary), and turns each leaf error into a sentence using a small
+message table keyed by `error.validator` (`required`, `type`, `enum`, `minimum`, `maxLength`, `pattern`), falling back
+to the raw message. Paths use dotted field names (`encounters[1].charge`). Test it with this schema:
+
+```python
+SCHEMA = {"type": "object", "required": ["patient_id", "name"],
+          "properties": {
+              "patient_id": {"type": "integer"},
+              "name": {"type": "string", "minLength": 1},
+              "encounters": {"type": "array", "items": {
+                  "type": "object", "required": ["charge", "type"],
+                  "properties": {"charge": {"type": "number", "minimum": 0},
+                                 "type": {"enum": ["Emergency", "Inpatient", "Outpatient"]}}}}}}
+```
+
+Acceptance checks:
+
+```python
+from jsonschema import Draft202012Validator
+doc = {"patient_id": "101", "name": "", "encounters": [{"charge": 180.0, "type": "Outpatient"},
+                                                       {"charge": -5, "type": "Walk-in"}]}
+msgs = friendly_errors(Draft202012Validator(SCHEMA), doc)
+assert msgs == ["encounters[1].charge must be at least 0 (got -5).",
+                "encounters[1].type must be one of Emergency, Inpatient, Outpatient (got 'Walk-in').",
+                "name must not be empty.",
+                "patient_id must be a whole number (got '101')."]
+assert best_summary(Draft202012Validator(SCHEMA), doc).startswith("patient_id")
+```""")
+def _():
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import best_match
+
+    SCHEMA = {"type": "object", "required": ["patient_id", "name"],
+              "properties": {
+                  "patient_id": {"type": "integer"},
+                  "name": {"type": "string", "minLength": 1},
+                  "encounters": {"type": "array", "items": {
+                      "type": "object", "required": ["charge", "type"],
+                      "properties": {"charge": {"type": "number", "minimum": 0},
+                                     "type": {"enum": ["Emergency", "Inpatient", "Outpatient"]}}}}}}
+
+    TYPE_NAMES = {"integer": "a whole number", "number": "a number", "string": "text", "object": "an object",
+                  "array": "a list", "boolean": "true or false"}
+
+    def dotted(path):
+        out = ""
+        for part in path:
+            out += f"[{part}]" if isinstance(part, int) else (f".{part}" if out else part)
+        return out or "document"
+
+    def sentence(e):
+        where = dotted(e.absolute_path)
+        v = e.validator
+        if v == "required":
+            return f"{e.message.split(' ')[0].strip(chr(39))} is required."
+        if v == "type":
+            return f"{where} must be {TYPE_NAMES.get(e.validator_value, e.validator_value)} (got {e.instance!r})."
+        if v == "enum":
+            return f"{where} must be one of {', '.join(e.validator_value)} (got {e.instance!r})."
+        if v == "minimum":
+            return f"{where} must be at least {e.validator_value} (got {e.instance!r})."
+        if v == "minLength" and e.validator_value == 1:
+            return f"{where} must not be empty."
+        if v == "maxLength":
+            return f"{where} must be at most {e.validator_value} characters."
+        if v == "pattern":
+            return f"{where} has the wrong format."
+        return f"{where}: {e.message}"
+
+    def leaves(errors):
+        for e in errors:
+            if e.context:
+                yield from leaves([best_match(e.context)])
+            else:
+                yield e
+
+    def friendly_errors(validator, doc):
+        return sorted(sentence(e) for e in leaves(validator.iter_errors(doc)))
+
+    def best_summary(validator, doc):
+        return sentence(best_match(validator.iter_errors(doc)))
+
+    doc = {"patient_id": "101", "name": "", "encounters": [{"charge": 180.0, "type": "Outpatient"},
+                                                           {"charge": -5, "type": "Walk-in"}]}
+    msgs = friendly_errors(Draft202012Validator(SCHEMA), doc)
+    print("\n".join(msgs))
+    print("summary:", best_summary(Draft202012Validator(SCHEMA), doc))
+    assert msgs == ["encounters[1].charge must be at least 0 (got -5).",
+                    "encounters[1].type must be one of Emergency, Inpatient, Outpatient (got 'Walk-in').",
+                    "name must not be empty.",
+                    "patient_id must be a whole number (got '101')."]
+    assert best_summary(Draft202012Validator(SCHEMA), doc).startswith("patient_id")
+
+
+@T.q(E, "Writing JSON Schemas (generating a schema from data)", """
+Write `infer_schema(records)` that generates a Draft 2020-12 schema from sample data such as PATIENTS: field types
+(`integer`, `number`, `string`, `boolean`, with `"null"` added when a field is sometimes `None`), `required` = fields
+present and non-null in every record, `enum` for string fields with at most 5 distinct values that repeat, and a
+`pattern` for strings that all look like ISO dates. Then validate PATIENTS against the inferred schema (must pass) and a
+mutated record (must fail).
+
+Acceptance checks:
+
+```python
+from jsonschema import Draft202012Validator
+from amerimed import PATIENTS
+s = infer_schema(PATIENTS)
+assert s["properties"]["email"]["type"] == ["string", "null"] and "email" not in s["required"]
+assert s["properties"]["region"]["enum"] == ["North", "South", "West"]
+assert s["properties"]["dob"]["pattern"] == "^\\\\d{4}-\\\\d{2}-\\\\d{2}$"
+assert s["properties"]["patient_id"]["type"] == "integer" and "name" in s["required"]
+v = Draft202012Validator(s)
+assert all(v.is_valid(p) for p in PATIENTS)
+assert not v.is_valid({**PATIENTS[0], "region": "East"})
+```""")
+def _():
+    import re
+    from jsonschema import Draft202012Validator
+    from amerimed import PATIENTS
+
+    def json_type(v):
+        if isinstance(v, bool):
+            return "boolean"
+        if isinstance(v, int):
+            return "integer"
+        if isinstance(v, float):
+            return "number"
+        return "string"
+
+    def infer_schema(records):
+        fields = list(dict.fromkeys(k for r in records for k in r))
+        props, required = {}, []
+        for f in fields:
+            values = [r.get(f) for r in records]
+            present = [v for v in values if v is not None]
+            types = sorted({json_type(v) for v in present})
+            if "integer" in types and "number" in types:
+                types.remove("integer")
+            prop = {"type": types[0] if len(types) == 1 else types}
+            if len(present) < len(records):
+                prop["type"] = [*([prop["type"]] if isinstance(prop["type"], str) else prop["type"]), "null"]
+            else:
+                required.append(f)
+            if types == ["string"]:
+                distinct = sorted(set(present))
+                if len(distinct) <= 5 and len(distinct) < len(present):
+                    prop["enum"] = distinct
+                elif all(re.fullmatch(r"\d{4}-\d{2}-\d{2}", v) for v in present):
+                    prop["pattern"] = r"^\d{4}-\d{2}-\d{2}$"
+            props[f] = prop
+        return {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object",
+                "properties": props, "required": required}
+
+    s = infer_schema(PATIENTS)
+    for k, v in s["properties"].items():
+        print(k, v)
+    assert s["properties"]["email"]["type"] == ["string", "null"] and "email" not in s["required"]
+    assert s["properties"]["region"]["enum"] == ["North", "South", "West"]
+    assert s["properties"]["dob"]["pattern"] == "^\\d{4}-\\d{2}-\\d{2}$"
+    assert s["properties"]["patient_id"]["type"] == "integer" and "name" in s["required"]
+    v = Draft202012Validator(s)
+    assert all(v.is_valid(p) for p in PATIENTS)
+    assert not v.is_valid({**PATIENTS[0], "region": "East"})

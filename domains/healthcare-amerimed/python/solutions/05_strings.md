@@ -992,3 +992,299 @@ Output:
 ```text
 fever 3 {'fever': 3, 'cough': 3, 'days': 1, 'worse': 1, 'night': 1, 'spikes': 1, 'resolved': 1, 'remains': 1}
 ```
+
+## Expert
+
+### STR-E01 · Stripping, case conversion, split/join
+
+Parse `INTAKE_LINES` into clean records **without regex**. Write `parse_intake(lines)` returning `(good, bad)`:
+`good` is a list of dicts `{"patient_id": int, "name": "Title Case", "dob": str, "state": "UPPER"}` and `bad` is a
+list of `(line_number, reason)` for lines without exactly 4 `|`-separated fields or with a non-numeric id. Names like
+`"o'brien-SMITH"` must become `"O'Brien-Smith"`. Capitalise the first letter after a space, `-` or `'` yourself instead of calling `str.title()`.
+
+Acceptance checks:
+
+```python
+from amerimed import INTAKE_LINES
+good, bad = parse_intake(INTAKE_LINES + ["105 | o'brien-SMITH | 2001-09-14 | tx", "x1 | A | 2000-01-01 | TX"])
+assert [g["patient_id"] for g in good] == [101, 102, 103, 104, 105]
+assert good[1] == {"patient_id": 102, "name": "James Carter", "dob": "1959-11-02", "state": "NY"}
+assert good[-1]["name"] == "O'Brien-Smith"
+assert bad == [(4, "expected 4 fields, got 1"), (7, "patient id is not a number: 'x1'")]
+```
+
+```python
+from amerimed import INTAKE_LINES
+
+def smart_title(name):
+    out, upper_next = [], True
+    for ch in name.lower():
+        out.append(ch.upper() if upper_next else ch)
+        upper_next = ch in " -'"
+    return "".join(out)
+
+def parse_intake(lines):
+    good, bad = [], []
+    for n, line in enumerate(lines, 1):
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) != 4:
+            bad.append((n, f"expected 4 fields, got {len(parts)}"))
+            continue
+        pid, name, dob, state = parts
+        if not pid.isdigit():
+            bad.append((n, f"patient id is not a number: {pid!r}"))
+            continue
+        good.append({"patient_id": int(pid), "name": smart_title(" ".join(name.split())),
+                     "dob": dob, "state": state.upper()})
+    return good, bad
+
+good, bad = parse_intake(INTAKE_LINES + ["105 | o'brien-SMITH | 2001-09-14 | tx", "x1 | A | 2000-01-01 | TX"])
+assert [g["patient_id"] for g in good] == [101, 102, 103, 104, 105]
+assert good[1] == {"patient_id": 102, "name": "James Carter", "dob": "1959-11-02", "state": "NY"}
+assert good[-1]["name"] == "O'Brien-Smith"
+assert bad == [(4, "expected 4 fields, got 1"), (7, "patient id is not a number: 'x1'")]
+for g in good:
+    print(g)
+print(bad)
+```
+
+Output:
+
+```text
+{'patient_id': 101, 'name': 'Maria Lopez', 'dob': '1984-03-12', 'state': 'TX'}
+{'patient_id': 102, 'name': 'James Carter', 'dob': '1959-11-02', 'state': 'NY'}
+{'patient_id': 103, 'name': 'Aisha Khan', 'dob': '1992-07-25', 'state': 'IL'}
+{'patient_id': 104, 'name': 'Robert Chen', 'dob': '1975-01-30', 'state': 'CA'}
+{'patient_id': 105, 'name': "O'Brien-Smith", 'dob': '2001-09-14', 'state': 'TX'}
+[(4, 'expected 4 fields, got 1'), (7, "patient id is not a number: 'x1'")]
+```
+
+### STR-E02 · Formatting and justify/padding
+
+Write `mask_phone(p)` and `mask_email(e)` for printed reports: phones keep only the last 4 digits (`***-***-0101`),
+emails keep the first letter and the domain (`m*********@example.com`, one `*` per hidden character), and both return
+`"(none)"` for `None`. Then write `fixed_width(record, spec)` that builds a fixed-width line for a legacy billing system
+from `spec = [(field, width, align)]` where align is `"<"` or `">"`; values longer than the width are cut, and the line
+length is always the sum of the widths.
+
+Acceptance checks:
+
+```python
+from amerimed import PATIENTS
+assert mask_phone("512-555-0101") == "***-***-0101" and mask_phone(None) == "(none)"
+assert mask_email("maria.lopez@example.com") == "m**********@example.com"
+assert mask_email(None) == "(none)" and mask_email("a@x.org") == "a@x.org"
+spec = [("patient_id", 5, ">"), ("name", 10, "<"), ("state", 3, ">")]
+assert fixed_width(PATIENTS[1], spec) == "  102James Cart NY"
+assert all(len(fixed_width(p, spec)) == 18 for p in PATIENTS)
+```
+
+```python
+from amerimed import PATIENTS
+
+def mask_phone(p):
+    if p is None:
+        return "(none)"
+    return "***-***-" + p[-4:]
+
+def mask_email(e):
+    if e is None:
+        return "(none)"
+    user, _, domain = e.partition("@")
+    return user[0] + "*" * (len(user) - 1) + "@" + domain
+
+def fixed_width(record, spec):
+    parts = []
+    for field, width, align in spec:
+        text = "" if record.get(field) is None else str(record[field])
+        parts.append(f"{text[:width]:{align}{width}}")
+    return "".join(parts)
+
+assert mask_phone("512-555-0101") == "***-***-0101" and mask_phone(None) == "(none)"
+assert mask_email("maria.lopez@example.com") == "m**********@example.com"
+assert mask_email(None) == "(none)" and mask_email("a@x.org") == "a@x.org"
+spec = [("patient_id", 5, ">"), ("name", 10, "<"), ("state", 3, ">")]
+assert fixed_width(PATIENTS[1], spec) == "  102James Cart NY"
+assert all(len(fixed_width(p, spec)) == 18 for p in PATIENTS)
+for p in PATIENTS:
+    print(repr(fixed_width(p, spec)), mask_phone(p["phone"]), mask_email(p["email"]))
+```
+
+Output:
+
+```text
+'  101Maria Lope TX' ***-***-0101 m**********@example.com
+'  102James Cart NY' ***-***-0102 j******@example.com
+'  103Aisha Khan IL' ***-***-0103 a*********@example.com
+'  104Robert Che CA' ***-***-0104 (none)
+'  105Emily Davi TX' ***-***-0105 e******@example.com
+'  106David Wils FL' (none) d******@example.com
+'  107Sofia Ross CA' ***-***-0107 s**********@example.com
+'  108Michael Br NY' ***-***-0108 m*****@example.com
+```
+
+### STR-E03 · Searching and checking
+
+Write `find_all(text, word)` that returns every start index of `word` in `text`, case-insensitive, matching **whole
+words only** (a match next to a letter or digit does not count), using only `str.find`/`str.lower`/`str.isalnum`
+(no regex). Use it to find every `"pain"` in a clinical note, where `"painful"` and `"Painkillers"` must not match.
+
+Acceptance checks:
+
+```python
+note = "Pain in lower back. painful to bend; pain score 6. Painkillers taken. PAIN!"
+assert find_all(note, "pain") == [0, 37, 70]
+assert find_all("aaaa", "aa") == []
+assert find_all("aa aa", "aa") == [0, 3]
+assert find_all("", "x") == [] and find_all("x", "") == []
+```
+
+```python
+def find_all(text, word):
+    if not word:
+        return []
+    hay, needle, out = text.lower(), word.lower(), []
+    i = hay.find(needle)
+    while i != -1:
+        before = hay[i - 1] if i > 0 else " "
+        after = hay[i + len(needle)] if i + len(needle) < len(hay) else " "
+        if not before.isalnum() and not after.isalnum():
+            out.append(i)
+        i = hay.find(needle, i + 1)
+    return out
+
+note = "Pain in lower back. painful to bend; pain score 6. Painkillers taken. PAIN!"
+assert find_all(note, "pain") == [0, 37, 70]
+assert find_all("aaaa", "aa") == []
+assert find_all("aa aa", "aa") == [0, 3]
+assert find_all("", "x") == [] and find_all("x", "") == []
+print([note[i:i + 4] for i in find_all(note, "pain")])
+```
+
+Output:
+
+```text
+['Pain', 'pain', 'PAIN']
+```
+
+### STR-E04 · Operations (string building)
+
+Write `wrap_note(text, width)` that word-wraps a clinical note to at most `width` characters per line without
+`textwrap`: words are never split unless a single word is longer than `width` (then it is cut into width-sized
+pieces), runs of spaces collapse, and existing blank lines (paragraph breaks) are kept. Build lines with lists and
+`"".join` / `" ".join`, not repeated `+=` on strings.
+
+Acceptance checks:
+
+```python
+note = "Patient   reports chest pain radiating to left arm.\n\nECG: sinustachycardia-noted"
+out = wrap_note(note, 16)
+assert out.split("\n") == ["Patient reports", "chest pain", "radiating to", "left arm.", "",
+                            "ECG:", "sinustachycardia", "-noted"]
+assert all(len(l) <= 16 for l in out.split("\n"))
+assert wrap_note("", 10) == ""
+```
+
+```python
+def wrap_note(text, width):
+    out = []
+    for para in text.split("\n"):
+        line = []
+        length = 0
+        for word in para.split():
+            while len(word) > width:  # cut words that cannot fit on any line
+                if line:
+                    out.append(" ".join(line))
+                    line, length = [], 0
+                out.append(word[:width])
+                word = word[width:]
+            extra = len(word) + (1 if line else 0)
+            if line and length + extra > width:
+                out.append(" ".join(line))
+                line, length = [], 0
+                extra = len(word)
+            line.append(word)
+            length += extra
+        out.append(" ".join(line))
+    return "\n".join(out)
+
+note = "Patient   reports chest pain radiating to left arm.\n\nECG: sinustachycardia-noted"
+out = wrap_note(note, 16)
+assert out.split("\n") == ["Patient reports", "chest pain", "radiating to", "left arm.", "",
+                           "ECG:", "sinustachycardia", "-noted"]
+assert all(len(l) <= 16 for l in out.split("\n"))
+assert wrap_note("", 10) == ""
+print(out)
+```
+
+Output:
+
+```text
+Patient reports
+chest pain
+radiating to
+left arm.
+
+ECG:
+sinustachycardia
+-noted
+```
+
+### STR-E05 · Miscellaneous methods (translate, replace, partition)
+
+Write `redact(note)` that removes protected health information from free text before it goes to analytics:
+every patient name from PATIENTS (any case) becomes `[PATIENT]`, every phone in `ddd-ddd-dddd` form becomes
+`[PHONE]`, every email becomes `[EMAIL]`. Do it without regex: names with `replace` on a lower-cased search, phones and
+emails by scanning words (`str.split`, `str.partition`, `str.translate` to strip punctuation around a word).
+
+Acceptance checks:
+
+```python
+note = "Called MARIA LOPEZ at 512-555-0101; cc jcarter@example.com, re: James Carter."
+assert redact(note) == "Called [PATIENT] at [PHONE]; cc [EMAIL], re: [PATIENT]."
+assert redact("no phi here") == "no phi here"
+assert redact("Dial 555-0101.") == "Dial 555-0101."
+```
+
+```python
+import string
+from amerimed import PATIENTS
+
+STRIP = str.maketrans("", "", string.punctuation.replace("-", "").replace("@", "").replace(".", ""))
+
+def is_phone(w):
+    parts = w.split("-")
+    return [len(p) for p in parts] == [3, 3, 4] and all(p.isdigit() for p in parts)
+
+def is_email(w):
+    user, at, domain = w.partition("@")
+    return bool(user) and at == "@" and "." in domain.strip(".")
+
+def redact(note):
+    for p in PATIENTS:
+        low, name = note.lower(), p["name"].lower()
+        i = low.find(name)
+        while i != -1:
+            note = note[:i] + "[PATIENT]" + note[i + len(name):]
+            low = note.lower()
+            i = low.find(name)
+    words = []
+    for word in note.split(" "):
+        core = word.translate(STRIP).rstrip(".")
+        if core and (is_phone(core) or is_email(core)):
+            word = word.replace(core, "[PHONE]" if is_phone(core) else "[EMAIL]")
+        words.append(word)
+    return " ".join(words)
+
+note = "Called MARIA LOPEZ at 512-555-0101; cc jcarter@example.com, re: James Carter."
+assert redact(note) == "Called [PATIENT] at [PHONE]; cc [EMAIL], re: [PATIENT]."
+assert redact("no phi here") == "no phi here"
+assert redact("Dial 555-0101.") == "Dial 555-0101."
+print(redact(note))
+```
+
+Output:
+
+```text
+Called [PATIENT] at [PHONE]; cc [EMAIL], re: [PATIENT].
+```

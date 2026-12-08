@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 T = Topic("ASYNC", "44 · asyncio (Asynchronous Programming)", "python-libraries/async",
           "Subtopics: coroutines, tasks, gather and wait, timeouts, async context managers, async iterators and generators, "
@@ -1098,3 +1098,310 @@ def _():
         await server.wait_closed()
 
     asyncio.run(main())
+
+
+# ---------------- Expert ----------------
+@T.q(E, "Semaphores and gather (bounded concurrency with partial failures)", """
+Check eligibility for every patient against a fake async payer API (`await asyncio.sleep(0.05)` per call) with **at most
+3 calls in flight** (`asyncio.Semaphore`), a per-call timeout of 0.2 s (`asyncio.timeout` / `wait_for`), and
+`gather(..., return_exceptions=True)` so one failure does not cancel the rest. Patient 104's call hangs (1 s) and
+patient 107's call raises `ConnectionError`. Return `{pid: "active" | "timeout" | "error"}` and the peak concurrency
+you measured.
+
+Acceptance checks:
+
+```python
+import asyncio
+from amerimed import PATIENTS
+results, peak = asyncio.run(check_all([p["patient_id"] for p in PATIENTS]))
+assert results[101] == "active" and results[104] == "timeout" and results[107] == "error"
+assert sum(v == "active" for v in results.values()) == 6 and peak == 3
+```""")
+def _():
+    import asyncio
+    from amerimed import PATIENTS
+
+    async def check_all(pids, limit=3, per_call=0.2):
+        sem = asyncio.Semaphore(limit)
+        in_flight, peak = 0, 0
+
+        async def fake_payer(pid):
+            if pid == 104:
+                await asyncio.sleep(1)
+            if pid == 107:
+                raise ConnectionError("payer reset the connection")
+            await asyncio.sleep(0.05)
+            return "active"
+
+        async def one(pid):
+            nonlocal in_flight, peak
+            async with sem:
+                in_flight += 1
+                peak = max(peak, in_flight)
+                try:
+                    async with asyncio.timeout(per_call):
+                        return await fake_payer(pid)
+                finally:
+                    in_flight -= 1
+
+        outcomes = await asyncio.gather(*(one(p) for p in pids), return_exceptions=True)
+        labels = {}
+        for pid, out in zip(pids, outcomes):
+            labels[pid] = ("timeout" if isinstance(out, TimeoutError) else
+                           "error" if isinstance(out, Exception) else out)
+        return labels, peak
+
+    results, peak = asyncio.run(check_all([p["patient_id"] for p in PATIENTS]))
+    print(results, "peak:", peak)
+    assert results[101] == "active" and results[104] == "timeout" and results[107] == "error"
+    assert sum(v == "active" for v in results.values()) == 6 and peak == 3
+
+
+@T.q(E, "Queues (producer/consumer pipeline with backpressure and shutdown)", """
+Build an async pipeline: a producer reads CLAIMS into an `asyncio.Queue(maxsize=2)` (backpressure), 3 workers price each
+claim (sleep 0.01 s) and push results into a second queue, and one writer collects them. Shut down cleanly with
+`queue.join()` and **sentinel** values (or task cancellation), with no task left pending. Record the maximum size the
+first queue ever reached and prove every claim was processed exactly once.
+
+Acceptance checks:
+
+```python
+import asyncio
+from amerimed import CLAIMS
+out, max_seen, pending = asyncio.run(pipeline(CLAIMS))
+assert sorted(c["claim_id"] for c in out) == sorted(c["claim_id"] for c in CLAIMS)
+assert max_seen <= 2 and pending == 0
+assert next(c for c in out if c["claim_id"] == "C-5002")["patient_share"] == 540.0
+```""")
+def _():
+    import asyncio
+    from amerimed import CLAIMS
+
+    STOP = object()
+
+    async def pipeline(claims, workers=3):
+        todo, done = asyncio.Queue(maxsize=2), asyncio.Queue()
+        results, max_seen = [], 0
+
+        async def producer():
+            nonlocal max_seen
+            for c in claims:
+                await todo.put(c)  # waits while the queue is full: backpressure
+                max_seen = max(max_seen, todo.qsize())
+            for _ in range(workers):
+                await todo.put(STOP)
+
+        async def worker():
+            while (c := await todo.get()) is not STOP:
+                await asyncio.sleep(0.01)
+                await done.put({**c, "patient_share": round(c["billed"] - c["paid"], 2)})
+                todo.task_done()
+            todo.task_done()
+
+        async def writer():
+            while (item := await done.get()) is not STOP:
+                results.append(item)
+
+        tasks = [asyncio.create_task(producer()), asyncio.create_task(writer())]
+        tasks += [asyncio.create_task(worker()) for _ in range(workers)]
+        await tasks[0]      # the producer has queued everything (join() on an empty queue returns at once)
+        await todo.join()   # every queued item, including the STOPs, has been processed
+        await done.put(STOP)
+        await asyncio.gather(*tasks)
+        pending = sum(not t.done() for t in tasks)
+        return results, max_seen, pending
+
+    out, max_seen, pending = asyncio.run(pipeline(CLAIMS))
+    print(len(out), "processed, max queue size", max_seen, "pending tasks", pending)
+    assert sorted(c["claim_id"] for c in out) == sorted(c["claim_id"] for c in CLAIMS)
+    assert max_seen <= 2 and pending == 0
+    assert next(c for c in out if c["claim_id"] == "C-5002")["patient_share"] == 540.0
+
+
+@T.q(E, "Tasks and cancellation (TaskGroup, shielding and cleanup)", """
+Use `asyncio.TaskGroup` (Python 3.11+) to load a patient dashboard from three async sources (demographics 0.05 s,
+claims 0.1 s, vitals 0.15 s). If **any** source fails, the TaskGroup cancels the others: prove the cancelled tasks ran
+their `finally` cleanup. Also show `asyncio.shield` protecting an audit-log write from an outer timeout, so the audit
+entry is still written even though the caller gives up.
+
+Acceptance checks:
+
+```python
+import asyncio
+data = asyncio.run(dashboard(101))
+assert set(data) == {"demographics", "claims", "vitals"} and data["demographics"]["name"] == "Maria Lopez"
+log = []
+try:
+    asyncio.run(dashboard(101, fail="claims", log=log)); raise AssertionError
+except* ConnectionError:
+    pass
+assert "vitals cleaned up" in log and "demographics done" in log
+audit = asyncio.run(audited_with_timeout())
+assert audit == ["audit written"]
+```""")
+def _():
+    import asyncio
+    from amerimed import PATIENTS, CLAIMS, ENCOUNTERS, VITALS
+
+    async def source(name, delay, value, fail, log):
+        try:
+            await asyncio.sleep(delay)
+            if name == fail:
+                raise ConnectionError(f"{name} service unavailable")
+            log.append(f"{name} done")
+            return value
+        finally:
+            if name != fail and f"{name} done" not in log:
+                log.append(f"{name} cleaned up")  # ran because the TaskGroup cancelled us
+
+    async def dashboard(pid, fail=None, log=None):
+        log = [] if log is None else log
+        encs = {e["encounter_id"] for e in ENCOUNTERS if e["patient_id"] == pid}
+        async with asyncio.TaskGroup() as tg:
+            demo = tg.create_task(source("demographics", 0.05,
+                                         next(p for p in PATIENTS if p["patient_id"] == pid), fail, log))
+            claims = tg.create_task(source("claims", 0.1, [c for c in CLAIMS if c["encounter_id"] in encs], fail, log))
+            vitals = tg.create_task(source("vitals", 0.15, [v for v in VITALS if v["patient_id"] == pid], fail, log))
+        return {"demographics": demo.result(), "claims": claims.result(), "vitals": vitals.result()}
+
+    async def audited_with_timeout():
+        audit = []
+
+        async def write_audit():
+            await asyncio.sleep(0.1)
+            audit.append("audit written")
+
+        task = asyncio.ensure_future(write_audit())
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=0.02)
+        except TimeoutError:
+            pass  # the caller gave up ...
+        await task  # ... but the shielded write still finishes
+        return audit
+
+    data = asyncio.run(dashboard(101))
+    assert set(data) == {"demographics", "claims", "vitals"} and data["demographics"]["name"] == "Maria Lopez"
+    log = []
+    try:
+        asyncio.run(dashboard(101, fail="claims", log=log))
+        raise AssertionError
+    except* ConnectionError as eg:
+        print("TaskGroup raised:", eg.exceptions)
+    print(log)
+    assert "vitals cleaned up" in log and "demographics done" in log
+    audit = asyncio.run(audited_with_timeout())
+    assert audit == ["audit written"]
+
+
+@T.q(E, "Running blocking code in executors (mixing sync libraries)", """
+A legacy PDF generator is a **blocking** function (`time.sleep(0.2)`). Calling it directly inside a coroutine freezes
+the event loop: prove it by running a "heartbeat" coroutine that ticks every 0.05 s and counting ticks while 4 PDFs are
+generated (a) directly (almost no ticks) and (b) with `asyncio.to_thread` (ticks keep flowing and the PDFs run in
+parallel). Return both tick counts and durations.
+
+Acceptance checks:
+
+```python
+import asyncio
+r = asyncio.run(compare())
+assert r["direct"]["ticks"] <= 2 and r["direct"]["seconds"] >= 0.8
+assert r["threaded"]["ticks"] >= 3 and r["threaded"]["seconds"] < 0.5
+```""")
+def _():
+    import asyncio
+    import time
+
+    def make_pdf(pid):
+        time.sleep(0.2)  # blocking library call
+        return f"statement_{pid}.pdf"
+
+    async def heartbeat(ticks, stop):
+        while not stop.is_set():
+            await asyncio.sleep(0.05)
+            ticks.append(1)
+
+    async def run(mode):
+        ticks, stop = [], asyncio.Event()
+        hb = asyncio.create_task(heartbeat(ticks, stop))
+        await asyncio.sleep(0)  # let the heartbeat start
+        start = time.perf_counter()
+        if mode == "direct":
+            files = [make_pdf(p) for p in (101, 102, 103, 104)]  # blocks the loop
+        else:
+            files = await asyncio.gather(*(asyncio.to_thread(make_pdf, p) for p in (101, 102, 103, 104)))
+        seconds = time.perf_counter() - start
+        stop.set()
+        await hb
+        return {"ticks": len(ticks) - 1, "seconds": round(seconds, 2), "files": files}
+
+    async def compare():
+        return {"direct": await run("direct"), "threaded": await run("threaded")}
+
+    r = asyncio.run(compare())
+    print(r)
+    assert r["direct"]["ticks"] <= 2 and r["direct"]["seconds"] >= 0.8
+    assert r["threaded"]["ticks"] >= 3 and r["threaded"]["seconds"] < 0.5
+
+
+@T.q(E, "Streams (a tiny async TCP service and client)", """
+Write an async TCP "vitals gateway" with `asyncio.start_server`: each line a client sends is a JSON vital reading;
+the server validates it and replies one JSON line `{"ok": true, "flag": "HIGH"|"NORMAL"}` or `{"ok": false, "error":
+...}` for bad input, keeps per-connection counts, and handles many clients concurrently. Write a client with
+`asyncio.open_connection` that sends several readings and reads the replies. Run server and 3 clients in one
+`asyncio.run` (`demo()`, returning each client's replies) and shut the server down cleanly. Client 1 sends
+systolic 128 then 152, client 2 sends 165, client 3 sends `"n/a"`.
+
+Acceptance checks:
+
+```python
+import asyncio
+replies = asyncio.run(demo())
+assert replies[0] == [{"ok": True, "flag": "NORMAL"}, {"ok": True, "flag": "HIGH"}]
+assert replies[2][0]["ok"] is False and "systolic" in replies[2][0]["error"]
+assert len(replies) == 3
+```""")
+def _():
+    import asyncio
+    import json
+
+    async def handle(reader, writer):
+        count = 0
+        while line := await reader.readline():
+            count += 1
+            try:
+                v = json.loads(line)
+                s = int(v["systolic"])
+                reply = {"ok": True, "flag": "HIGH" if s >= 140 else "NORMAL"}
+            except (ValueError, KeyError, TypeError) as e:
+                reply = {"ok": False, "error": f"bad reading: {e!r} (need integer systolic)"}
+            writer.write((json.dumps(reply) + "\n").encode())
+            await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    async def client(port, readings):
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        replies = []
+        for r in readings:
+            writer.write((json.dumps(r) + "\n").encode())
+            await writer.drain()
+            replies.append(json.loads(await reader.readline()))
+        writer.close()
+        await writer.wait_closed()
+        return replies
+
+    async def demo():
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        async with server:
+            replies = await asyncio.gather(
+                client(port, [{"patient_id": 101, "systolic": 128}, {"patient_id": 102, "systolic": 152}]),
+                client(port, [{"patient_id": 106, "systolic": 165}]),
+                client(port, [{"patient_id": 105, "systolic": "n/a"}]))
+        return replies
+
+    replies = asyncio.run(demo())
+    print(replies)
+    assert replies[0] == [{"ok": True, "flag": "NORMAL"}, {"ok": True, "flag": "HIGH"}]
+    assert replies[2][0]["ok"] is False and "systolic" in replies[2][0]["error"]
+    assert len(replies) == 3

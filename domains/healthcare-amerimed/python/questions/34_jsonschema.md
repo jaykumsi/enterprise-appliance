@@ -265,3 +265,119 @@ a `default` (the documented "extending validators" recipe), then validate an enc
 
 Detect breaking changes between two schema versions: a field newly required, a removed property, a narrowed enum or a changed type is
 breaking; a new optional property is not. Compare v1 and v2 of a claim schema.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### JSCH-E01 · Conditional schemas (if/then/else, dependentRequired, oneOf)
+
+Write one Draft 2020-12 schema for a claim where: `status` is `Paid`, `Denied` or `Pending`; **if** status is `Paid`
+**then** `paid` must be > 0 and `paid_date` is required; **if** status is `Denied` then `denial_code` is required and
+`paid` must be exactly 0;
+`dependentRequired`: if `appeal_id` is present then `appeal_date` is required; `payer` is `oneOf` a known payer name
+or an object `{"name": ..., "plan_id": ...}`. Return the sorted list of failing JSON paths + keywords for each test
+document.
+
+Acceptance checks:
+
+```python
+ok = {"claim_id": "C-5001", "payer": "Medicare", "billed": 180.0, "paid": 144.0, "status": "Paid", "paid_date": "2024-02-01"}
+assert errors_of(ok) == []
+assert errors_of({k: v for k, v in ok.items() if k != "paid_date"}) == [("$", "required")]
+assert errors_of({**ok, "status": "Denied"}) == [("$", "required"), ("$.paid", "const")]
+assert errors_of({**ok, "appeal_id": "A1"}) == [("$", "dependentRequired")]
+assert errors_of({**ok, "payer": {"name": "Aetna", "plan_id": "PPO-1"}}) == []
+assert errors_of({**ok, "payer": "Humana"}) == [("$.payer", "oneOf")]
+```
+
+### JSCH-E02 · $ref and $defs (a reusable schema registry)
+
+Split the patient schema into separate documents that reference each other by URI: `https://amerimed.example/address`,
+`https://amerimed.example/contact` and `https://amerimed.example/patient` (which `$ref`s the other two and uses
+`$defs` for a local `isoDate`). Load them into a `referencing.Registry` and validate PATIENTS documents with a nested
+address. Show that a broken reference raises `referencing.exceptions.Unresolvable` (wrapped by jsonschema).
+
+Acceptance checks:
+
+```python
+v = patient_validator()
+doc = {"patient_id": 101, "name": "Maria Lopez", "dob": "1984-03-12",
+       "address": {"state": "TX", "zip": "78701"}, "contact": {"phone": "512-555-0101", "email": None}}
+assert list(v.iter_errors(doc)) == []
+bad = {**doc, "dob": "12/03/1984", "address": {"state": "Texas"}, "contact": {"phone": "5551234"}}
+assert sorted(e.json_path for e in v.iter_errors(bad)) == ["$.address", "$.address.state", "$.contact.phone", "$.dob"]
+```
+
+### JSCH-E03 · Custom validation (custom keywords and format checkers)
+
+Extend jsonschema with: a **format checker** for `"npi"` (10-digit US National Provider Identifier with a valid Luhn
+check digit using the `80840` prefix rule) and `"icd10"`; and a **custom keyword**
+`"dateOrder": ["admit", "discharge"]` for objects, meaning the second date field must not be before the first. Build the validator with `jsonschema.validators.extend` and validate encounters.
+
+Acceptance checks:
+
+```python
+v = encounter_validator()
+good = {"npi": "1234567893", "dx": "E11.9", "admit": "2024-02-11", "discharge": "2024-02-14"}
+assert list(v.iter_errors(good)) == []
+bad = {"npi": "1234567890", "dx": "XYZ", "admit": "2024-02-14", "discharge": "2024-02-11"}
+assert sorted(e.validator for e in v.iter_errors(bad)) == ["dateOrder", "format", "format"]
+assert is_valid_npi("1245319599") and not is_valid_npi("124531959")
+```
+
+### JSCH-E04 · Validator classes and iter_errors (human-friendly error reports)
+
+Raw jsonschema messages are hard for clinic staff. Write `friendly_errors(validator, doc)` that walks
+`iter_errors`, descends into `oneOf`/`anyOf` failures via `error.context` and picks the **best match**
+(`jsonschema.exceptions.best_match` for the summary), and turns each leaf error into a sentence using a small
+message table keyed by `error.validator` (`required`, `type`, `enum`, `minimum`, `maxLength`, `pattern`), falling back
+to the raw message. Paths use dotted field names (`encounters[1].charge`). Test it with this schema:
+
+```python
+SCHEMA = {"type": "object", "required": ["patient_id", "name"],
+          "properties": {
+              "patient_id": {"type": "integer"},
+              "name": {"type": "string", "minLength": 1},
+              "encounters": {"type": "array", "items": {
+                  "type": "object", "required": ["charge", "type"],
+                  "properties": {"charge": {"type": "number", "minimum": 0},
+                                 "type": {"enum": ["Emergency", "Inpatient", "Outpatient"]}}}}}}
+```
+
+Acceptance checks:
+
+```python
+from jsonschema import Draft202012Validator
+doc = {"patient_id": "101", "name": "", "encounters": [{"charge": 180.0, "type": "Outpatient"},
+                                                       {"charge": -5, "type": "Walk-in"}]}
+msgs = friendly_errors(Draft202012Validator(SCHEMA), doc)
+assert msgs == ["encounters[1].charge must be at least 0 (got -5).",
+                "encounters[1].type must be one of Emergency, Inpatient, Outpatient (got 'Walk-in').",
+                "name must not be empty.",
+                "patient_id must be a whole number (got '101')."]
+assert best_summary(Draft202012Validator(SCHEMA), doc).startswith("patient_id")
+```
+
+### JSCH-E05 · Writing JSON Schemas (generating a schema from data)
+
+Write `infer_schema(records)` that generates a Draft 2020-12 schema from sample data such as PATIENTS: field types
+(`integer`, `number`, `string`, `boolean`, with `"null"` added when a field is sometimes `None`), `required` = fields
+present and non-null in every record, `enum` for string fields with at most 5 distinct values that repeat, and a
+`pattern` for strings that all look like ISO dates. Then validate PATIENTS against the inferred schema (must pass) and a
+mutated record (must fail).
+
+Acceptance checks:
+
+```python
+from jsonschema import Draft202012Validator
+from amerimed import PATIENTS
+s = infer_schema(PATIENTS)
+assert s["properties"]["email"]["type"] == ["string", "null"] and "email" not in s["required"]
+assert s["properties"]["region"]["enum"] == ["North", "South", "West"]
+assert s["properties"]["dob"]["pattern"] == "^\\d{4}-\\d{2}-\\d{2}$"
+assert s["properties"]["patient_id"]["type"] == "integer" and "name" in s["required"]
+v = Draft202012Validator(s)
+assert all(v.is_valid(p) for p in PATIENTS)
+assert not v.is_valid({**PATIENTS[0], "region": "East"})
+```

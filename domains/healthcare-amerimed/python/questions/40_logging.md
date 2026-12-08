@@ -217,3 +217,99 @@ templates (numbers replaced by `#`), and the first and last error.
 
 Log exceptions with useful context: catch an error inside a claims loop, log `exc_info=True` with `extra` fields (claim id, payer) and `stack_info`
 off, continue processing, and finally print how many failed. Show the traceback's last line for one failure.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### LOG-E01 · Formatters (structured JSON logs with context)
+
+Write a `JsonFormatter(logging.Formatter)` that outputs one JSON object per line with `ts` (UTC ISO with `Z`),
+`level`, `logger`, `msg` (after `%` formatting), any **extra** fields passed with `extra={...}`, and `exc` (the
+formatted traceback) when `exc_info` is set. Add a `logging.Filter` that injects a `request_id` from a
+`contextvars.ContextVar`, so every line in one request carries the same id without passing it around. `run_demo()` sets request id
+`req-42`, logs `info("claim %s submitted", "C-5001", extra={"payer": "Medicare"})`, a DEBUG line (filtered out at
+INFO) and a warning, then switches to `req-43` and calls `log.exception(...)` inside an `except ZeroDivisionError`.
+It returns the parsed JSON lines.
+
+Acceptance checks:
+
+```python
+lines = run_demo()
+assert lines[0]["msg"] == "claim C-5001 submitted" and lines[0]["payer"] == "Medicare" and lines[0]["request_id"] == "req-42"
+assert lines[0]["ts"].endswith("Z") and lines[0]["level"] == "INFO" and lines[0]["logger"] == "amerimed.billing"
+assert lines[2]["level"] == "ERROR" and "ZeroDivisionError" in lines[2]["exc"] and lines[2]["request_id"] == "req-43"
+```
+
+### LOG-E02 · Handlers (PHI redaction filter on every handler)
+
+Logs must never contain patient phone numbers, emails or MRNs. Write a `RedactPHI(logging.Filter)` that redacts the
+**final** message: scrubbing `record.msg` and `record.args` separately misses `"MRN: %(mrn)s"` (the pattern only
+appears after formatting), so merge them with `record.getMessage()`, scrub the result, store it in `record.msg` and set
+`record.args = None`. Attach it to the **root logger's handlers** (not the logger), so records from child loggers that
+propagate are also redacted. Prove that a child logger's message, args and an f-string all come out clean.
+
+Acceptance checks:
+
+```python
+out = demo()
+assert "512-555-0101" not in out and "maria.lopez@example.com" not in out and "884421" not in out
+assert out.count("[PHONE]") == 2 and out.count("[EMAIL]") == 1 and "MRN [REDACTED]" in out
+assert "patient 101 called" in out
+```
+
+### LOG-E03 · Configuration (dictConfig for a whole application)
+
+Configure AmeriMed's logging with **one** `logging.config.dictConfig` dict: a console handler at INFO with a short
+format, a `RotatingFileHandler` (`app.log`, 1 KB, 3 backups) at DEBUG with a detailed format, a separate
+`errors.log` that only receives ERROR and above, logger `amerimed` at INFO (propagating), `amerimed.billing` at DEBUG and `urllib3` silenced at WARNING,
+`disable_existing_loggers: False` and `propagate` set **explicitly** (dictConfig leaves it unchanged when omitted,
+so code that ran earlier could have turned it off). Log enough to force rotation and check the files: `run_workload()` logs 60 DEBUG
+lines from `amerimed.billing`, one ERROR from the same logger and one INFO from `urllib3`.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+setup_logging()
+run_workload()
+assert sorted(p.name for p in Path(".").glob("app.log*")) == ["app.log", "app.log.1", "app.log.2", "app.log.3"]
+assert Path("errors.log").read_text().count("ERROR") == 1
+assert "urllib3" not in "".join(p.read_text() for p in Path(".").glob("app.log*"))
+```
+
+### LOG-E04 · Good practices (non-blocking logging with QueueHandler)
+
+Writing logs to a slow destination blocks request threads. Set up a `QueueHandler` on the logger and a
+`QueueListener` that forwards to a deliberately **slow** handler (sleeps 5 ms per record). Log 100 records from 4
+threads, measure how long the logging calls take in the threads vs. the total time to flush, and prove that no record
+is lost or reordered within a thread.
+
+Acceptance checks:
+
+```python
+r = queue_logging_demo()
+assert r["received"] == 400 and r["in_order_per_thread"]
+assert r["thread_seconds"] < r["flush_seconds"] / 5
+```
+
+### LOG-E05 · Logging to email (rate-limited alerts)
+
+`SMTPHandler` sends one email per record, which floods inboxes during an outage. Write a `BufferedAlertHandler`
+(subclass `logging.handlers.BufferingHandler`) that collects ERROR records and sends **one** summary message when the
+buffer is full or on `flush()`/`close()`, with a cool-down: no more than one email per `cooldown` seconds (extra
+records stay buffered). Inject the send function and the clock so it can be tested without a mail server.
+
+Acceptance checks:
+
+```python
+sent, now = [], [0.0]
+h = BufferedAlertHandler(capacity=3, cooldown=60, send=lambda subject, body: sent.append((subject, body)), clock=lambda: now[0])
+log = make_logger(h)
+for i in range(3): log.error("payer API down (%d)", i)       # buffer full -> 1 email
+for i in range(3): log.error("still down (%d)", i)            # full again but inside cool-down -> no email
+assert len(sent) == 1 and sent[0][0] == "[AmeriMed] 3 errors" and "payer API down (2)" in sent[0][1]
+now[0] = 61; h.flush()
+assert len(sent) == 2 and sent[1][0] == "[AmeriMed] 3 errors"
+h.close(); assert len(sent) == 2
+```

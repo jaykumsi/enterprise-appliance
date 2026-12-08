@@ -214,3 +214,107 @@ ASCII with `unicodedata.normalize("NFKD")` and `encode("ascii", "ignore")`.
 
 Print a vitals card for every patient in `VITALS`, flagging values: systolic >= 140 -> `HIGH`, heart_rate > 100 -> `TACHY`,
 temp >= 100.4 -> `FEVER`, None -> `n/a`. Align columns and show flags at the end of the row.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### PRINT-E01 · Printing variables and numerics
+
+Write `print_table(rows, columns, file)` that prints a fixed-width text table: each column is as wide as its longest
+value or header, text is left-aligned, numbers are right-aligned with 2 decimals for floats and thousands separators,
+`None` prints as `-`, and a dashed rule sits under the header. Columns are separated by two spaces and lines have no
+trailing spaces. Print the encounter id, type and charge of all ENCOUNTERS into an `io.StringIO`.
+
+Acceptance checks:
+
+```python
+import io
+from amerimed import ENCOUNTERS
+buf = io.StringIO()
+print_table(ENCOUNTERS, ["encounter_id", "type", "charge"], buf)
+lines = buf.getvalue().splitlines()
+assert lines[0] == "encounter_id  type          charge"
+assert lines[1] == "------------  ----------  --------"
+assert lines[3] == "        1002  Inpatient   5,400.00"
+assert lines[-1] == "        1010  Outpatient         -"
+assert len(lines) == 12 and all(not l.endswith(" ") for l in lines)
+```
+
+### PRINT-E02 · ASCII and Unicode
+
+Print the provider -> patient tree below using box-drawing characters (`├── `, `└── `, `│   `). Build it from
+ENCOUNTERS and PROVIDERS: providers sorted by id, under each the distinct patient names it saw (sorted), and under each
+patient the encounter dates. Write `render_tree(tree)` for any nested dict whose leaves are lists, returning the text.
+Also return an ASCII-safe copy where non-ASCII characters are replaced (`str.encode(..., "replace")`).
+
+Acceptance checks:
+
+```python
+text, safe = render_tree(build_tree())
+lines = text.splitlines()
+assert lines[0] == "AmeriMed Healthcare"
+assert lines[1] == "├── Dr. Priya Nair"
+assert lines[2] == "│   ├── David Wilson"
+assert lines[3] == "│   │   └── 2024-03-01"
+assert lines[-1] == "        └── 2024-02-11"
+assert safe.splitlines()[1] == "??? Dr. Priya Nair"
+assert len(lines) == 1 + 4 + 10 + 10
+```
+
+### PRINT-E03 · C-style % formatting and str.format
+
+Claim letters are produced from a template stored in the database, so the format string is **data**. Write
+`render(template, **values)` that supports `str.format` fields with format specs (`{paid:,.2f}`), and raises a
+`KeyError` naming *all* missing fields at once (not just the first). Then write `render_percent(template, values)` doing
+the same for a C-style template with named fields (`%(name)s`). Produce the letter for claim C-5002.
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS
+t = "Claim {claim_id}: billed ${billed:,.2f}, paid ${paid:,.2f} ({rate:.0%})."
+c = CLAIMS[1]
+assert render(t, **c, rate=c["paid"] / c["billed"]) == "Claim C-5002: billed $5,400.00, paid $4,860.00 (90%)."
+try:
+    render("{a} {b} {c}", a=1); raise AssertionError
+except KeyError as e:
+    assert "b" in str(e) and "c" in str(e)
+assert render_percent("%(payer)s: %(paid)08.2f", c) == "Aetna: 04860.00"
+```
+
+### PRINT-E04 · Basic print variations (sep, end, file)
+
+Write `progress(done, total, width=20, file=sys.stdout)` that prints a one-line progress bar like
+`[########------------]  40% (4/10)` **without** a newline, starting with a carriage return (`\r`) so the next call
+overwrites it, and prints the final newline only when `done == total`. Use only `print` with `end`, `sep`, `file`
+and `flush=True`. Drive it over the 10 ENCOUNTERS into an `io.StringIO` and check what was written.
+
+Acceptance checks:
+
+```python
+import io
+buf = io.StringIO()
+for i in range(1, 11):
+    progress(i, 10, file=buf)
+out = buf.getvalue()
+assert out.count("\r") == 10 and out.endswith("[####################] 100% (10/10)\n")
+assert "\r[########------------]  40% (4/10)\r" in out
+assert out.count("\n") == 1
+```
+
+### PRINT-E05 · Printing variables and numerics
+
+Write `fmt_value(v)` used by every AmeriMed report: `None` -> `"n/a"`; `bool` -> `"Yes"`/`"No"`; ints with thousands
+separators; floats with 2 decimals and separators, negatives in accounting style `(1,234.50)`; very large floats
+(>= 1 million) as `1.2M`; and anything else via `str`. Then print one CLAIMS row as `field: value` lines aligned on
+the colon with `str.rjust`/`ljust`.
+
+Acceptance checks:
+
+```python
+assert fmt_value(None) == "n/a" and fmt_value(True) == "Yes" and fmt_value(0) == "0"
+assert fmt_value(12345) == "12,345" and fmt_value(-1234.5) == "(1,234.50)"
+assert fmt_value(1250.5) == "1,250.50" and fmt_value(2_345_678.0) == "2.3M"
+assert fmt_value(0.0) == "0.00" and fmt_value("Paid") == "Paid"
+```

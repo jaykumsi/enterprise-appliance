@@ -225,3 +225,131 @@ refused and transient errors through a scripted fake server).
 
 Show why user input must not go into headers unchecked: a subject like `"Hi\nBcc: everyone@example.com"`. Demonstrate that `EmailMessage` rejects
 header values containing newlines, and write a sanitiser that collapses whitespace for display names/subjects.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### MAIL-E01 · Sending with smtplib (one connection, partial failures)
+
+Write `send_batch(messages, host, port, user, password)` that opens **one** SMTP connection (`with smtplib.SMTP(...)`),
+logs in, sends every `EmailMessage`, and returns a report: `sent` (message ids), `partially_refused`
+(`{message_id: [addresses]}` from the dict that `send_message` returns when **some** recipients fail) and `failed`
+(`{message_id: reason}` when **all** recipients are refused, `SMTPRecipientsRefused`). A wrong password must raise
+`smtplib.SMTPAuthenticationError` before anything is sent. Test against the local fake server `_fake_smtp_server()` from the helpers section, with a small
+`make_msg(message_id, recipients)` function that builds the messages.
+
+Acceptance checks:
+
+```python
+import smtplib
+host, port, inbox, stop = _fake_smtp_server()
+msgs = [make_msg("m1", ["maria.lopez@example.com"]), make_msg("m2", ["jcarter@example.com", "ghost@invalid.example"]),
+        make_msg("m3", ["nobody@invalid.example"])]
+r = send_batch(msgs, host, port, "clinic", "s3cret")
+assert r["sent"] == ["m1", "m2"] and r["partially_refused"] == {"m2": ["ghost@invalid.example"]}
+assert list(r["failed"]) == ["m3"] and len(inbox) == 2 and inbox[1]["to"] == ["jcarter@example.com"]
+try:
+    send_batch(msgs, host, port, "clinic", "wrong"); raise AssertionError
+except smtplib.SMTPAuthenticationError:
+    pass
+stop()
+```
+
+### MAIL-E02 · HTML emails with attachments (MIME structure)
+
+Build a statement email with the exact MIME tree below using `EmailMessage` (`set_content`, `add_alternative`,
+`add_related`, `add_attachment`): a plain-text body, an HTML alternative that shows the AmeriMed logo **inline** via a
+`cid:` reference, and a CSV of the patient's claims as an attachment. Walk the message to prove the structure, check
+the `Content-ID` matches the HTML reference, and that the CSV decodes back to the same rows.
+
+```text
+multipart/mixed
+├── multipart/alternative
+│   ├── text/plain
+│   └── multipart/related
+│       ├── text/html
+│       └── image/png   (inline, Content-ID)
+└── text/csv            (attachment: claims_101.csv)
+```
+
+Acceptance checks:
+
+```python
+msg = build_statement(101)
+assert [p.get_content_type() for p in msg.walk()] == ["multipart/mixed", "multipart/alternative", "text/plain",
+    "multipart/related", "text/html", "image/png", "text/csv"]
+html = msg.get_body(("html",)).get_content(); logo = next(p for p in msg.walk() if p.get_content_type() == "image/png")
+assert f'cid:{logo["Content-ID"][1:-1]}' in html
+att = next(msg.iter_attachments())
+assert att.get_filename() == "claims_101.csv" and att.get_content().splitlines()[1].startswith("C-5001,")
+```
+
+### MAIL-E03 · Reading messages back (parsing .eml files)
+
+Patients reply to statements and the replies are saved as `.eml` files. Write `read_reply(path)` with
+`email.parser.BytesParser(policy=email.policy.default)` that returns: the sender's address (from `From`, display name
+removed), the decoded subject (it may be RFC 2047 encoded, e.g. accents), the **plain-text** body (prefer
+`text/plain`; if only HTML exists, strip the tags), the claim ids mentioned (`C-\d{4}`), and saves every attachment into a
+folder with a **sanitised** file name (no path separators). Generate the sample `.eml` files from your code.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+make_samples()
+r = read_reply("reply1.eml")
+assert r["from"] == "maria.lopez@example.com" and r["subject"] == "Re: Relevé C-5001 / C-5004"
+assert r["claims"] == ["C-5001", "C-5004"] and r["body"].startswith("Hola, I paid")
+assert r["saved"] == ["receipt.pdf"] and Path("attachments/receipt.pdf").read_bytes().startswith(b"%PDF")
+r2 = read_reply("reply2.eml")
+assert r2["body"] == "Please call me about claim C-5003." and r2["saved"] == ["etc_passwd"]
+```
+
+### MAIL-E04 · Building plain-text emails (personalisation and header injection)
+
+Write `reminder(patient, appointment)` that builds a personalised reminder for every PATIENT with an email. It must:
+use a `string.Template` body (`$name`, `$when`, `$clinic`) with `safe_substitute`; format the display name properly
+with `email.headerregistry.Address` so names with commas or accents are quoted/encoded; and **refuse** any header value
+containing a newline (header injection, e.g. a name like `"Eve\r\nBcc: all@x.com"`), raising `ValueError`. Show that
+`email.policy.default` already blocks it and that your check gives a clearer message.
+
+Acceptance checks:
+
+```python
+from amerimed import PATIENTS
+msgs = [reminder(p, "2024-04-02 10:00") for p in PATIENTS if p["email"]]
+assert len(msgs) == 7 and msgs[0]["To"] == "Maria Lopez <maria.lopez@example.com>"
+assert "Dear Maria Lopez," in msgs[0].get_content()
+odd = reminder({"name": "Chen, Robert", "email": "rchen@example.com"}, "2024-04-02 10:00")
+assert odd["To"] == '"Chen, Robert" <rchen@example.com>'
+try:
+    reminder({"name": "Eve\r\nBcc: all@x.com", "email": "eve@example.com"}, "x"); raise AssertionError
+except ValueError as e:
+    assert "newline" in str(e)
+```
+
+### MAIL-E05 · Sending reliably (an outbox with retries and a dead-letter list)
+
+Write an `Outbox` that stores pending emails as files (`outbox/*.eml`, so nothing is lost if the process dies) and a
+`deliver(host, port, user, password)` method that sends each one: on success the file is deleted; on a **temporary**
+error (4xx, e.g. `451`) the message stays for the next run with an attempt counter in a sidecar JSON; on a
+**permanent** error (5xx) or after 3 attempts it moves to `dead/`. Run `deliver` twice against the fake server
+(where `busy...` addresses fail once with 451 and `@invalid.example` fails with 550). `simple_msg(to)` builds a
+one-line statement notice.
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+host, port, inbox, stop = _fake_smtp_server()
+box = Outbox("outbox")
+for to in ("maria.lopez@example.com", "busy.desk@example.com", "ghost@invalid.example"):
+    box.add(simple_msg(to))
+first = box.deliver(host, port, "clinic", "s3cret")
+assert first == {"sent": 1, "retry": 1, "dead": 1}
+second = box.deliver(host, port, "clinic", "s3cret")
+assert second == {"sent": 1, "retry": 0, "dead": 0}
+assert len(inbox) == 2 and len(list(Path("outbox").glob("*.eml"))) == 0 and len(list(Path("dead").glob("*.eml"))) == 1
+stop()
+```

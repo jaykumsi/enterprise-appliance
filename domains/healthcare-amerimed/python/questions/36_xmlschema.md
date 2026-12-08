@@ -256,3 +256,132 @@ Use type derivation: a base complexType `EncounterType` (id, date) and two exten
 
 Load schemas only from trusted local paths: `xmlschema` can fetch remote schema imports. Show how to restrict it with
 `allow="local"` (or `"sandbox"`) and that a schema importing a remote URL is refused.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### XSD-E01 · Identity constraints (xs:key, xs:keyref and xs:unique)
+
+Write an XSD for a `<hospital>` document with `<patients>` and `<encounters>` where: every patient `id` is unique
+(`xs:key`), every encounter's `patient` attribute must refer to an existing patient (`xs:keyref`), and encounter ids
+are unique (`xs:unique`). Validate a good document and one with a duplicate patient, a dangling reference and a
+duplicate encounter id. Return `(problem, constraint_name, value)` tuples parsed from the error reasons, in the
+order xmlschema reports them.
+
+Acceptance checks:
+
+```python
+import xmlschema
+from amerimed import PATIENTS, ENCOUNTERS
+schema = xmlschema.XMLSchema(HOSPITAL_XSD)
+assert schema.is_valid(build_doc(PATIENTS[:3], ENCOUNTERS[:3]))
+bad = build_doc(PATIENTS[:3] + PATIENTS[:1],
+                ENCOUNTERS[:3] + [dict(ENCOUNTERS[0], encounter_id=1100, patient_id=999), ENCOUNTERS[1]])
+assert constraint_errors(schema, bad) == [("duplicate", "patientKey", "101"), ("duplicate", "encounterId", "1002"),
+                                          ("missing", "patientKey", "999")]
+```
+
+### XSD-E02 · XSD 1.1 assertions (cross-field rules)
+
+XSD 1.0 cannot compare two fields, but XSD 1.1 can with `xs:assert`. Write an XSD 1.1 schema for `<claim>` (with
+child elements `billed`, `paid`, `status`, optional `denialCode`) asserting: `paid le billed`; if `status = 'Denied'`
+then `paid = 0` and `denialCode` exists; `status` is an enumeration. Validate with `xmlschema.XMLSchema11` every
+CLAIMS row (converted to XML) plus two bad claims, and report which claim ids fail.
+
+Acceptance checks:
+
+```python
+import xmlschema
+from amerimed import CLAIMS
+schema = xmlschema.XMLSchema11(CLAIM_XSD)
+bad = [dict(CLAIMS[0], claim_id="C-9001", paid=999.0), dict(CLAIMS[2], claim_id="C-9002", paid=10.0)]
+assert failing(schema, CLAIMS + bad) == ["C-5003", "C-5008", "C-9001", "C-9002"]
+assert failing(schema, [dict(c, denialCode="CO-97") if c["status"] == "Denied" else c for c in CLAIMS]) == []
+```
+
+### XSD-E03 · Decoding XML to dicts (lax mode and round-trip encoding)
+
+Use `schema.decode(xml, validation="lax")` to get **both** the data and the errors from a partly invalid feed of
+encounters, keep only the valid encounters, and convert XSD types properly (`xs:date` -> `str` by default, decimal ->
+`Decimal`; pass `decimal_type=float`). Then rebuild an XML document from the cleaned dict with `schema.encode` and prove
+it is valid. Use the schema and data below.
+
+```python
+ENC_XSD = '''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="encounters"><xs:complexType><xs:sequence>
+    <xs:element name="encounter" maxOccurs="unbounded"><xs:complexType><xs:sequence>
+      <xs:element name="date" type="xs:date"/>
+      <xs:element name="charge" type="xs:decimal" minOccurs="0"/>
+    </xs:sequence><xs:attribute name="id" type="xs:int" use="required"/></xs:complexType></xs:element>
+  </xs:sequence></xs:complexType></xs:element>
+</xs:schema>'''
+```
+
+The feed contains ENCOUNTERS 1001-1004 (charge omitted when `None`) plus `<encounter id="x9">` with date `2024-02-30`.
+
+Acceptance checks:
+
+```python
+import xmlschema
+schema = xmlschema.XMLSchema(ENC_XSD)
+data, errors = decode_lax(schema, feed)
+assert len(errors) == 2
+good = clean(data)
+assert [e["@id"] for e in good["encounter"]] == [1001, 1002, 1003, 1004]
+assert good["encounter"][2]["charge"] == 1250.5
+assert schema.is_valid(schema.encode(good))
+```
+
+### XSD-E04 · Validating with XMLSchema (error report with line numbers)
+
+Write `xml_report(schema, path)` that validates a **file** and returns a list of
+`"line N: /path/to/element: reason"` strings so staff can find each error in an editor. Without `lxml`, xmlschema
+errors carry no line numbers, so build your own index of element path -> line with `xml.parsers.expat`
+(`CurrentLineNumber` in the start-element handler) and match it to `error.path` (ignore `[1]` indexes when comparing).
+
+Test file `patients.xml`: `<patients>` on line 1, then PATIENTS 101-105 with each patient on five lines
+(`<patient id=...>`, `<name>`, `<dob>`, `<state>`, `</patient>`), where patient 3 has dob `25/07/1992`, patient 4 has
+state `ca` and patient 5 has id `abc`. Use this schema:
+
+```python
+PAT_XSD = '''<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="patients"><xs:complexType><xs:sequence>
+    <xs:element name="patient" maxOccurs="unbounded"><xs:complexType><xs:sequence>
+      <xs:element name="name" type="xs:string"/>
+      <xs:element name="dob" type="xs:date"/>
+      <xs:element name="state"><xs:simpleType><xs:restriction base="xs:string">
+        <xs:pattern value="[A-Z]{2}"/></xs:restriction></xs:simpleType></xs:element>
+    </xs:sequence><xs:attribute name="id" type="xs:int" use="required"/></xs:complexType></xs:element>
+  </xs:sequence></xs:complexType></xs:element>
+</xs:schema>'''
+```
+
+Acceptance checks:
+
+```python
+import xmlschema
+report = xml_report(xmlschema.XMLSchema(PAT_XSD), "patients.xml")
+assert [r.split(":")[0] for r in report] == ["line 14", "line 20", "line 22"]
+assert "/patients/patient[3]/dob" in report[0] and "/patients/patient[4]/state" in report[1]
+```
+
+### XSD-E05 · Schema composition (xs:import with namespaces)
+
+Large schemas are split across files. Create `common.xsd` (target namespace `https://amerimed.example/common`,
+defining reusable simple types `StateCode` and `Money`) and `claims.xsd` (target namespace
+`https://amerimed.example/claims`) that `xs:import`s it and uses `c:Money` for `billed`/`paid`. Load `claims.xsd` from
+disk (so the relative `schemaLocation` resolves), validate a namespaced claims document and show that a negative amount
+fails because of the Money type's `minInclusive` restriction (the reason says "greater or equal than").
+
+Acceptance checks:
+
+```python
+import xmlschema
+from amerimed import CLAIMS
+schema = xmlschema.XMLSchema("claims.xsd")
+assert schema.is_valid(claims_doc(CLAIMS[:3]))
+errors = list(schema.iter_errors(claims_doc([dict(CLAIMS[0], paid=-1)])))
+assert len(errors) == 1 and "greater or equal" in errors[0].reason
+assert "https://amerimed.example/common" in schema.maps.namespaces
+```

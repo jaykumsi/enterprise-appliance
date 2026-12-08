@@ -1253,7 +1253,7 @@ print(functional(ENCOUNTERS))
 Output:
 
 ```text
-{'Outpatient': 215.0, 'Inpatient': 7150.0, 'Emergency': 1443.5}
+{'Outpatient': 215.0, 'Emergency': 1443.5, 'Inpatient': 7150.0}
 ```
 
 ### OOPFP-A12 · Dependency injection
@@ -1433,4 +1433,385 @@ Output:
 
 ```text
 results equal; seconds for 3 runs (varies by machine): ['functional', 'imperative', 'oop']
+```
+
+## Expert
+
+### OOPFP-E01 · Same problem, two styles (billing engine)
+
+Implement the same claim-payment calculation twice and prove both give identical results:
+(a) **OOP**: a `BillingEngine` with registered rule objects, each having `applies(claim)` and `apply(amount, claim)`;
+(b) **functional**: a pure `calculate(claim, rules)` where rules are `(predicate, transform)` function pairs combined
+with `functools.reduce`. Rules: Medicare pays 80%; Aetna pays 90%; Cigna and Medicaid pay 85%; Denied claims pay 0;
+anything billed over 5,000 has a 2% processing fee taken off **after** the payer rate. Round to cents at the end.
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS
+oop = {c["claim_id"]: BillingEngine.default().calculate(c) for c in CLAIMS}
+fp = {c["claim_id"]: calculate(c, RULES) for c in CLAIMS}
+assert oop == fp
+assert oop["C-5001"] == 144.0 and oop["C-5003"] == 0.0 and oop["C-5002"] == 4762.8 and oop["C-5005"] == 7413.7
+```
+
+```python
+from functools import reduce
+from amerimed import CLAIMS
+
+RATES = {"Medicare": 0.80, "Aetna": 0.90, "Cigna": 0.85, "Medicaid": 0.85}
+
+# (a) OOP: rules are objects with state-free behaviour, the engine owns the list
+class RateRule:
+    def applies(self, claim):
+        return claim["payer"] in RATES
+
+    def apply(self, amount, claim):
+        return amount * RATES[claim["payer"]]
+
+class DeniedRule:
+    def applies(self, claim):
+        return claim["status"] == "Denied"
+
+    def apply(self, amount, claim):
+        return 0.0
+
+class LargeClaimFee:
+    def applies(self, claim):
+        return claim["billed"] > 5000
+
+    def apply(self, amount, claim):
+        return amount * 0.98
+
+class BillingEngine:
+    def __init__(self):
+        self.rules = []
+
+    def register(self, rule):
+        self.rules.append(rule)
+        return self
+
+    @classmethod
+    def default(cls):
+        return cls().register(RateRule()).register(DeniedRule()).register(LargeClaimFee())
+
+    def calculate(self, claim):
+        amount = claim["billed"]
+        for rule in self.rules:
+            if rule.applies(claim):
+                amount = rule.apply(amount, claim)
+        return round(amount, 2)
+
+# (b) functional: data in, data out
+RULES = [
+    (lambda c: c["payer"] in RATES, lambda amt, c: amt * RATES[c["payer"]]),
+    (lambda c: c["status"] == "Denied", lambda amt, c: 0.0),
+    (lambda c: c["billed"] > 5000, lambda amt, c: amt * 0.98),
+]
+
+def calculate(claim, rules):
+    return round(reduce(lambda amt, rule: rule[1](amt, claim) if rule[0](claim) else amt, rules, claim["billed"]), 2)
+
+oop = {c["claim_id"]: BillingEngine.default().calculate(c) for c in CLAIMS}
+fp = {c["claim_id"]: calculate(c, RULES) for c in CLAIMS}
+print(oop)
+assert oop == fp
+assert oop["C-5001"] == 144.0 and oop["C-5003"] == 0.0 and oop["C-5002"] == 4762.8 and oop["C-5005"] == 7413.7
+```
+
+Output:
+
+```text
+{'C-5001': 144.0, 'C-5002': 4762.8, 'C-5003': 0.0, 'C-5004': 256.0, 'C-5005': 7413.7, 'C-5006': 135.0, 'C-5007': 1680.0, 'C-5008': 0.0}
+```
+
+### OOPFP-E02 · Immutability (frozen dataclasses and replace)
+
+Rewrite an encounter update flow without mutation: `Encounter` is a `@dataclass(frozen=True)`. Write pure functions
+`close(enc, charge)`, `reassign(enc, provider_id)` and `apply_all(enc, *steps)` that return **new** objects using
+`dataclasses.replace`. Show that the original is unchanged, that frozen instances are hashable and usable as set
+members, and that attempting `enc.status = "Closed"` raises `dataclasses.FrozenInstanceError`.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+e = Encounter(**ENCOUNTERS[7])                     # 1008, Open
+done = apply_all(e, lambda x: reassign(x, 3), lambda x: close(x, 250.0))
+assert (done.status, done.provider_id, done.charge) == ("Closed", 3, 250.0)
+assert (e.status, e.provider_id, e.charge) == ("Open", 2, 210.0)
+assert len({e, Encounter(**ENCOUNTERS[7]), done}) == 2
+try:
+    e.status = "Closed"; raise AssertionError
+except dataclasses.FrozenInstanceError:
+    pass
+try:
+    close(done, 10.0); raise AssertionError
+except ValueError:
+    pass
+```
+
+```python
+import dataclasses
+from dataclasses import dataclass, replace
+from functools import reduce
+from amerimed import ENCOUNTERS
+
+@dataclass(frozen=True)
+class Encounter:
+    encounter_id: int
+    patient_id: int
+    provider_id: int
+    date: str
+    type: str
+    status: str
+    charge: float | None
+
+def close(enc, charge):
+    if enc.status == "Closed":
+        raise ValueError(f"{enc.encounter_id} is already closed")
+    return replace(enc, status="Closed", charge=charge)
+
+def reassign(enc, provider_id):
+    return replace(enc, provider_id=provider_id)
+
+def apply_all(enc, *steps):
+    return reduce(lambda acc, step: step(acc), steps, enc)
+
+e = Encounter(**ENCOUNTERS[7])
+done = apply_all(e, lambda x: reassign(x, 3), lambda x: close(x, 250.0))
+assert (done.status, done.provider_id, done.charge) == ("Closed", 3, 250.0)
+assert (e.status, e.provider_id, e.charge) == ("Open", 2, 210.0)
+assert len({e, Encounter(**ENCOUNTERS[7]), done}) == 2
+try:
+    e.status = "Closed"
+    raise AssertionError
+except dataclasses.FrozenInstanceError as err:
+    print("FrozenInstanceError:", err)
+try:
+    close(done, 10.0)
+    raise AssertionError
+except ValueError as err:
+    print("ValueError:", err)
+print(done)
+```
+
+Output:
+
+```text
+FrozenInstanceError: cannot assign to field 'status'
+ValueError: 1008 is already closed
+_.<locals>.Encounter(encounter_id=1008, patient_id=107, provider_id=3, date='2024-03-07', type='Outpatient', status='Closed', charge=250.0)
+```
+
+### OOPFP-E03 · Higher-order functions (pipelines)
+
+Write `pipeline(*steps)` that composes functions left to right, and small reusable step factories: `where(pred)`,
+`select(*fields)`, `sort_by(field, reverse=False)`, `take(n)` and `add_field(name, fn)`. Each step takes and returns a
+list of dicts and must not mutate its input. Use them to answer: "top 3 closed encounters by charge, with patient
+name, showing id, name and charge".
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS, PATIENTS
+names = {p["patient_id"]: p["name"] for p in PATIENTS}
+top = pipeline(where(lambda e: e["status"] == "Closed"), add_field("name", lambda e: names[e["patient_id"]]),
+               sort_by("charge", reverse=True), take(3), select("encounter_id", "name", "charge"))
+assert top(ENCOUNTERS) == [{"encounter_id": 1002, "name": "James Carter", "charge": 5400.0},
+                           {"encounter_id": 1007, "name": "David Wilson", "charge": 2100.0},
+                           {"encounter_id": 1003, "name": "Aisha Khan", "charge": 1250.5}]
+assert "name" not in ENCOUNTERS[0]
+assert pipeline()(ENCOUNTERS) == ENCOUNTERS
+```
+
+```python
+from functools import reduce
+from amerimed import ENCOUNTERS, PATIENTS
+
+def pipeline(*steps):
+    return lambda rows: reduce(lambda acc, step: step(acc), steps, rows)
+
+def where(pred):
+    return lambda rows: [r for r in rows if pred(r)]
+
+def select(*fields):
+    return lambda rows: [{f: r[f] for f in fields} for r in rows]
+
+def sort_by(field, reverse=False):
+    return lambda rows: sorted(rows, key=lambda r: r[field], reverse=reverse)
+
+def take(n):
+    return lambda rows: rows[:n]
+
+def add_field(name, fn):
+    return lambda rows: [{**r, name: fn(r)} for r in rows]  # new dicts, input untouched
+
+names = {p["patient_id"]: p["name"] for p in PATIENTS}
+top = pipeline(where(lambda e: e["status"] == "Closed"), add_field("name", lambda e: names[e["patient_id"]]),
+               sort_by("charge", reverse=True), take(3), select("encounter_id", "name", "charge"))
+result = top(ENCOUNTERS)
+for r in result:
+    print(r)
+assert result == [{"encounter_id": 1002, "name": "James Carter", "charge": 5400.0},
+                  {"encounter_id": 1007, "name": "David Wilson", "charge": 2100.0},
+                  {"encounter_id": 1003, "name": "Aisha Khan", "charge": 1250.5}]
+assert "name" not in ENCOUNTERS[0]
+assert pipeline()(ENCOUNTERS) == ENCOUNTERS
+```
+
+Output:
+
+```text
+{'encounter_id': 1002, 'name': 'James Carter', 'charge': 5400.0}
+{'encounter_id': 1007, 'name': 'David Wilson', 'charge': 2100.0}
+{'encounter_id': 1003, 'name': 'Aisha Khan', 'charge': 1250.5}
+```
+
+### OOPFP-E04 · Testing each style (side effects at the edges)
+
+"Functional core, imperative shell": write a **pure** `plan_reminders(patients, encounters, today)` that returns a
+list of `(patient_id, channel, message)` for patients not seen in the last 60 days (channel: email if present, else SMS
+if phone present, else `"letter"`), and an impure shell `send_reminders(plan, senders)` that performs I/O through
+injected sender functions and returns counts. Test the core with plain asserts (no mocks) and the shell with fake
+senders.
+
+Acceptance checks:
+
+```python
+from amerimed import PATIENTS, ENCOUNTERS
+plan = plan_reminders(PATIENTS, ENCOUNTERS, "2024-04-15")
+assert plan == [(101, "email", "Maria Lopez, it has been 73 days since your last visit."),
+                (104, "sms", "Robert Chen, it has been 64 days since your last visit."),
+                (108, "email", "Michael Brown, it has been a long time since your last visit.")]
+sent = []
+counts = send_reminders(plan, {"email": lambda to, m: sent.append(to), "sms": lambda to, m: None, "letter": lambda to, m: None})
+assert counts == {"email": 2, "sms": 1} and len(sent) == 2
+```
+
+```python
+from datetime import date
+from amerimed import PATIENTS, ENCOUNTERS
+
+def plan_reminders(patients, encounters, today):  # pure: no I/O, no clock, no globals
+    today = date.fromisoformat(today)
+    last = {}
+    for e in encounters:
+        last[e["patient_id"]] = max(last.get(e["patient_id"], ""), e["date"])
+    plan = []
+    for p in patients:
+        seen = last.get(p["patient_id"])
+        days = (today - date.fromisoformat(seen)).days if seen else None
+        if days is not None and days <= 60:
+            continue
+        channel = "email" if p["email"] else "sms" if p["phone"] else "letter"
+        when = f"{days} days" if days is not None else "a long time"
+        plan.append((p["patient_id"], channel, f"{p['name']}, it has been {when} since your last visit."))
+    return plan
+
+def send_reminders(plan, senders):  # imperative shell: all side effects live here
+    counts = {}
+    patients = {p["patient_id"]: p for p in PATIENTS}
+    for pid, channel, message in plan:
+        to = patients[pid]["email"] if channel == "email" else patients[pid]["phone"]
+        senders[channel](to, message)
+        counts[channel] = counts.get(channel, 0) + 1
+    return counts
+
+plan = plan_reminders(PATIENTS, ENCOUNTERS, "2024-04-15")
+for p in plan:
+    print(p)
+sent = []
+counts = send_reminders(plan, {"email": lambda to, m: sent.append(to), "sms": lambda to, m: None,
+                               "letter": lambda to, m: None})
+print(counts)
+assert plan == [(101, "email", "Maria Lopez, it has been 73 days since your last visit."),
+                (104, "sms", "Robert Chen, it has been 64 days since your last visit."),
+                (108, "email", "Michael Brown, it has been a long time since your last visit.")]
+assert counts == {"email": 2, "sms": 1} and len(sent) == 2
+```
+
+Output:
+
+```text
+(101, 'email', 'Maria Lopez, it has been 73 days since your last visit.')
+(104, 'sms', 'Robert Chen, it has been 64 days since your last visit.')
+(108, 'email', 'Michael Brown, it has been a long time since your last visit.')
+{'email': 2, 'sms': 1}
+```
+
+### OOPFP-E05 · OOP vs functional (event sourcing)
+
+Model a patient account two ways. **Event sourcing (functional):** the account state is never stored, only derived:
+`balance = fold(apply_event, events, initial)` where `apply_event(state, event)` is pure and returns a new state dict.
+Events: `charged`, `paid`, `adjusted`, `refunded`. Write `state_at(events, when)` to answer "what was the balance on a
+given date" and `replay_with_fix(events, bad_id, corrected)` that fixes a wrong past event and recomputes. Compare with a
+mutable `Account` class that cannot answer the historical question.
+
+Acceptance checks:
+
+```python
+events = [("e1", "2024-01-05", "charged", 180.0), ("e2", "2024-02-02", "charged", 320.0),
+          ("e3", "2024-02-20", "paid", 144.0), ("e4", "2024-03-10", "paid", 256.0), ("e5", "2024-03-15", "adjusted", -20.0)]
+assert state_at(events, "2024-12-31") == {"balance": 80.0, "charged": 500.0, "paid": 400.0, "events": 5}
+assert state_at(events, "2024-02-28")["balance"] == 356.0
+fixed = replay_with_fix(events, "e3", ("e3", "2024-02-20", "paid", 154.0))
+assert state_at(fixed, "2024-12-31")["balance"] == 70.0 and events[2][3] == 144.0
+acct = Account(); [acct.apply(*e[2:]) for e in events]
+assert acct.balance == 80.0
+```
+
+```python
+from functools import reduce
+
+INITIAL = {"balance": 0.0, "charged": 0.0, "paid": 0.0, "events": 0}
+
+def apply_event(state, event):
+    _, _, kind, amount = event
+    new = {**state, "events": state["events"] + 1}
+    if kind == "charged":
+        new.update(balance=state["balance"] + amount, charged=state["charged"] + amount)
+    elif kind == "paid":
+        new.update(balance=state["balance"] - amount, paid=state["paid"] + amount)
+    elif kind == "refunded":
+        new.update(balance=state["balance"] + amount, paid=state["paid"] - amount)
+    elif kind == "adjusted":
+        new.update(balance=state["balance"] + amount)
+    return new
+
+def state_at(events, when):
+    upto = [e for e in sorted(events, key=lambda e: e[1]) if e[1] <= when]
+    return reduce(apply_event, upto, INITIAL)
+
+def replay_with_fix(events, bad_id, corrected):
+    return [corrected if e[0] == bad_id else e for e in events]
+
+class Account:  # mutable: only knows "now"
+    def __init__(self):
+        self.balance = 0.0
+
+    def apply(self, kind, amount):
+        self.balance += {"charged": amount, "paid": -amount, "refunded": amount, "adjusted": amount}[kind]
+
+events = [("e1", "2024-01-05", "charged", 180.0), ("e2", "2024-02-02", "charged", 320.0),
+          ("e3", "2024-02-20", "paid", 144.0), ("e4", "2024-03-10", "paid", 256.0),
+          ("e5", "2024-03-15", "adjusted", -20.0)]
+assert state_at(events, "2024-12-31") == {"balance": 80.0, "charged": 500.0, "paid": 400.0, "events": 5}
+assert state_at(events, "2024-02-28")["balance"] == 356.0
+fixed = replay_with_fix(events, "e3", ("e3", "2024-02-20", "paid", 154.0))
+assert state_at(fixed, "2024-12-31")["balance"] == 70.0 and events[2][3] == 144.0
+acct = Account()
+for e in events:
+    acct.apply(*e[2:])
+assert acct.balance == 80.0
+for d in ("2024-01-31", "2024-02-28", "2024-03-31"):
+    print(d, state_at(events, d))
+```
+
+Output:
+
+```text
+2024-01-31 {'balance': 180.0, 'charged': 180.0, 'paid': 0.0, 'events': 1}
+2024-02-28 {'balance': 356.0, 'charged': 500.0, 'paid': 144.0, 'events': 3}
+2024-03-31 {'balance': 80.0, 'charged': 500.0, 'paid': 400.0, 'events': 5}
 ```

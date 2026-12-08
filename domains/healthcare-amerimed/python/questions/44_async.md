@@ -214,3 +214,101 @@ threads should both be much faster than sync).
 
 Build a tiny line-based asyncio server for a "bed board": commands `ADMIT <pid> <ward>`, `DISCHARGE <pid>`, `CENSUS`. Handle several clients
 concurrently with shared state protected by a Lock, and test it with two client coroutines.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### ASYNC-E01 · Semaphores and gather (bounded concurrency with partial failures)
+
+Check eligibility for every patient against a fake async payer API (`await asyncio.sleep(0.05)` per call) with **at most
+3 calls in flight** (`asyncio.Semaphore`), a per-call timeout of 0.2 s (`asyncio.timeout` / `wait_for`), and
+`gather(..., return_exceptions=True)` so one failure does not cancel the rest. Patient 104's call hangs (1 s) and
+patient 107's call raises `ConnectionError`. Return `{pid: "active" | "timeout" | "error"}` and the peak concurrency
+you measured.
+
+Acceptance checks:
+
+```python
+import asyncio
+from amerimed import PATIENTS
+results, peak = asyncio.run(check_all([p["patient_id"] for p in PATIENTS]))
+assert results[101] == "active" and results[104] == "timeout" and results[107] == "error"
+assert sum(v == "active" for v in results.values()) == 6 and peak == 3
+```
+
+### ASYNC-E02 · Queues (producer/consumer pipeline with backpressure and shutdown)
+
+Build an async pipeline: a producer reads CLAIMS into an `asyncio.Queue(maxsize=2)` (backpressure), 3 workers price each
+claim (sleep 0.01 s) and push results into a second queue, and one writer collects them. Shut down cleanly with
+`queue.join()` and **sentinel** values (or task cancellation), with no task left pending. Record the maximum size the
+first queue ever reached and prove every claim was processed exactly once.
+
+Acceptance checks:
+
+```python
+import asyncio
+from amerimed import CLAIMS
+out, max_seen, pending = asyncio.run(pipeline(CLAIMS))
+assert sorted(c["claim_id"] for c in out) == sorted(c["claim_id"] for c in CLAIMS)
+assert max_seen <= 2 and pending == 0
+assert next(c for c in out if c["claim_id"] == "C-5002")["patient_share"] == 540.0
+```
+
+### ASYNC-E03 · Tasks and cancellation (TaskGroup, shielding and cleanup)
+
+Use `asyncio.TaskGroup` (Python 3.11+) to load a patient dashboard from three async sources (demographics 0.05 s,
+claims 0.1 s, vitals 0.15 s). If **any** source fails, the TaskGroup cancels the others: prove the cancelled tasks ran
+their `finally` cleanup. Also show `asyncio.shield` protecting an audit-log write from an outer timeout, so the audit
+entry is still written even though the caller gives up.
+
+Acceptance checks:
+
+```python
+import asyncio
+data = asyncio.run(dashboard(101))
+assert set(data) == {"demographics", "claims", "vitals"} and data["demographics"]["name"] == "Maria Lopez"
+log = []
+try:
+    asyncio.run(dashboard(101, fail="claims", log=log)); raise AssertionError
+except* ConnectionError:
+    pass
+assert "vitals cleaned up" in log and "demographics done" in log
+audit = asyncio.run(audited_with_timeout())
+assert audit == ["audit written"]
+```
+
+### ASYNC-E04 · Running blocking code in executors (mixing sync libraries)
+
+A legacy PDF generator is a **blocking** function (`time.sleep(0.2)`). Calling it directly inside a coroutine freezes
+the event loop: prove it by running a "heartbeat" coroutine that ticks every 0.05 s and counting ticks while 4 PDFs are
+generated (a) directly (almost no ticks) and (b) with `asyncio.to_thread` (ticks keep flowing and the PDFs run in
+parallel). Return both tick counts and durations.
+
+Acceptance checks:
+
+```python
+import asyncio
+r = asyncio.run(compare())
+assert r["direct"]["ticks"] <= 2 and r["direct"]["seconds"] >= 0.8
+assert r["threaded"]["ticks"] >= 3 and r["threaded"]["seconds"] < 0.5
+```
+
+### ASYNC-E05 · Streams (a tiny async TCP service and client)
+
+Write an async TCP "vitals gateway" with `asyncio.start_server`: each line a client sends is a JSON vital reading;
+the server validates it and replies one JSON line `{"ok": true, "flag": "HIGH"|"NORMAL"}` or `{"ok": false, "error":
+...}` for bad input, keeps per-connection counts, and handles many clients concurrently. Write a client with
+`asyncio.open_connection` that sends several readings and reads the replies. Run server and 3 clients in one
+`asyncio.run` (`demo()`, returning each client's replies) and shut the server down cleanly. Client 1 sends
+systolic 128 then 152, client 2 sends 165, client 3 sends `"n/a"`.
+
+Acceptance checks:
+
+```python
+import asyncio
+replies = asyncio.run(demo())
+assert replies[0] == [{"ok": True, "flag": "NORMAL"}, {"ok": True, "flag": "HIGH"}]
+assert replies[2][0]["ok"] is False and "systolic" in replies[2][0]["error"]
+assert len(replies) == 3
+```

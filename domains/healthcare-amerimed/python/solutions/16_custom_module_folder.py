@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 T = Topic("PKG", "16 · Custom Module Folders (Packages)", "python-modules/custom-module-folder",
           "Subtopics: module files with functions (addition_module, math_functions), caller scripts, `main()` and "
@@ -641,3 +641,284 @@ def _():
         return out
 
     print(public_api(apipkg))
+
+
+# ---------------- Expert ----------------
+@T.q(E, "Package folders with __init__.py (public API)", """
+Create a package `amerimed_billing/` with private modules `_rules.py` (rate tables) and `_calc.py` (calculations),
+and an `__init__.py` that re-exports only `allowed_amount` and `copay`, defines `__all__`, and exposes
+`__version__ = "1.2.0"`. Callers must never import from the private modules. Show that `from amerimed_billing import *`
+brings in exactly the public names, and that `dir()` of the package contains the private modules too (underscore
+means "private by convention", not enforced).
+
+Acceptance checks:
+
+```python
+import amerimed_billing as ab
+assert ab.__all__ == ["allowed_amount", "copay"] and ab.__version__ == "1.2.0"
+assert ab.allowed_amount("Medicare", 180.0) == 144.0 and ab.copay("Aetna", 150.0) == 15.0
+ns = {}
+exec("from amerimed_billing import *", ns)
+assert sorted(k for k in ns if not k.startswith("__")) == ["allowed_amount", "copay"]
+assert "_rules" in dir(ab)
+```""")
+def _():
+    import importlib
+    import os
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, os.getcwd())
+    pkg = Path("amerimed_billing")
+    pkg.mkdir()
+    (pkg / "_rules.py").write_text('RATES = {"Medicare": 0.80, "Medicaid": 0.70, "Aetna": 0.90, "Cigna": 0.85}\n'
+                                   'DEFAULT_RATE = 0.0\n')
+    (pkg / "_calc.py").write_text(
+        "from ._rules import RATES, DEFAULT_RATE\n\n"
+        "def allowed_amount(payer, billed):\n"
+        "    return round(billed * RATES.get(payer, DEFAULT_RATE), 2)\n\n"
+        "def copay(payer, billed):\n"
+        "    return round(billed - allowed_amount(payer, billed), 2)\n")
+    (pkg / "__init__.py").write_text(
+        '"""AmeriMed billing: public API only."""\n'
+        "from ._calc import allowed_amount, copay\n\n"
+        '__all__ = ["allowed_amount", "copay"]\n'
+        '__version__ = "1.2.0"\n')
+    importlib.invalidate_caches()
+
+    import amerimed_billing as ab
+    assert ab.__all__ == ["allowed_amount", "copay"] and ab.__version__ == "1.2.0"
+    assert ab.allowed_amount("Medicare", 180.0) == 144.0 and ab.copay("Aetna", 150.0) == 15.0
+    ns = {}
+    exec("from amerimed_billing import *", ns)
+    assert sorted(k for k in ns if not k.startswith("__")) == ["allowed_amount", "copay"]
+    assert "_rules" in dir(ab)
+    print(ab.__version__, ab.allowed_amount("Medicare", 180.0), ab.copay("Aetna", 150.0))
+    print([n for n in dir(ab) if not n.startswith("__")])
+
+
+@T.q(E, "Sub-packages and relative imports", """
+Create `clinic/` with sub-packages `clinic/core/` (`models.py` with a `Patient` dataclass) and `clinic/reports/`
+(`summary.py` that uses `from ..core.models import Patient` and `from . import formatting`). Running `summary.py`
+directly as a script fails with "attempted relative import with no known parent package"; show that, and show that
+`python -m clinic.reports.summary` works (run both with `subprocess` and capture the output).
+
+Acceptance checks:
+
+```python
+# printed by your answer:
+# script run fails: ImportError ... no known parent package
+# module run prints: Maria Lopez (TX)
+```""")
+def _():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    files = {
+        "clinic/__init__.py": "",
+        "clinic/core/__init__.py": "",
+        "clinic/core/models.py": "from dataclasses import dataclass\n\n@dataclass\nclass Patient:\n"
+                                 "    name: str\n    state: str\n",
+        "clinic/reports/__init__.py": "",
+        "clinic/reports/formatting.py": "def line(p):\n    return f'{p.name} ({p.state})'\n",
+        "clinic/reports/summary.py": "from ..core.models import Patient\nfrom . import formatting\n\n"
+                                     "if __name__ == '__main__':\n"
+                                     "    print(formatting.line(Patient('Maria Lopez', 'TX')))\n",
+    }
+    for name, code in files.items():
+        Path(name).parent.mkdir(parents=True, exist_ok=True)
+        Path(name).write_text(code)
+
+    script = subprocess.run([sys.executable, "clinic/reports/summary.py"], capture_output=True, text=True)
+    last = script.stderr.strip().splitlines()[-1]
+    print("script run fails:", last)
+    assert "no known parent package" in last
+
+    module = subprocess.run([sys.executable, "-m", "clinic.reports.summary"], capture_output=True, text=True)
+    print("module run prints:", module.stdout.strip())
+    assert module.stdout.strip() == "Maria Lopez (TX)"
+
+
+@T.q(E, 'main() and if __name__ == "__main__" (testable scripts)', """
+Write a script `claims_report.py` whose `main(argv=None) -> int` parses `--status` and `--min-billed`, prints matching
+CLAIMS ids and returns an exit code: 0 when something matched, 1 when nothing matched, 2 for a bad argument. The
+module must do **nothing** on import (no printing). Test it three ways: import it and call `main([...])` directly,
+run it with `subprocess` and check `returncode`, and prove importing it prints nothing.
+
+Acceptance checks:
+
+```python
+import subprocess, sys
+import claims_report
+assert claims_report.main(["--status", "Paid", "--min-billed", "1000"]) == 0      # prints C-5002, C-5007
+assert claims_report.main(["--status", "Denied", "--min-billed", "5000"]) == 1
+r = subprocess.run([sys.executable, "claims_report.py", "--status", "Bogus"], capture_output=True, text=True)
+assert r.returncode == 2
+```""")
+def _():
+    import contextlib
+    import importlib
+    import io
+    import os
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+    import amerimed
+
+    sys.path.insert(0, os.getcwd())
+    shutil.copy(amerimed.__file__, "amerimed.py")
+    Path("claims_report.py").write_text('''import argparse
+import sys
+from amerimed import CLAIMS
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--status", choices=["Paid", "Denied", "Pending"], required=True)
+    parser.add_argument("--min-billed", type=float, default=0.0)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as e:
+        return e.code
+    hits = [c["claim_id"] for c in CLAIMS if c["status"] == args.status and c["billed"] >= args.min_billed]
+    for h in hits:
+        print(h)
+    return 0 if hits else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+''')
+    importlib.invalidate_caches()
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        import claims_report
+    assert buf.getvalue() == ""  # importing has no side effects
+    assert claims_report.main(["--status", "Paid", "--min-billed", "1000"]) == 0
+    assert claims_report.main(["--status", "Denied", "--min-billed", "5000"]) == 1
+    r = subprocess.run([sys.executable, "claims_report.py", "--status", "Bogus"], capture_output=True, text=True)
+    print("subprocess exit code:", r.returncode)
+    assert r.returncode == 2
+
+
+@T.q(E, "__all__ in __init__.py (lazy loading)", """
+A package `analytics/` has a slow sub-module `heavy.py` (simulate the cost by appending to a module-level `LOADED`
+list when it is imported). Make `analytics.heavy` load **only when first used** with a module-level `__getattr__`
+in `__init__.py` (PEP 562), keep `__all__ = ["quick", "heavy"]` and make `dir(analytics)` list `heavy` even before it is
+loaded (module-level `__dir__`).
+
+Acceptance checks:
+
+```python
+import sys
+import analytics
+assert "analytics.heavy" not in sys.modules and "heavy" in dir(analytics)
+assert analytics.quick() == "quick"
+assert analytics.heavy.run() == "heavy result"
+assert "analytics.heavy" in sys.modules
+try:
+    analytics.missing; raise AssertionError
+except AttributeError:
+    pass
+```""")
+def _():
+    import importlib
+    import os
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, os.getcwd())
+    Path("analytics").mkdir()
+    Path("analytics/heavy.py").write_text('print("loading heavy module ...")\n\ndef run():\n    return "heavy result"\n')
+    Path("analytics/__init__.py").write_text('''import importlib
+
+__all__ = ["quick", "heavy"]
+_LAZY = {"heavy"}
+
+
+def quick():
+    return "quick"
+
+
+def __getattr__(name):            # called only when normal lookup fails (PEP 562)
+    if name in _LAZY:
+        module = importlib.import_module(f".{name}", __name__)
+        globals()[name] = module  # cache: __getattr__ will not be called again
+        return module
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | _LAZY)
+''')
+    importlib.invalidate_caches()
+    import analytics
+    assert "analytics.heavy" not in sys.modules and "heavy" in dir(analytics)
+    assert analytics.quick() == "quick"
+    print("before first use:", "analytics.heavy" in sys.modules)
+    assert analytics.heavy.run() == "heavy result"
+    assert "analytics.heavy" in sys.modules
+    try:
+        analytics.missing
+        raise AssertionError
+    except AttributeError as e:
+        print("AttributeError:", e)
+
+
+@T.q(E, "Packaging a module folder (pyproject and entry point)", """
+Turn a module folder into an installable package. Create `src/amerimed_tools/__init__.py` and `cli.py` (with
+`main()` printing the number of patients), and a `pyproject.toml` using the setuptools build backend that declares the
+package, a dependency-free install and a console script `amerimed-count = "amerimed_tools.cli:main"`. Then **verify**
+the pyproject with `tomllib`: name, version, `requires-python >= 3.10` and the script entry. (Installing it is left to
+the student: `pip install -e .`.)
+
+Acceptance checks:
+
+```python
+import tomllib
+from pathlib import Path
+cfg = tomllib.loads(Path("pyproject.toml").read_text())
+assert cfg["project"]["name"] == "amerimed-tools" and cfg["project"]["requires-python"] == ">=3.10"
+assert cfg["project"]["scripts"]["amerimed-count"] == "amerimed_tools.cli:main"
+assert cfg["build-system"]["build-backend"] == "setuptools.build_meta"
+```""")
+def _():
+    import importlib
+    import sys
+    import tomllib
+    from pathlib import Path
+
+    Path("src/amerimed_tools").mkdir(parents=True)
+    Path("src/amerimed_tools/__init__.py").write_text('__version__ = "0.1.0"\n')
+    Path("src/amerimed_tools/cli.py").write_text(
+        "PATIENT_IDS = [101, 102, 103, 104, 105, 106, 107, 108]\n\n"
+        "def main():\n    print(f'{len(PATIENT_IDS)} patients')\n    return 0\n")
+    Path("pyproject.toml").write_text('''[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "amerimed-tools"
+version = "0.1.0"
+description = "Small AmeriMed command-line tools"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+amerimed-count = "amerimed_tools.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+''')
+    cfg = tomllib.loads(Path("pyproject.toml").read_text())
+    assert cfg["project"]["name"] == "amerimed-tools" and cfg["project"]["requires-python"] == ">=3.10"
+    assert cfg["project"]["scripts"]["amerimed-count"] == "amerimed_tools.cli:main"
+    assert cfg["build-system"]["build-backend"] == "setuptools.build_meta"
+
+    # what the console script will do once installed: import the module and call main()
+    sys.path.insert(0, str(Path("src").resolve()))
+    importlib.invalidate_caches()
+    module_name, func = cfg["project"]["scripts"]["amerimed-count"].split(":")
+    print("exit code:", getattr(importlib.import_module(module_name), func)())

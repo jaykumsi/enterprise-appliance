@@ -210,3 +210,86 @@ to reveal the problem, then fix it with setUp.
 
 Test a small data-access layer against an in-memory SQLite database created fresh in `setUp`: insert claims, test a `denial_rate(payer)` query and
 transaction rollback on error.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### UT-E01 · Writing TestCase classes (a full suite for a billing module)
+
+Write a module `billing.py` (create it from your answer) with `patient_share(claim)` and `collection_rate(claims)`,
+and a `unittest` suite that covers: normal values, a Denied claim, paid > billed (must raise `ValueError`), an empty
+list (rate 0.0), rounding to cents, and **every** CLAIMS row via `subTest` with the claim id in the failure message.
+Use `setUpClass` for shared data and `assertAlmostEqual(places=2)` for money. Run the suite programmatically and return
+`(tests_run, failures, errors)`. Then break `billing.py` on purpose and show the suite catches it.
+
+Acceptance checks:
+
+```python
+assert run_suite() == (6, 0, 0)
+break_billing()
+run, failures, errors = run_suite()
+assert run == 6 and failures + errors >= 2
+```
+
+### UT-E02 · Mocking with unittest.mock (patch, side_effect and call assertions)
+
+`notify_denials(claims, sender)` emails the billing team about every Denied claim through
+`sender.send(to, subject, body)`, retries once on `ConnectionError`, and logs (via `logging`) any claim it could not
+report. Test it with `unittest.mock`: a `Mock(spec=...)` sender so misspelt methods fail, `side_effect` lists to
+simulate one transient failure and one permanent failure, `assert_has_calls` with exact arguments, and
+`self.assertLogs` to check the error log. Also patch `time.sleep` so the retry does not slow the test.
+
+Acceptance checks:
+
+```python
+result = run_mock_tests()
+assert result.testsRun == 3 and result.wasSuccessful()
+```
+
+### UT-E03 · Test discovery (a tests/ package with fixtures files and skips)
+
+Create a small project: `amerimed_tools/` (package with `vitals.py` containing `bp_category(s, d)`) and a `tests/`
+package with two test modules, a `tests/data/vitals_cases.csv` file of `(systolic, diastolic, expected)` cases loaded
+relative to the test file (`Path(__file__).parent`), one test **skipped** when `pandas` is missing
+(`@unittest.skipUnless`), and one `expectedFailure` documenting a known bug. Run discovery with
+`python -m unittest discover -s tests -t .` in a subprocess and parse the summary line.
+
+Acceptance checks:
+
+```python
+summary = discover()
+assert summary["ran"] == 4 and summary["ok"] and summary["expected_failures"] == 1
+```
+
+### UT-E04 · setUp/tearDown (isolating tests that touch files and globals)
+
+`archive_old_exports(folder, today)` moves CSV exports older than 30 days into `folder/archive/` and updates a
+module-level counter `ARCHIVED`. Write tests that never touch real folders or leak state: a `tempfile.TemporaryDirectory`
+created in `setUp` and removed with `addCleanup`, a fixed `today` (no real clock), file modification times set with
+`os.utime`, and `mock.patch.object` to reset `ARCHIVED` for each test. Prove isolation by running the suite twice in a
+row with the same results, and that no temp folder is left behind.
+
+Acceptance checks:
+
+```python
+first, second, leftovers = run_twice()
+assert first == second == (3, 0, 0) and leftovers == []
+```
+
+### UT-E05 · Testing exceptions and edge cases (property-style tests without libraries)
+
+Write a randomised "property" test for `split_payment(total_cents, parts)` (splits a bill into `parts` shares that
+differ by at most 1 cent and add up exactly to the total) **without** third-party libraries: generate 2,000 random
+inputs with a seeded `random.Random`, check the three properties for each, and when a property fails, **shrink** the
+failing input (halve and decrement, then search small values exhaustively, because greedy shrinking can get
+stuck) and report the smallest counterexample. Show it catches a buggy version
+that uses `round(total / parts)`.
+
+Acceptance checks:
+
+```python
+assert check(split_payment) is None
+bad = check(buggy_split)
+assert bad is not None and bad["total"] <= 10 and bad["parts"] <= 10
+```

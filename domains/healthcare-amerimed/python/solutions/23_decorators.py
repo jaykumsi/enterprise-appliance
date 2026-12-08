@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 T = Topic("DECO", "23 · Decorators", "python-libraries/decorators",
           "Subtopics: callable functions, user-defined decorators, chaining decorators, decorators with parameters and "
@@ -1111,3 +1111,393 @@ def _():
         pass
     for s in SPANS:
         print(s)
+
+
+# ---------------- Expert ----------------
+@T.q(E, "Decorators with parameters (role-based access)", """
+Write `requires(*roles, audit=None)`: a decorator factory that checks the **current user** (passed as the first
+argument `user`, a dict with `name` and `roles`) has at least one of the roles, otherwise raises `PermissionError`.
+Every call (allowed or denied) is appended to the `audit` list as `(user_name, function_name, "allowed"/"denied")`.
+Use `functools.wraps` so the wrapped function keeps its name and docstring, and expose the required roles as
+`fn.required_roles`.
+
+Acceptance checks:
+
+```python
+from amerimed import PATIENTS
+audit = []
+@requires("doctor", "nurse", audit=audit)
+def view_chart(user, pid):
+    "Return a patient's chart."
+    return next(p["name"] for p in PATIENTS if p["patient_id"] == pid)
+@requires("billing", audit=audit)
+def view_claims(user, pid):
+    return []
+nurse = {"name": "ann", "roles": {"nurse"}}
+assert view_chart(nurse, 101) == "Maria Lopez"
+try:
+    view_claims(nurse, 101); raise AssertionError
+except PermissionError:
+    pass
+assert audit == [("ann", "view_chart", "allowed"), ("ann", "view_claims", "denied")]
+assert view_chart.__name__ == "view_chart" and view_chart.__doc__ == "Return a patient's chart."
+assert view_chart.required_roles == {"doctor", "nurse"}
+```""")
+def _():
+    from functools import wraps
+    from amerimed import PATIENTS
+
+    def requires(*roles, audit=None):
+        needed = set(roles)
+
+        def decorator(fn):
+            @wraps(fn)
+            def wrapper(user, *args, **kwargs):
+                allowed = bool(needed & set(user.get("roles", ())))
+                if audit is not None:
+                    audit.append((user["name"], fn.__name__, "allowed" if allowed else "denied"))
+                if not allowed:
+                    raise PermissionError(f"{user['name']} needs one of {sorted(needed)} for {fn.__name__}")
+                return fn(user, *args, **kwargs)
+
+            wrapper.required_roles = needed
+            return wrapper
+        return decorator
+
+    audit = []
+
+    @requires("doctor", "nurse", audit=audit)
+    def view_chart(user, pid):
+        "Return a patient's chart."
+        return next(p["name"] for p in PATIENTS if p["patient_id"] == pid)
+
+    @requires("billing", audit=audit)
+    def view_claims(user, pid):
+        return []
+
+    nurse = {"name": "ann", "roles": {"nurse"}}
+    assert view_chart(nurse, 101) == "Maria Lopez"
+    try:
+        view_claims(nurse, 101)
+        raise AssertionError
+    except PermissionError as e:
+        print("PermissionError:", e)
+    assert audit == [("ann", "view_chart", "allowed"), ("ann", "view_claims", "denied")]
+    assert view_chart.__name__ == "view_chart" and view_chart.__doc__ == "Return a patient's chart."
+    assert view_chart.required_roles == {"doctor", "nurse"}
+    print(audit)
+
+
+@T.q(E, "Chaining decorators (order matters)", """
+Write three decorators: `timed(log)` (records `(name, elapsed_ms)` with `time.perf_counter`), `retry(times, on)`
+(retries on the given exception) and `cached` (caches by arguments). Apply them to a flaky `fetch_eligibility(pid)` in
+two different orders and **prove** the order matters: with `@cached` outermost a second call does not even get timed,
+and with `@retry` outside `@timed` every attempt is timed separately. Count the calls.
+
+Acceptance checks:
+
+```python
+log1, log2 = [], []
+f1 = make_fetch(fail_times=1)
+a = cached(timed(log1)(retry(3, ConnectionError)(f1)))
+assert a(101) == "eligible" and a(101) == "eligible" and len(log1) == 1 and f1.calls == 2
+f2 = make_fetch(fail_times=2)
+b = retry(3, ConnectionError)(timed(log2)(f2))
+assert b(101) == "eligible" and len(log2) == 3 and f2.calls == 3
+```""")
+def _():
+    import time
+    from functools import wraps
+
+    def timed(log):
+        def deco(fn):
+            @wraps(fn)
+            def wrapper(*args, **kwargs):
+                start = time.perf_counter()
+                try:
+                    return fn(*args, **kwargs)
+                finally:  # time failures too
+                    log.append((fn.__name__, round((time.perf_counter() - start) * 1000, 3)))
+            return wrapper
+        return deco
+
+    def retry(times, on):
+        def deco(fn):
+            @wraps(fn)
+            def wrapper(*args, **kwargs):
+                for attempt in range(1, times + 1):
+                    try:
+                        return fn(*args, **kwargs)
+                    except on:
+                        if attempt == times:
+                            raise
+            return wrapper
+        return deco
+
+    def cached(fn):
+        cache = {}
+
+        @wraps(fn)
+        def wrapper(*args):
+            if args not in cache:
+                cache[args] = fn(*args)
+            return cache[args]
+        return wrapper
+
+    def make_fetch(fail_times):
+        def fetch_eligibility(pid):
+            fetch_eligibility.calls += 1
+            if fetch_eligibility.calls <= fail_times:
+                raise ConnectionError("payer timeout")
+            return "eligible"
+        fetch_eligibility.calls = 0
+        return fetch_eligibility
+
+    log1, log2 = [], []
+    f1 = make_fetch(fail_times=1)
+    a = cached(timed(log1)(retry(3, ConnectionError)(f1)))
+    assert a(101) == "eligible" and a(101) == "eligible" and len(log1) == 1 and f1.calls == 2
+    f2 = make_fetch(fail_times=2)
+    b = retry(3, ConnectionError)(timed(log2)(f2))
+    assert b(101) == "eligible" and len(log2) == 3 and f2.calls == 3
+    print("cached outermost:", len(log1), "timing(s);", "retry outermost:", len(log2), "timing(s)")
+
+
+@T.q(E, "Built-in class decorators (@property with validation and caching)", """
+Write a `LabResult` class with: a `value` property whose setter validates the range for the test (`glucose` 20-600,
+`potassium` 1.5-9.0, else `ValueError`) and records every change in a history list; a read-only `flag` property
+(`"LOW"`, `"NORMAL"`, `"HIGH"` against reference ranges); a `functools.cached_property` `reference_text` that is
+computed once; a `@classmethod` `from_hl7(segment)` parsing `"OBX|glucose|182|mg/dL"`; and a `@staticmethod`
+`mg_dl_to_mmol(glucose)`. Show that `cached_property` is computed only once.
+
+Acceptance checks:
+
+```python
+r = LabResult.from_hl7("OBX|glucose|182|mg/dL")
+assert (r.test, r.value, r.unit, r.flag) == ("glucose", 182.0, "mg/dL", "HIGH")
+r.value = 90; assert r.flag == "NORMAL" and r.history == [182.0, 90.0]
+try:
+    r.value = 2000; raise AssertionError
+except ValueError:
+    pass
+assert r.reference_text == "glucose 70-140 mg/dL" and r.reference_text and LabResult.computed == 1
+assert LabResult.mg_dl_to_mmol(180) == 10.0
+try:
+    r.flag = "LOW"; raise AssertionError
+except AttributeError:
+    pass
+```""")
+def _():
+    from functools import cached_property
+
+    class LabResult:
+        LIMITS = {"glucose": (20, 600), "potassium": (1.5, 9.0)}
+        REFERENCE = {"glucose": (70, 140), "potassium": (3.5, 5.1)}
+        computed = 0
+
+        def __init__(self, test, value, unit):
+            self.test, self.unit, self.history = test, unit, []
+            self.value = value  # goes through the setter
+
+        @property
+        def value(self):
+            return self._value
+
+        @value.setter
+        def value(self, v):
+            lo, hi = self.LIMITS[self.test]
+            v = float(v)
+            if not lo <= v <= hi:
+                raise ValueError(f"{self.test} {v} outside {lo}..{hi}")
+            self._value = v
+            self.history.append(v)
+
+        @property
+        def flag(self):
+            lo, hi = self.REFERENCE[self.test]
+            return "LOW" if self._value < lo else "HIGH" if self._value > hi else "NORMAL"
+
+        @cached_property
+        def reference_text(self):
+            LabResult.computed += 1
+            lo, hi = self.REFERENCE[self.test]
+            return f"{self.test} {lo}-{hi} {self.unit}"
+
+        @classmethod
+        def from_hl7(cls, segment):
+            kind, test, value, unit = segment.split("|")
+            if kind != "OBX":
+                raise ValueError("not an OBX segment")
+            return cls(test, value, unit)
+
+        @staticmethod
+        def mg_dl_to_mmol(glucose):
+            return round(glucose / 18, 1)
+
+    r = LabResult.from_hl7("OBX|glucose|182|mg/dL")
+    assert (r.test, r.value, r.unit, r.flag) == ("glucose", 182.0, "mg/dL", "HIGH")
+    r.value = 90
+    assert r.flag == "NORMAL" and r.history == [182.0, 90.0]
+    try:
+        r.value = 2000
+        raise AssertionError
+    except ValueError as e:
+        print("ValueError:", e)
+    assert r.reference_text == "glucose 70-140 mg/dL" and r.reference_text and LabResult.computed == 1
+    assert LabResult.mg_dl_to_mmol(180) == 10.0
+    try:
+        r.flag = "LOW"
+        raise AssertionError
+    except AttributeError as e:
+        print("AttributeError:", e)
+    print(r.history, r.reference_text)
+
+
+@T.q(E, "User-defined decorators (class decorators)", """
+A decorator can take a **class**. Write `@register_model(table="...")` that adds the class to a `MODELS` registry,
+adds a `table` class attribute, generates `__repr__` from the `__init__` parameter names (use `inspect.signature`) and
+adds a `to_row()` method returning a dict of those fields. Also write `@validated(**checks)` (class decorator) that wraps
+`__init__` so each field must pass its check function. Stack both on a `Prescription` class.
+
+Acceptance checks:
+
+```python
+from amerimed import PRESCRIPTIONS
+rx = Prescription(**PRESCRIPTIONS[0])
+assert repr(rx) == "Prescription(rx_id=9001, patient_id=101, drug='Metformin', dose_mg=500, days=90)"
+assert rx.to_row() == PRESCRIPTIONS[0] and Prescription.table == "prescriptions" and MODELS["prescriptions"] is Prescription
+try:
+    Prescription(**{**PRESCRIPTIONS[0], "dose_mg": 0}); raise AssertionError
+except ValueError as e:
+    assert "dose_mg" in str(e)
+```""")
+def _():
+    import inspect
+    from functools import wraps
+    from amerimed import PRESCRIPTIONS
+
+    MODELS = {}
+
+    def register_model(table):
+        def decorate(cls):
+            fields = [p for p in inspect.signature(cls.__init__).parameters if p != "self"]
+
+            def __repr__(self):
+                body = ", ".join(f"{f}={getattr(self, f)!r}" for f in fields)
+                return f"{cls.__name__}({body})"
+
+            def to_row(self):
+                return {f: getattr(self, f) for f in fields}
+
+            cls.table, cls.__repr__, cls.to_row = table, __repr__, to_row
+            MODELS[table] = cls
+            return cls
+        return decorate
+
+    def validated(**checks):
+        def decorate(cls):
+            original = cls.__init__
+
+            @wraps(original)  # keeps the signature that register_model reads
+            def __init__(self, *args, **kwargs):
+                bound = inspect.signature(original).bind(self, *args, **kwargs)
+                for field, check in checks.items():
+                    if field in bound.arguments and not check(bound.arguments[field]):
+                        raise ValueError(f"{cls.__name__}.{field} failed check: {bound.arguments[field]!r}")
+                original(self, *args, **kwargs)
+
+            cls.__init__ = __init__
+            return cls
+        return decorate
+
+    @register_model(table="prescriptions")
+    @validated(dose_mg=lambda v: v > 0, days=lambda v: 1 <= v <= 365, drug=lambda v: bool(v and v.strip()))
+    class Prescription:
+        def __init__(self, rx_id, patient_id, drug, dose_mg, days):
+            self.rx_id, self.patient_id, self.drug, self.dose_mg, self.days = rx_id, patient_id, drug, dose_mg, days
+
+    rx = Prescription(**PRESCRIPTIONS[0])
+    assert repr(rx) == "Prescription(rx_id=9001, patient_id=101, drug='Metformin', dose_mg=500, days=90)"
+    assert rx.to_row() == PRESCRIPTIONS[0] and Prescription.table == "prescriptions"
+    assert MODELS["prescriptions"] is Prescription
+    try:
+        Prescription(**{**PRESCRIPTIONS[0], "dose_mg": 0})
+        raise AssertionError
+    except ValueError as e:
+        print("ValueError:", e)
+        assert "dose_mg" in str(e)
+    print(rx)
+
+
+@T.q(E, "Callable functions (class-based decorators with state)", """
+Write a class-based decorator `RateLimit(calls, per_seconds, clock=time.monotonic)` that allows at most `calls` calls
+in any rolling window of `per_seconds`; extra calls raise `RuntimeError("rate limit ...")`. The instance must be
+usable as `@RateLimit(2, 1.0)`, keep the function's metadata (`functools.update_wrapper`) and expose `.remaining()`.
+Test it with a fake clock you advance manually, against a fake payer eligibility API.
+
+Acceptance checks:
+
+```python
+now = [0.0]
+@RateLimit(2, 1.0, clock=lambda: now[0])
+def check_eligibility(pid):
+    "Ask the payer."
+    return f"{pid}: ok"
+assert check_eligibility(101) == "101: ok" and check_eligibility(102) == "102: ok"
+try:
+    check_eligibility(103); raise AssertionError
+except RuntimeError:
+    pass
+now[0] = 0.5; assert check_eligibility.remaining() == 0
+now[0] = 1.01; assert check_eligibility.remaining() == 2 and check_eligibility(103) == "103: ok"
+assert check_eligibility.__name__ == "check_eligibility" and check_eligibility.__doc__ == "Ask the payer."
+```""")
+def _():
+    import time
+    from collections import deque
+    from functools import update_wrapper
+
+    class RateLimit:
+        def __init__(self, calls, per_seconds, clock=time.monotonic):
+            self.calls, self.per, self.clock = calls, per_seconds, clock
+
+        def __call__(self, fn):
+            limiter = self
+            stamps = deque()
+
+            def wrapper(*args, **kwargs):
+                now = limiter.clock()
+                while stamps and now - stamps[0] >= limiter.per:
+                    stamps.popleft()
+                if len(stamps) >= limiter.calls:
+                    raise RuntimeError(f"rate limit {limiter.calls}/{limiter.per}s exceeded for {fn.__name__}")
+                stamps.append(now)
+                return fn(*args, **kwargs)
+
+            def remaining():
+                now = limiter.clock()
+                return limiter.calls - sum(1 for s in stamps if now - s < limiter.per)
+
+            update_wrapper(wrapper, fn)
+            wrapper.remaining = remaining
+            return wrapper
+
+    now = [0.0]
+
+    @RateLimit(2, 1.0, clock=lambda: now[0])
+    def check_eligibility(pid):
+        "Ask the payer."
+        return f"{pid}: ok"
+
+    assert check_eligibility(101) == "101: ok" and check_eligibility(102) == "102: ok"
+    try:
+        check_eligibility(103)
+        raise AssertionError
+    except RuntimeError as e:
+        print("RuntimeError:", e)
+    now[0] = 0.5
+    assert check_eligibility.remaining() == 0
+    now[0] = 1.01
+    assert check_eligibility.remaining() == 2 and check_eligibility(103) == "103: ok"
+    assert check_eligibility.__name__ == "check_eligibility" and check_eligibility.__doc__ == "Ask the payer."
+    print("remaining after 103:", check_eligibility.remaining())

@@ -219,3 +219,101 @@ other clusters (redundant), using frozensets and `<`.
 
 Implement your own minimal `OrderedSet` class (keeps insertion order) on top of a dict, supporting `add`, `discard`,
 `__contains__`, `__iter__`, `__len__` and `|`. Use it to collect states in first-seen order.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### SET-E01 · Set operations
+
+Build a care-gap report with set algebra only (no loops inside the comparisons). From PATIENTS, ENCOUNTERS, CLAIMS,
+PRESCRIPTIONS and DIAGNOSES compute these patient-id sets: `never_seen` (no encounter), `seen_not_billed`
+(has an encounter with no claim), `diabetic_no_metformin` (diagnosed E11.9 but no Metformin), `on_meds_no_visit_q1`
+(has a prescription but no encounter in 2024-01..03) and `any_gap` (union of all four).
+
+Acceptance checks:
+
+```python
+g = care_gaps()
+assert g["never_seen"] == {108}
+assert g["seen_not_billed"] == {103, 107}
+assert g["diabetic_no_metformin"] == set()
+assert g["on_meds_no_visit_q1"] == set()
+assert g["any_gap"] == {103, 107, 108}
+```
+
+### SET-E02 · Frozen sets
+
+Drug interaction rules are unordered pairs, so `("Warfarin", "Ibuprofen")` and `("Ibuprofen", "Warfarin")` are the
+same rule. Store rules in a dict keyed by `frozenset` pairs:
+`{Warfarin+Ibuprofen: "bleeding risk", Lisinopril+Ibuprofen: "kidney risk", Metformin+Lisinopril: "monitor glucose"}`.
+Write `interactions(drugs)` returning sorted `(drug_a, drug_b, warning)` for every interacting pair in a patient's drug
+list (case-insensitive drug names), and run it for every patient in PRESCRIPTIONS plus a new Ibuprofen order for 101.
+
+Acceptance checks:
+
+```python
+from amerimed import PRESCRIPTIONS
+assert interactions(["warfarin", "IBUPROFEN"]) == [("Ibuprofen", "Warfarin", "bleeding risk")]
+assert interactions(["Metformin", "Lisinopril", "Ibuprofen"]) == [
+    ("Ibuprofen", "Lisinopril", "kidney risk"), ("Lisinopril", "Metformin", "monitor glucose")]
+assert interactions(["Metformin"]) == [] and interactions([]) == []
+assert by_patient(PRESCRIPTIONS) == {101: [("Lisinopril", "Metformin", "monitor glucose")]}
+```
+
+### SET-E03 · Set comprehensions and membership testing
+
+Membership tests on a list are O(n); on a set they are O(1) on average. Write `dedupe_fast(rows, key)` that removes
+duplicate rows (keeping the first) using a `seen` set, and `dedupe_slow` using a list. Generate 20,000 synthetic
+encounter rows with 5,000 distinct patient ids, time both with `time.perf_counter`, and assert they give the same result
+and the set version is faster. Also build, with one set comprehension, the set of `(patient_id, month)` pairs.
+
+Acceptance checks:
+
+```python
+rows = [{"patient_id": i % 5000, "n": i} for i in range(20000)]
+assert dedupe_fast(rows, "patient_id") == dedupe_slow(rows, "patient_id")
+assert len(dedupe_fast(rows, "patient_id")) == 5000 and dedupe_fast(rows, "patient_id")[0]["n"] == 0
+from amerimed import ENCOUNTERS
+assert len(patient_months(ENCOUNTERS)) == 10 and (101, "2024-02") in patient_months(ENCOUNTERS)
+```
+
+### SET-E04 · Modification (add, discard, update in place)
+
+Maintain isolation-room occupancy as sets. `apply(events)` processes `("admit", room, pid)`, `("discharge", room, pid)`
+and `("transfer", from_room, to_room, pid)` events against `rooms = {room: set_of_pids}` with capacity 2 per room.
+Rules: admitting into a full room or admitting a patient who is already in any room raises `ValueError`; discharging a
+patient who is not there is ignored (`discard`); a transfer is all-or-nothing (if the target is full, nothing
+changes). Return the final rooms with empty rooms removed.
+
+Acceptance checks:
+
+```python
+ok = apply([("admit", "A", 101), ("admit", "A", 102), ("admit", "B", 103), ("transfer", "A", "B", 102),
+            ("discharge", "A", 999), ("discharge", "A", 101)])
+assert ok == {"B": {102, 103}}
+for bad in ([("admit", "A", 1), ("admit", "A", 2), ("admit", "A", 3)], [("admit", "A", 1), ("admit", "B", 1)]):
+    try:
+        apply(bad); raise AssertionError
+    except ValueError:
+        pass
+assert apply([("admit", "A", 1), ("admit", "B", 2), ("admit", "B", 3), ("transfer", "A", "B", 1)]) == {"A": {1}, "B": {2, 3}}
+```
+
+### SET-E05 · Symmetric difference (data reconciliation)
+
+Two systems export patient ids: the EHR has PATIENTS, billing has `{101, 102, 103, 104, 105, 109, 110}`.
+Write `compare(a, b)` returning a dict with `only_a`, `only_b`, `both` and `mismatch` (symmetric difference) plus a
+`jaccard` similarity rounded to 3 places. Then write `compare_records(a_rows, b_rows, key, fields)` that also reports,
+for ids in both, which fields differ (set of field names per id).
+
+Acceptance checks:
+
+```python
+from amerimed import PATIENTS
+r = compare({p["patient_id"] for p in PATIENTS}, {101, 102, 103, 104, 105, 109, 110})
+assert r["only_a"] == {106, 107, 108} and r["only_b"] == {109, 110} and r["mismatch"] == {106, 107, 108, 109, 110}
+assert r["jaccard"] == 0.5
+billing = [{"patient_id": 101, "state": "TX", "insurance": "Medicare"}, {"patient_id": 102, "state": "NJ", "insurance": "Cigna"}]
+assert compare_records(PATIENTS, billing, "patient_id", ["state", "insurance"]) == {102: {"state", "insurance"}}
+```

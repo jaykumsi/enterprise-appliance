@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0, __file__.rsplit("solutions", 1)[0])  # noqa: E702
-from bank import Topic, B, I, A
+from bank import Topic, B, I, A, E
 
 T = Topic("ODBC", "54 · pyodbc (ODBC for SQL Server, PostgreSQL and MySQL)", "python-libraries/pyodbc",
           "Subtopics: ODBC drivers and connection strings for SQL Server, PostgreSQL and MySQL, `?` parameters, fetching rows "
@@ -656,3 +656,324 @@ def _():
 
     for scenario in (("sqlserver", ("windows auth",)), ("postgres", ("async",)), ("mysql", ()), ("oracle", ())):
         print(scenario[0], "->", *recommend_driver(*scenario))
+
+
+# ---------------- Expert ----------------
+@T.q(E, "Connection strings (building, escaping and masking)", """
+ODBC connection strings are `key=value;` pairs, and a value containing `;`, `{` or `}` or leading spaces must be wrapped
+in braces with every `}` doubled (`PWD={p;a}}ss}`). Write `build_conn_str(**parts)` (keys in a stable order: DRIVER,
+SERVER, DATABASE, UID, PWD, then the rest sorted), `parse_conn_str(s)` that reverses it exactly (including braced
+values), and `mask(s)` that replaces the password with `***` for logging.
+
+Acceptance checks:
+
+```python
+s = build_conn_str(DRIVER="ODBC Driver 18 for SQL Server", SERVER="db.amerimed.example,1433", DATABASE="amerimed",
+                   UID="etl", PWD="p;a}ss", Encrypt="yes", TrustServerCertificate="no")
+assert s == "DRIVER={ODBC Driver 18 for SQL Server};SERVER=db.amerimed.example,1433;DATABASE=amerimed;UID=etl;PWD={p;a}}ss};Encrypt=yes;TrustServerCertificate=no"
+assert parse_conn_str(s)["PWD"] == "p;a}ss" and parse_conn_str(s)["DRIVER"] == "ODBC Driver 18 for SQL Server"
+assert "p;a" not in mask(s) and "PWD=***" in mask(s)
+```""")
+def _():
+    ORDER = ["DRIVER", "SERVER", "DATABASE", "UID", "PWD"]
+
+    def quote(value):
+        value = str(value)
+        if any(ch in value for ch in ";{}") or value != value.strip() or " " in value:
+            return "{" + value.replace("}", "}}") + "}"
+        return value
+
+    def build_conn_str(**parts):
+        keys = [k for k in ORDER if k in parts] + sorted(k for k in parts if k not in ORDER)
+        return ";".join(f"{k}={quote(parts[k])}" for k in keys)
+
+    def parse_conn_str(s):
+        out, i = {}, 0
+        while i < len(s):
+            eq = s.index("=", i)
+            key = s[i:eq].strip()
+            i = eq + 1
+            if i < len(s) and s[i] == "{":
+                i += 1
+                value = []
+                while True:
+                    if s[i] == "}":
+                        if s[i + 1:i + 2] == "}":
+                            value.append("}")
+                            i += 2
+                            continue
+                        i += 1
+                        break
+                    value.append(s[i])
+                    i += 1
+                out[key] = "".join(value)
+                i += 1  # skip ;
+            else:
+                end = s.find(";", i)
+                end = len(s) if end == -1 else end
+                out[key] = s[i:end]
+                i = end + 1
+        return out
+
+    def mask(s):
+        parts = parse_conn_str(s)
+        if "PWD" in parts:
+            parts["PWD"] = "***"
+        return ";".join(f"{k}={v if k == 'PWD' else quote(v)}" for k, v in parts.items())
+
+    s = build_conn_str(DRIVER="ODBC Driver 18 for SQL Server", SERVER="db.amerimed.example,1433", DATABASE="amerimed",
+                       UID="etl", PWD="p;a}ss", Encrypt="yes", TrustServerCertificate="no")
+    print(mask(s))
+    assert s == ("DRIVER={ODBC Driver 18 for SQL Server};SERVER=db.amerimed.example,1433;DATABASE=amerimed;UID=etl;"
+                 "PWD={p;a}}ss};Encrypt=yes;TrustServerCertificate=no")
+    assert parse_conn_str(s)["PWD"] == "p;a}ss" and parse_conn_str(s)["DRIVER"] == "ODBC Driver 18 for SQL Server"
+    assert "p;a" not in mask(s) and "PWD=***" in mask(s)
+
+
+@T.q(E, "ODBC drivers (choosing the best installed driver)", """
+Deployment machines have different ODBC drivers installed. Write `pick_driver(dbms, installed)` that chooses the best
+driver from `pyodbc.drivers()` (passed in, so it is testable): for SQL Server prefer `ODBC Driver 18` > `17` > `13` >
+the ancient `SQL Server`; for PostgreSQL prefer `PostgreSQL Unicode(x64)` / `PostgreSQL Unicode` over ANSI; for MySQL
+the highest `MySQL ODBC N.N Unicode Driver`. Return the name plus extra settings (Driver 18 defaults to
+`Encrypt=yes`, so add `TrustServerCertificate=yes` only when `dev=True`). Raise `LookupError` listing what *is*
+installed when nothing fits.
+
+Acceptance checks:
+
+```python
+inst = ["SQL Server", "ODBC Driver 17 for SQL Server", "ODBC Driver 18 for SQL Server", "PostgreSQL ANSI(x64)",
+        "PostgreSQL Unicode(x64)", "MySQL ODBC 8.0 Unicode Driver", "MySQL ODBC 8.3 Unicode Driver"]
+assert pick_driver("mssql", inst, dev=True) == ("ODBC Driver 18 for SQL Server", {"Encrypt": "yes", "TrustServerCertificate": "yes"})
+assert pick_driver("mssql", ["SQL Server", "ODBC Driver 17 for SQL Server"]) == ("ODBC Driver 17 for SQL Server", {})
+assert pick_driver("postgresql", inst)[0] == "PostgreSQL Unicode(x64)" and pick_driver("mysql", inst)[0] == "MySQL ODBC 8.3 Unicode Driver"
+try:
+    pick_driver("mysql", ["SQL Server"]); raise AssertionError
+except LookupError as e:
+    assert "SQL Server" in str(e)
+```""")
+def _():
+    import re
+
+    def pick_driver(dbms, installed, dev=False):
+        if dbms == "mssql":
+            ranked = [(int(m[1]), d) for d in installed if (m := re.fullmatch(r"ODBC Driver (\d+) for SQL Server", d))]
+            ranked += [(0, d) for d in installed if d == "SQL Server"]
+        elif dbms == "postgresql":
+            ranked = [(2 if "Unicode" in d else 1, d) for d in installed if d.startswith("PostgreSQL")]
+        elif dbms == "mysql":
+            ranked = [(tuple(map(int, m[1].split("."))), d) for d in installed
+                      if (m := re.fullmatch(r"MySQL ODBC ([\d.]+) Unicode Driver", d))]
+        else:
+            raise ValueError(f"unknown dbms {dbms!r}")
+        if not ranked:
+            raise LookupError(f"no {dbms} ODBC driver; installed: {', '.join(installed) or 'none'}")
+        best = max(ranked)[1]
+        extra = {}
+        if best == "ODBC Driver 18 for SQL Server":
+            extra["Encrypt"] = "yes"
+            if dev:
+                extra["TrustServerCertificate"] = "yes"  # dev only: accept a self-signed certificate
+        return best, extra
+
+    inst = ["SQL Server", "ODBC Driver 17 for SQL Server", "ODBC Driver 18 for SQL Server", "PostgreSQL ANSI(x64)",
+            "PostgreSQL Unicode(x64)", "MySQL ODBC 8.0 Unicode Driver", "MySQL ODBC 8.3 Unicode Driver"]
+    assert pick_driver("mssql", inst, dev=True) == ("ODBC Driver 18 for SQL Server",
+                                                    {"Encrypt": "yes", "TrustServerCertificate": "yes"})
+    assert pick_driver("mssql", ["SQL Server", "ODBC Driver 17 for SQL Server"]) == ("ODBC Driver 17 for SQL Server", {})
+    assert pick_driver("postgresql", inst)[0] == "PostgreSQL Unicode(x64)"
+    assert pick_driver("mysql", inst)[0] == "MySQL ODBC 8.3 Unicode Driver"
+    try:
+        pick_driver("mysql", ["SQL Server"])
+        raise AssertionError
+    except LookupError as e:
+        print("LookupError:", e)
+        assert "SQL Server" in str(e)
+    import pyodbc
+    print("drivers on this machine:", len(pyodbc.drivers()))
+
+
+@T.q(E, "Parameters (converting between paramstyles safely)", """
+`pyodbc` uses `?` placeholders, psycopg2/PyMySQL use `%s` (and `%(name)s`), Oracle uses `:1` / `:name`. Write
+`convert(sql, target)` that converts a `?` query to `"format"` (`%s`), `"numeric"` (`:1`, `:2`, ...) or `"named"`
+(`:p1`, `:p2`, ... returning a params-dict builder). It must **not** touch `?` inside string literals (`'Is it ok?'`) or
+comments, and must escape literal `%` as `%%` for the `format` style (otherwise `LIKE 'A%'` breaks psycopg2).
+
+Acceptance checks:
+
+```python
+sql = "SELECT * FROM claims WHERE payer = ? AND note <> 'why?' AND claim_id LIKE 'C-5%' AND paid > ? -- really?"
+assert convert(sql, "format")[0] == "SELECT * FROM claims WHERE payer = %s AND note <> 'why?' AND claim_id LIKE 'C-5%%' AND paid > %s -- really?"
+assert convert(sql, "numeric")[0].count(":") == 2 and ":1" in convert(sql, "numeric")[0] and ":2" in convert(sql, "numeric")[0]
+named_sql, to_params = convert("UPDATE t SET a = ? WHERE b = ?", "named")
+assert named_sql == "UPDATE t SET a = :p1 WHERE b = :p2" and to_params(("x", 2)) == {"p1": "x", "p2": 2}
+```""")
+def _():
+    import re
+
+    TOKEN = re.compile(r"'(?:[^']|'')*'|--[^\n]*|/\*.*?\*/|\?|%", re.S)
+
+    def convert(sql, target):
+        count = 0
+
+        def repl(m):
+            nonlocal count
+            tok = m.group(0)
+            if tok == "?":
+                count += 1
+                return {"format": "%s", "numeric": f":{count}", "named": f":p{count}"}[target]
+            # a literal, a comment or a bare %: psycopg2/PyMySQL interpolate the WHOLE string, so % must become %%
+            return tok.replace("%", "%%") if target == "format" else tok
+
+        out = TOKEN.sub(repl, sql)
+        n = count
+
+        def to_params(values):
+            if len(values) != n:
+                raise ValueError(f"expected {n} parameters, got {len(values)}")
+            return {f"p{i}": v for i, v in enumerate(values, 1)}
+
+        return out, to_params
+
+    sql = "SELECT * FROM claims WHERE payer = ? AND note <> 'why?' AND claim_id LIKE 'C-5%' AND paid > ? -- really?"
+    print(convert(sql, "format")[0])
+    print(convert(sql, "numeric")[0])
+    assert convert(sql, "format")[0] == ("SELECT * FROM claims WHERE payer = %s AND note <> 'why?' "
+                                         "AND claim_id LIKE 'C-5%%' AND paid > %s -- really?")
+    numeric = convert(sql, "numeric")[0]
+    assert numeric.count(":") == 2 and ":1" in numeric and ":2" in numeric
+    named_sql, to_params = convert("UPDATE t SET a = ? WHERE b = ?", "named")
+    assert named_sql == "UPDATE t SET a = :p1 WHERE b = :p2" and to_params(("x", 2)) == {"p1": "x", "p2": 2}
+
+
+@T.q(E, "Fetching rows (generic dict rows and duplicate column names)", """
+A `pyodbc.Row` supports `row[0]` and `row.column_name`, but a join like `SELECT p.name, pr.name ...` returns two columns
+called `name`, so attribute access and naive dicts lose data. Write `rows_as_dicts(cursor)` that works with **any**
+DB-API cursor (it only uses `cursor.description` and `fetchall`), renaming duplicates to `name`, `name_2`, ... and
+optionally converting `Decimal` to float. Test it with an SQLite cursor on an encounters-patients-providers join (`_sqlite_conn()` creates `patients`,
+`providers` and `encounters` tables from the practice data).
+
+Acceptance checks:
+
+```python
+cur = _sqlite_conn().execute("SELECT e.encounter_id, p.name, pr.name, e.charge FROM encounters e "
+                             "JOIN patients p USING (patient_id) JOIN providers pr USING (provider_id) ORDER BY e.encounter_id")
+rows = rows_as_dicts(cur)
+assert rows[0] == {"encounter_id": 1001, "name": "Maria Lopez", "name_2": "Dr. Thomas Reed", "charge": 180.0}
+assert len(rows) == 10 and rows[-1]["charge"] is None
+assert dedupe_names(["id", "name", "name", "NAME"]) == ["id", "name", "name_2", "NAME_3"]
+```""")
+def _():
+    import sqlite3
+    from decimal import Decimal
+    from amerimed import ENCOUNTERS, PATIENTS, PROVIDERS
+
+    def _sqlite_conn():
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE patients (patient_id INT, name TEXT)")
+        conn.execute("CREATE TABLE providers (provider_id INT, name TEXT)")
+        conn.execute("CREATE TABLE encounters (encounter_id INT, patient_id INT, provider_id INT, charge REAL)")
+        conn.executemany("INSERT INTO patients VALUES (?, ?)", [(p["patient_id"], p["name"]) for p in PATIENTS])
+        conn.executemany("INSERT INTO providers VALUES (?, ?)", [(p["provider_id"], p["name"]) for p in PROVIDERS])
+        conn.executemany("INSERT INTO encounters VALUES (?, ?, ?, ?)",
+                         [(e["encounter_id"], e["patient_id"], e["provider_id"], e["charge"]) for e in ENCOUNTERS])
+        return conn
+
+    def dedupe_names(names):
+        seen, out = {}, []
+        for n in names:
+            key = n.lower()
+            seen[key] = seen.get(key, 0) + 1
+            out.append(n if seen[key] == 1 else f"{n}_{seen[key]}")
+        return out
+
+    def rows_as_dicts(cursor, decimals_to_float=True):
+        names = dedupe_names([d[0] for d in cursor.description])
+        out = []
+        for row in cursor.fetchall():
+            values = [float(v) if decimals_to_float and isinstance(v, Decimal) else v for v in row]
+            out.append(dict(zip(names, values)))
+        return out
+
+    cur = _sqlite_conn().execute("SELECT e.encounter_id, p.name, pr.name, e.charge FROM encounters e "
+                                 "JOIN patients p USING (patient_id) JOIN providers pr USING (provider_id) "
+                                 "ORDER BY e.encounter_id")
+    rows = rows_as_dicts(cur)
+    print(rows[0])
+    assert rows[0] == {"encounter_id": 1001, "name": "Maria Lopez", "name_2": "Dr. Thomas Reed", "charge": 180.0}
+    assert len(rows) == 10 and rows[-1]["charge"] is None
+    assert dedupe_names(["id", "name", "name", "NAME"]) == ["id", "name", "name_2", "NAME_3"]
+
+
+@T.q(E, "fast_executemany (bulk loading with input sizes, tested with a mock)", """
+`cursor.fast_executemany = True` makes pyodbc send parameter arrays in one round trip, but it needs correct
+`setinputsizes` for strings longer than the first row's value and it buffers the whole batch in memory. Write
+`bulk_insert(conn, table, columns, rows, batch=10_000, sizes=None)` that validates identifiers, turns on
+`fast_executemany`, calls `setinputsizes` when given, inserts in batches inside **one** transaction (commit at the end,
+rollback on any error) and returns the batch count. Unit-test it with `unittest.mock.MagicMock`, checking the exact SQL,
+the number of `executemany` calls and that a failure in batch 2 triggers rollback and no commit.
+
+Acceptance checks:
+
+```python
+from unittest import mock
+conn = mock.MagicMock()
+rows = [(i, f"name {i}") for i in range(25_000)]
+assert bulk_insert(conn, "patients_stage", ["patient_id", "name"], rows, sizes=[(None, 0, 0), (100, 0, 0)]) == 3
+cur = conn.cursor.return_value
+assert cur.fast_executemany is True and cur.executemany.call_count == 3
+assert cur.executemany.call_args_list[0].args[0] == "INSERT INTO [patients_stage] ([patient_id], [name]) VALUES (?, ?)"
+cur.setinputsizes.assert_called_once_with([(None, 0, 0), (100, 0, 0)]) ; conn.commit.assert_called_once()
+bad = mock.MagicMock(); bad.cursor.return_value.executemany.side_effect = [None, RuntimeError("truncation")]
+try:
+    bulk_insert(bad, "patients_stage", ["patient_id", "name"], rows); raise AssertionError
+except RuntimeError:
+    bad.rollback.assert_called_once(); bad.commit.assert_not_called()
+```""")
+def _():
+    import re
+    from unittest import mock
+
+    def ident(name):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            raise ValueError(f"bad identifier {name!r}")
+        return f"[{name}]"
+
+    def bulk_insert(conn, table, columns, rows, batch=10_000, sizes=None):
+        sql = (f"INSERT INTO {ident(table)} ({', '.join(ident(c) for c in columns)}) "
+               f"VALUES ({', '.join('?' for _ in columns)})")
+        cur = conn.cursor()
+        cur.fast_executemany = True
+        if sizes:
+            cur.setinputsizes(sizes)
+        batches = 0
+        try:
+            for start in range(0, len(rows), batch):
+                cur.executemany(sql, rows[start:start + batch])
+                batches += 1
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cur.close()
+        return batches
+
+    conn = mock.MagicMock()
+    rows = [(i, f"name {i}") for i in range(25_000)]
+    assert bulk_insert(conn, "patients_stage", ["patient_id", "name"], rows, sizes=[(None, 0, 0), (100, 0, 0)]) == 3
+    cur = conn.cursor.return_value
+    assert cur.fast_executemany is True and cur.executemany.call_count == 3
+    print(cur.executemany.call_args_list[0].args[0])
+    assert cur.executemany.call_args_list[0].args[0] == ("INSERT INTO [patients_stage] ([patient_id], [name]) "
+                                                         "VALUES (?, ?)")
+    cur.setinputsizes.assert_called_once_with([(None, 0, 0), (100, 0, 0)])
+    conn.commit.assert_called_once()
+    bad = mock.MagicMock()
+    bad.cursor.return_value.executemany.side_effect = [None, RuntimeError("truncation")]
+    try:
+        bulk_insert(bad, "patients_stage", ["patient_id", "name"], rows)
+        raise AssertionError
+    except RuntimeError as e:
+        bad.rollback.assert_called_once()
+        bad.commit.assert_not_called()
+        print("rolled back after:", e)

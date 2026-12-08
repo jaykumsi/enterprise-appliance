@@ -1283,3 +1283,370 @@ Output:
 ```text
 1 get_pt is deprecated; use get_patient get_pt
 ```
+
+## Expert
+
+### AFN-E01 · Functions that return functions (memoization)
+
+Write `memoize(fn)` from scratch (no `functools.lru_cache`) that caches results by `(args, sorted kwargs)`, exposes
+`.cache_info()` returning `(hits, misses, size)` and `.cache_clear()`, raises `TypeError` with a clear message for
+unhashable arguments, and supports a `maxsize` (evict oldest). Use it to speed up a slow `risk_score(patient_id)` and
+a recursive `ways(n)` (number of ways to climb `n` stairs taking 1 or 2 steps).
+
+Acceptance checks:
+
+```python
+calls = []
+@memoize
+def risk_score(pid, *, model="v1"):
+    calls.append(pid); return pid % 7
+assert [risk_score(101), risk_score(101), risk_score(101, model="v2")] == [3, 3, 3] and calls == [101, 101]
+assert risk_score.cache_info() == (1, 2, 2)
+assert ways(80) == 37889062373143906
+try:
+    risk_score([101]); raise AssertionError
+except TypeError as e:
+    assert "unhashable" in str(e)
+```
+
+```python
+from collections import OrderedDict
+from functools import wraps
+
+def memoize(fn=None, *, maxsize=None):
+    def decorate(fn):
+        cache, stats = OrderedDict(), {"hits": 0, "misses": 0}
+
+        @wraps(fn)
+        def wrapper(*args, **kwargs):
+            key = (args, tuple(sorted(kwargs.items())))
+            try:
+                hash(key)
+            except TypeError:
+                raise TypeError(f"{fn.__name__}: unhashable argument in {key!r}") from None
+            if key in cache:
+                stats["hits"] += 1
+                return cache[key]
+            stats["misses"] += 1
+            result = cache[key] = fn(*args, **kwargs)
+            if maxsize is not None and len(cache) > maxsize:
+                cache.popitem(last=False)
+            return result
+
+        wrapper.cache_info = lambda: (stats["hits"], stats["misses"], len(cache))
+        wrapper.cache_clear = lambda: (cache.clear(), stats.update(hits=0, misses=0))
+        return wrapper
+    return decorate(fn) if fn else decorate
+
+calls = []
+
+@memoize
+def risk_score(pid, *, model="v1"):
+    calls.append(pid)
+    return pid % 7
+
+assert [risk_score(101), risk_score(101), risk_score(101, model="v2")] == [3, 3, 3] and calls == [101, 101]
+assert risk_score.cache_info() == (1, 2, 2)
+
+@memoize
+def ways(n):
+    return 1 if n <= 1 else ways(n - 1) + ways(n - 2)
+
+assert ways(80) == 37889062373143906
+try:
+    risk_score([101])
+    raise AssertionError
+except TypeError as e:
+    print(e)
+    assert "unhashable" in str(e)
+print(ways(80), ways.cache_info())
+```
+
+Output:
+
+```text
+risk_score: unhashable argument in (([101],), ())
+37889062373143906 (79, 81, 81)
+```
+
+### AFN-E02 · Closures (late binding trap)
+
+This code is supposed to build one alert function per threshold but every function uses the **last** threshold:
+
+```python
+alerts = [lambda v: v > t for t in (120, 140, 160)]
+```
+
+Show the bug, explain it (closures capture variables, not values), and fix it two ways: a default argument and a
+factory function. Then write `make_alerts(thresholds)` returning a dict `{threshold: fn}` and use it to label every
+VITALS systolic reading with the highest threshold it exceeds.
+
+Acceptance checks:
+
+```python
+from amerimed import VITALS
+buggy = [lambda v: v > t for t in (120, 140, 160)]
+assert [f(130) for f in buggy] == [False, False, False]
+fixed = make_alerts((120, 140, 160))
+assert [fixed[t](130) for t in (120, 140, 160)] == [True, False, False]
+assert highest_band([v["systolic"] for v in VITALS], fixed) == [120, 140, None, 120, 140, None, 160, 120]
+```
+
+```python
+from amerimed import VITALS
+
+buggy = [lambda v: v > t for t in (120, 140, 160)]  # every lambda looks up t when CALLED: t is 160 by then
+print("buggy:", [f(130) for f in buggy])
+
+fixed_default = [lambda v, t=t: v > t for t in (120, 140, 160)]  # default is evaluated now
+
+def make_alert(t):  # factory: each call gets its own t
+    return lambda v: v > t
+
+def make_alerts(thresholds):
+    return {t: make_alert(t) for t in thresholds}
+
+def highest_band(values, alerts):
+    return [max((t for t, f in alerts.items() if f(v)), default=None) for v in values]
+
+assert [f(130) for f in buggy] == [False, False, False]
+assert [f(130) for f in fixed_default] == [True, False, False]
+fixed = make_alerts((120, 140, 160))
+assert [fixed[t](130) for t in (120, 140, 160)] == [True, False, False]
+bands = highest_band([v["systolic"] for v in VITALS], fixed)
+print(bands)
+assert bands == [120, 140, None, 120, 140, None, 160, 120]
+```
+
+Output:
+
+```text
+buggy: [False, False, False]
+[120, 140, None, 120, 140, None, 160, 120]
+```
+
+### AFN-E03 · Passing a function as a parameter (strategy and dependency injection)
+
+Write `export_report(rows, *, formatter, writer, clock)` where every external dependency is a function parameter:
+`formatter(rows) -> str`, `writer(name, text) -> None` and `clock() -> datetime`. The file name is
+`report_YYYYMMDD_HHMM.<ext>` where the extension comes from `formatter.ext`. Provide `csv_formatter` and
+`markdown_formatter` (set the `.ext` attribute on the functions). Test with a fake writer and a fixed clock, no real
+files.
+
+Acceptance checks:
+
+```python
+import datetime as dt
+from amerimed import CLAIMS
+files = {}
+name = export_report(CLAIMS[:2], formatter=markdown_formatter, writer=files.__setitem__,
+                     clock=lambda: dt.datetime(2024, 4, 1, 9, 5))
+assert name == "report_20240401_0905.md"
+assert files[name].splitlines()[:3] == ["| claim_id | encounter_id | payer | billed | paid | status |",
+                                        "|---|---|---|---|---|---|", "| C-5001 | 1001 | Medicare | 180.0 | 144.0 | Paid |"]
+name2 = export_report(CLAIMS, formatter=csv_formatter, writer=files.__setitem__, clock=lambda: dt.datetime(2024, 4, 1))
+assert name2.endswith(".csv") and files[name2].count("\n") == 9
+```
+
+```python
+import csv
+import datetime as dt
+import io
+from amerimed import CLAIMS
+
+def csv_formatter(rows):
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=list(rows[0]), lineterminator="\n")
+    w.writeheader()
+    w.writerows(rows)
+    return buf.getvalue()
+
+csv_formatter.ext = "csv"
+
+def markdown_formatter(rows):
+    cols = list(rows[0])
+    lines = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
+    lines += ["| " + " | ".join(str(r[c]) for c in cols) + " |" for r in rows]
+    return "\n".join(lines) + "\n"
+
+markdown_formatter.ext = "md"
+
+def export_report(rows, *, formatter, writer, clock):
+    name = f"report_{clock():%Y%m%d_%H%M}.{formatter.ext}"
+    writer(name, formatter(rows))
+    return name
+
+files = {}
+name = export_report(CLAIMS[:2], formatter=markdown_formatter, writer=files.__setitem__,
+                     clock=lambda: dt.datetime(2024, 4, 1, 9, 5))
+assert name == "report_20240401_0905.md"
+assert files[name].splitlines()[:3] == ["| claim_id | encounter_id | payer | billed | paid | status |",
+                                        "|---|---|---|---|---|---|",
+                                        "| C-5001 | 1001 | Medicare | 180.0 | 144.0 | Paid |"]
+name2 = export_report(CLAIMS, formatter=csv_formatter, writer=files.__setitem__,
+                      clock=lambda: dt.datetime(2024, 4, 1))
+assert name2.endswith(".csv") and files[name2].count("\n") == 9
+print(name, name2)
+print(files[name])
+```
+
+Output:
+
+```text
+report_20240401_0905.md report_20240401_0000.csv
+| claim_id | encounter_id | payer | billed | paid | status |
+|---|---|---|---|---|---|
+| C-5001 | 1001 | Medicare | 180.0 | 144.0 | Paid |
+| C-5002 | 1002 | Aetna | 5400.0 | 4860.0 | Paid |
+```
+
+### AFN-E04 · Function wrappers (functools.partial and signatures)
+
+Use `functools.partial` and `inspect.signature` to build a tiny **command registry**: `register(name, fn, **preset)`
+stores a partial with preset keyword arguments; `call(name, **kwargs)` validates the remaining arguments against the
+partial's signature with `sig.bind` (unknown or missing arguments raise `TypeError` with a readable message) and calls
+it; `help_text(name)` shows the remaining parameters. Register `filter_encounters(rows, status, min_charge=0)` as
+`open_encounters` with `rows=ENCOUNTERS, status="Open"`.
+
+Acceptance checks:
+
+```python
+register("open_encounters", filter_encounters, rows=ENCOUNTERS, status="Open")
+assert [e["encounter_id"] for e in call("open_encounters", min_charge=200)] == [1005, 1008]
+assert help_text("open_encounters") == "open_encounters(*, rows=..., status='Open', min_charge=0)"
+try:
+    call("open_encounters", colour="red"); raise AssertionError
+except TypeError as e:
+    assert "colour" in str(e)
+```
+
+```python
+import inspect
+from functools import partial
+from amerimed import ENCOUNTERS
+
+REGISTRY = {}
+
+def filter_encounters(rows, status, min_charge=0):
+    return [e for e in rows if e["status"] == status and (e["charge"] or 0) >= min_charge]
+
+def register(name, fn, **preset):
+    REGISTRY[name] = partial(fn, **preset)
+
+def call(name, **kwargs):
+    fn = REGISTRY[name]
+    try:
+        inspect.signature(fn).bind(**kwargs)
+    except TypeError as e:
+        raise TypeError(f"{name}: {e}") from None
+    return fn(**kwargs)
+
+def help_text(name):
+    params = []
+    for p in inspect.signature(REGISTRY[name]).parameters.values():
+        default = "..." if isinstance(p.default, list) else repr(p.default)
+        params.append(f"{p.name}={default}" if p.default is not p.empty else p.name)
+    return f"{name}(*, {', '.join(params)})"
+
+register("open_encounters", filter_encounters, rows=ENCOUNTERS, status="Open")
+assert [e["encounter_id"] for e in call("open_encounters", min_charge=200)] == [1005, 1008]
+print(help_text("open_encounters"))
+assert help_text("open_encounters") == "open_encounters(*, rows=..., status='Open', min_charge=0)"
+try:
+    call("open_encounters", colour="red")
+    raise AssertionError
+except TypeError as e:
+    print("TypeError:", e)
+    assert "colour" in str(e)
+```
+
+Output:
+
+```text
+open_encounters(*, rows=..., status='Open', min_charge=0)
+TypeError: open_encounters: got an unexpected keyword argument 'colour'
+```
+
+### AFN-E05 · Nested functions (generic event handler registry)
+
+Write `make_event_bus()` returning `(on, emit, off)` that share private state through closures. `on(event)` is a
+**decorator factory** that registers a handler (several handlers per event, called in registration order); handlers
+can register with a `priority` keyword (higher first). `emit(event, **data)` calls handlers, collects their return
+values, and if a handler raises, the error is recorded and the other handlers still run. `off(event, handler)`
+unregisters.
+
+Acceptance checks:
+
+```python
+on, emit, off = make_event_bus()
+seen = []
+@on("admit")
+def log(pid): seen.append(f"log {pid}"); return "logged"
+@on("admit", priority=10)
+def bed(pid): seen.append(f"bed {pid}"); return "bed"
+@on("admit")
+def broken(pid): raise RuntimeError("pager down")
+results, errors = emit("admit", pid=104)
+assert seen == ["bed 104", "log 104"] and results == ["bed", "logged"]
+assert errors == [("broken", "RuntimeError: pager down")]
+off("admit", broken)
+assert emit("admit", pid=105)[1] == [] and emit("discharge", pid=1) == ([], [])
+```
+
+```python
+def make_event_bus():
+    handlers = {}  # event -> list of (priority, order, fn)
+    counter = [0]
+
+    def on(event, priority=0):
+        def register(fn):
+            counter[0] += 1
+            handlers.setdefault(event, []).append((-priority, counter[0], fn))
+            handlers[event].sort(key=lambda h: h[:2])
+            return fn
+        return register
+
+    def emit(event, **data):
+        results, errors = [], []
+        for _, _, fn in handlers.get(event, []):
+            try:
+                results.append(fn(**data))
+            except Exception as e:
+                errors.append((fn.__name__, f"{type(e).__name__}: {e}"))
+        return results, errors
+
+    def off(event, fn):
+        handlers[event] = [h for h in handlers.get(event, []) if h[2] is not fn]
+
+    return on, emit, off
+
+on, emit, off = make_event_bus()
+seen = []
+
+@on("admit")
+def log(pid):
+    seen.append(f"log {pid}")
+    return "logged"
+
+@on("admit", priority=10)
+def bed(pid):
+    seen.append(f"bed {pid}")
+    return "bed"
+
+@on("admit")
+def broken(pid):
+    raise RuntimeError("pager down")
+
+results, errors = emit("admit", pid=104)
+assert seen == ["bed 104", "log 104"] and results == ["bed", "logged"]
+assert errors == [("broken", "RuntimeError: pager down")]
+off("admit", broken)
+assert emit("admit", pid=105)[1] == [] and emit("discharge", pid=1) == ([], [])
+print(results, errors)
+```
+
+Output:
+
+```text
+['bed', 'logged'] [('broken', 'RuntimeError: pager down')]
+```

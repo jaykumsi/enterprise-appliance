@@ -215,3 +215,103 @@ Use `parse_intermixed_args` to allow options between positional values (`report 
 
 Explain why passwords must not be passed as CLI arguments (visible in process lists/shell history). Implement `--password-file PATH` and
 `--password-env VAR` alternatives, rejecting a raw `--password`, and resolve the secret.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### ARG-E01 · Subcommands (a complete CLI with shared options)
+
+Build `amerimed` CLI with subcommands using a **parent parser** for shared options (`--format {table,csv,json}`,
+`--verbose/-v` counting): `patients list [--state ST ...] [--insurance NAME]`, `claims summary --by {payer,status}`,
+`claims show CLAIM_ID`. Each subcommand sets `func` with `set_defaults`. `main(argv)` returns an exit code and prints
+the result; an unknown claim id prints an error to stderr and returns 3. Test it entirely by calling `main([...])`
+and capturing stdout with `run(argv) -> (exit_code, stdout_text)`.
+
+Acceptance checks:
+
+```python
+import json
+code, out = run(["patients", "list", "--state", "TX", "CA", "--format", "csv"])
+assert code == 0 and out.splitlines() == ["patient_id,name,state", "101,Maria Lopez,TX", "104,Robert Chen,CA", "105,Emily Davis,TX", "107,Sofia Rossi,CA"]
+code, out = run(["claims", "summary", "--by", "payer", "--format", "json"])
+assert json.loads(out)["Aetna"] == {"claims": 3, "billed": 6530.0, "paid": 4980.0}
+assert run(["claims", "show", "C-9999"])[0] == 3
+assert run(["claims", "show", "C-5003", "-vv"])[1].startswith("C-5003 Cigna Denied 1250.50")
+```
+
+### ARG-E02 · Validation (custom types, actions and cross-argument rules)
+
+Write a CLI parser for a report job with **custom validation**: `--from`/`--to` use a custom type that parses ISO dates
+and raises `argparse.ArgumentTypeError`; `--to` must not be before `--from` (checked after parsing with
+`parser.error`); `--payer` uses a custom `Action` that accepts a comma-separated list, normalises case against the
+known payers and rejects unknown ones; `--limit` must be a positive int. Exit code for bad input is 2 and the message
+must name the argument. Write `parse_error(argv) -> (exit_code, stderr_text)` for the tests.
+
+Acceptance checks:
+
+```python
+import datetime as dt
+a = parse(["--from", "2024-01-01", "--to", "2024-03-31", "--payer", "medicare,AETNA", "--limit", "5"])
+assert a.date_from == dt.date(2024, 1, 1) and a.payer == ["Medicare", "Aetna"] and a.limit == 5
+for bad, needle in ((["--from", "2024-02-30"], "--from"), (["--from", "2024-03-01", "--to", "2024-02-01"], "--to"),
+                    (["--payer", "Humana"], "--payer"), (["--limit", "0"], "--limit")):
+    code, err = parse_error(bad)
+    assert code == 2 and needle in err, (bad, err)
+```
+
+### ARG-E03 · Testing CLIs (config file + environment + CLI precedence)
+
+Real tools read settings from three places. Write `resolve(argv, env, config_text)` that merges defaults < INI config
+file (`[report]` section) < environment variables (`AMERIMED_REPORT_<NAME>`) < command-line flags, using
+`parser.set_defaults(**...)` with the lower layers so `--help` shows effective defaults, and so a flag given on the
+command line always wins. Report where each final value came from.
+
+Acceptance checks:
+
+```python
+cfg = "[report]\nformat = csv\nlimit = 50\noutput = /tmp/r.csv\n"
+env = {"AMERIMED_REPORT_LIMIT": "75", "AMERIMED_REPORT_FORMAT": "json"}
+values, source = resolve(["--format", "table"], env, cfg)
+assert values == {"format": "table", "limit": 75, "output": "/tmp/r.csv"}
+assert source == {"format": "cli", "limit": "env", "output": "config"}
+values, source = resolve([], {}, "")
+assert values == {"format": "table", "limit": 100, "output": "report.txt"} and set(source.values()) == {"default"}
+```
+
+### ARG-E04 · nargs, mutually exclusive groups and argument files
+
+Write a parser for a bulk claims tool: positional `files` (`nargs="+"`), a **required** mutually exclusive group
+`--submit` / `--validate-only` / `--resubmit-denied`, an optional `--exclude` that can be repeated
+(`action="append"`), and support for **argument files**: `fromfile_prefix_chars="@"` so `@args.txt` loads one argument
+per line (override `convert_arg_line_to_args` to allow comments with `#` and several args per line).
+
+Acceptance checks:
+
+```python
+from pathlib import Path
+Path("args.txt").write_text("# nightly run\n--validate-only\nclaims_jan.csv claims_feb.csv  # two files\n--exclude C-5003\n")
+a = parse(["@args.txt", "--exclude", "C-5008"])
+assert a.files == ["claims_jan.csv", "claims_feb.csv"] and a.mode == "validate" and a.exclude == ["C-5003", "C-5008"]
+for bad in (["x.csv"], ["x.csv", "--submit", "--validate-only"], ["--submit"]):
+    try:
+        parse(bad); raise AssertionError(bad)
+    except SystemExit as e:
+        assert e.code == 2
+```
+
+### ARG-E05 · Help text (a CLI that documents itself)
+
+Write a parser whose `--help` is good enough for staff: a description, an epilog with **examples** kept as written
+(`RawDescriptionHelpFormatter`), argument groups ("Input", "Output"), `metavar`s, defaults shown automatically
+(combine `ArgumentDefaultsHelpFormatter` with the raw formatter through multiple inheritance), and `%(prog)s` in the
+examples. Also add a `--version` action. Capture the help text and check it.
+
+Acceptance checks:
+
+```python
+h = help_text()
+assert "Input:" in h and "Output:" in h and "--out PATH" in h
+assert "(default: 30)" in h and "amerimed-export --days 7 --out week.csv" in h
+assert version_text() == "amerimed-export 2.1.0"
+```

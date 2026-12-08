@@ -226,3 +226,123 @@ object that must NOT be duplicated even in a deep copy). Show which parts are sh
 Write `describe_class(cls)` that prints the class name, docstring, bases, MRO, public methods (with signatures) and class
 attributes, using `__name__`, `__doc__`, `__bases__`, `__mro__`, `__dict__` and `inspect.signature`. Run it on a small `Nurse`
 class hierarchy.
+
+## Expert
+
+Expert questions are job-ready challenges: each one combines several ideas, has traps in the data and ends with **acceptance checks**. Paste the checks under your answer and run it: if every `assert` passes, your answer is correct.
+
+### DUNDER-E01 · __add__, comparison and __hash__ (a Money value type)
+
+Write an immutable `Money(amount, currency="USD")` value type that stores cents as an int. Support `+`, `-`,
+`*` by an int/float (rounded half-up to the cent), `sum()` (needs `__radd__` with 0), `==`/`<` (via
+`functools.total_ordering`), `__hash__` consistent with `__eq__`, `__bool__` (zero is falsy), and `__str__` like
+`$1,250.50`. Adding different currencies raises `TypeError`. Return `NotImplemented` for unsupported operand types.
+
+Acceptance checks:
+
+```python
+from amerimed import CLAIMS
+total = sum(Money(c["billed"]) for c in CLAIMS)
+assert str(total) == "$19,280.50" and total == Money(19280.5)
+assert str(Money(1250.50) * 0.85) == "$1,062.93"
+assert Money(5) - Money(7.5) == Money(-2.5) and str(Money(-2.5)) == "-$2.50"
+assert len({Money(1), Money(1.00), Money(2)}) == 2 and not Money(0) and Money(1) < Money(2)
+try:
+    Money(1) + Money(1, "EUR"); raise AssertionError
+except TypeError:
+    pass
+try:
+    Money(1) + 5; raise AssertionError
+except TypeError:
+    pass
+```
+
+### DUNDER-E02 · __getitem__, __setitem__, __len__ and __iter__ (a typed table)
+
+Write a `Table` class wrapping a list of row dicts that behaves like a mini DataFrame:
+`len(t)`, iteration over rows, `t[3]` (a row), `t[2:5]` (a new `Table`), `t["charge"]` (a column list),
+`t[["encounter_id", "charge"]]` (a new Table with only those columns), `t["discounted"] = [...]` (adds a column; the
+length must match, else `ValueError`), and a boolean-mask filter `t[[True, False, ...]]`. Any other key type raises
+`TypeError`.
+
+Acceptance checks:
+
+```python
+from amerimed import ENCOUNTERS
+t = Table(ENCOUNTERS)
+assert len(t) == 10 and t[0]["encounter_id"] == 1001 and len(t[2:5]) == 3 and isinstance(t[2:5], Table)
+assert t["charge"][-1] is None
+slim = t[["encounter_id", "charge"]]
+assert list(slim[0]) == ["encounter_id", "charge"]
+t["open"] = [e["status"] == "Open" for e in t]
+assert [r["encounter_id"] for r in t[t["open"]]] == [1005, 1008, 1010]
+assert "open" not in ENCOUNTERS[0]
+for bad in (lambda: t.__setitem__("x", [1]), lambda: t[1.5]):
+    try:
+        bad(); raise AssertionError
+    except (ValueError, TypeError):
+        pass
+```
+
+### DUNDER-E03 · __enter__/__exit__ and __del__ (a context manager class)
+
+Write a class `AuditSession(user, log)` used with `with`: `__enter__` appends `"open <user>"` and returns the session;
+inside the block the code calls `session.record(action)`; `__exit__` appends `"close <user> ok"` or
+`"close <user> error <ExceptionName>"`, **re-raises** every exception except `PermissionError`, which it logs and
+suppresses (return True). Also give it a `__del__` that appends `"gc <user>"` only if the session was never closed,
+and show why you should not rely on `__del__` for cleanup.
+
+Acceptance checks:
+
+```python
+log = []
+with AuditSession("nurse1", log) as s:
+    s.record("view 101")
+with AuditSession("nurse2", log) as s:
+    raise PermissionError("no access to 108")
+try:
+    with AuditSession("nurse3", log) as s:
+        raise KeyError("bad")
+except KeyError:
+    pass
+assert log == ["open nurse1", "nurse1: view 101", "close nurse1 ok", "open nurse2",
+               "close nurse2 error PermissionError", "open nurse3", "close nurse3 error KeyError"]
+```
+
+### DUNDER-E04 · __repr__, __str__, __format__ and __eq__ (a vital-sign reading)
+
+Write a `Reading(kind, value, unit)` class where: `repr` round-trips (`eval(repr(r)) == r`), `str` is friendly
+(`"BP 128/82 mmHg"` for blood pressure stored as a tuple, `"Temp 98.6 °F"`), and `format(r, "c")` converts temperatures
+to Celsius (`"Temp 37.0 °C"`) while `format(r, "")` equals `str(r)`; an unknown format spec raises `ValueError`.
+Readings compare equal when kind, value and unit match. Use it in an f-string table of VITALS for patient 101.
+
+Acceptance checks:
+
+```python
+bp, t = Reading("BP", (128, 82), "mmHg"), Reading("Temp", 98.6, "°F")
+assert str(bp) == "BP 128/82 mmHg" and str(t) == "Temp 98.6 °F"
+assert eval(repr(bp)) == bp and eval(repr(t)) == t
+assert f"{t:c}" == "Temp 37.0 °C" and f"{t}" == str(t) and f"{bp:c}" == str(bp)
+try:
+    format(t, "k"); raise AssertionError
+except ValueError:
+    pass
+```
+
+### DUNDER-E05 · __class__, __bases__, __dict__ and __doc__ (introspection)
+
+Write `describe_class(cls)` that returns a dict describing any class: its name, docstring's first line, the full
+MRO as names (`__mro__`), direct bases (`__bases__`), the public methods **defined on the class itself** (from
+`cls.__dict__`, sorted), class attributes that are not callables, and properties. Write `instance_state(obj)` that
+returns `vars(obj)` plus `__slots__` values. Test it on a small `Claim` / `DeniedClaim` hierarchy.
+
+Acceptance checks:
+
+```python
+d = describe_class(DeniedClaim)
+assert d["name"] == "DeniedClaim" and d["doc"] == "A claim the payer refused."
+assert d["mro"] == ["DeniedClaim", "Claim", "object"] and d["bases"] == ["Claim"]
+assert d["methods"] == ["appeal"] and d["attributes"] == {"STATUS": "Denied"} and d["properties"] == ["days_open"]
+assert describe_class(Claim)["methods"] == ["total"]
+assert instance_state(DeniedClaim("C-5003", 1250.5)) == {"claim_id": "C-5003", "billed": 1250.5}
+```
