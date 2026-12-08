@@ -12,7 +12,7 @@
   var state = null, busy = {}, jobsByKey = {}, polling = {};
   var sel = { size: "small", s3Records: 1000, s3DeltaFormats: ["csv"], dynamodbSize: "small", dynamodbRecords: 100, dynamodbDeltaFormats: ["csv"],
     docdbSize: "small", docdbRecords: 1000, docdbDeltaFormats: ["csv"],
-    streamSize: "small", streamDests: ["kafka", "sqs", "sqs_fifo"], streamRate: 10, streamMinutes: 5, streamCount: 25, sqsQueue: "", streamArchive: false, streamSqsArchive: false, streamKinesisArchive: false };
+    streamSize: "small", streamDests: ["kafka", "sqs", "sqs_fifo"], streamRate: 10, streamMinutes: 5, streamCount: 25, tabs: {}, panes: {}, service: "overview", rdsSize: "small", sqsQueue: "", streamArchive: false, streamSqsArchive: false, streamKinesisArchive: false };
   try { var saved = JSON.parse(localStorage.getItem("ct-sel") || "null"); if (saved) for (var k in saved) if (k in sel) sel[k] = saved[k]; } catch (e) {}
 
   var anchor = document.querySelector(".panel.soon");
@@ -67,6 +67,7 @@
   function num(n) { return n == null ? "?" : Number(n).toLocaleString("en-US"); }
   function bytes(n) {
     if (n == null) return "";
+    if (n === 0) return "0 KB";
     if (n >= 1e9) return (n / 1e9).toFixed(1) + " GB";
     if (n >= 1e6) return (n / 1e6).toFixed(1) + " MB";
     return Math.max(1, Math.round(n / 1e3)) + " KB";
@@ -92,6 +93,7 @@
       (s.jobs || []).forEach(track);
       render();
       refreshPeeks();
+      Object.keys(sel.tabs || {}).forEach(function (k) { if (sel.tabs[k] === "report") loadCardReport(k); });
     }).catch(function (e) {
       root.innerHTML = "";
       var p = el("div", "panel ct-error");
@@ -130,13 +132,16 @@
       if (job.status === "done") {
         var r = job.result || {};
         if (r.report) fetchReport(true);
-        var extra = r.report ? " Kafka " + num(r.kafka_messages) + " messages · SQS " + num(r.sqs_waiting) + " waiting · Kinesis " +
-            num(r.kinesis_records) + " records. Results are in 4 · Stream report."
-          : r.kinesis_archive ? " Archived " + num(r.records) + " records from Kinesis in " + num(r.files) + " files to S3."
-          : r.sqs_archive ? " Archived " + num(r.records) + " messages from " + r.queue + " in " + num(r.files) +
-            " files to S3 and deleted them from the queue." + (r.left_in_queue ? " Left " + num(r.left_in_queue) +
+        var extra = r.rds_load ? " Loaded " + num(r.rows) + " rows into RDS from " + num(r.files) + " " + (FORMAT_LABELS[r.format] || r.format) + " files."
+          : r.rds_deltas ? " Applied " + r.batches + " delta batch" + (r.batches === 1 ? "" : "es") + " to RDS: +" + num(r.inserts) +
+            " · ~" + num(r.updates) + " · −" + num(r.deletes) + "."
+          : r.report ? " Kafka " + num(r.kafka_messages) + " messages · SQS " + num(r.sqs_waiting) + " waiting · Kinesis " +
+            num(r.kinesis_records) + " records. Results are in the Report tabs of the Kafka, SQS and Kinesis cards."
+          : r.kinesis_archive ? " Delivered " + num(r.records) + " Kinesis records to S3 in " + num(r.files) + " files."
+          : r.sqs_archive ? " Delivered " + num(r.records) + " messages from " + r.queue + " to S3 in " + num(r.files) +
+            " files and removed them from the queue." + (r.left_in_queue ? " Left " + num(r.left_in_queue) +
             " messages that aren't change events in the queue." : "")
-          : r.tombstones_skipped != null ? " Archived " + num(r.records) + " events in " + num(r.files) + " files to S3." +
+          : r.tombstones_skipped != null ? " Delivered " + num(r.records) + " Kafka events to S3 in " + num(r.files) + " files." +
             (r.tombstones_skipped ? " Skipped " + num(r.tombstones_skipped) + " tombstones." : "")
           : r.events != null ? " " + num(r.events) + " events (+" + num(r.inserts) + " · ~" + num(r.updates) + " · −" +
             num(r.deletes) + ") at " + r.actual_rate + "/s."
@@ -152,8 +157,7 @@
 
   function updateProgress(job) {
     var bar = document.querySelector('[data-job="' + serviceOf(job) + '"]');
-    if (!bar) return render();
-    fillProgress(bar, job);
+    if (bar) fillProgress(bar, job);
   }
 
   function fillProgress(box, job) {
@@ -240,7 +244,9 @@
     h.appendChild(img);
     var t = el("div", "ct-title");
     t.appendChild(el("h2", null, title));
-    t.appendChild(el("span", null, sub));
+    var subEl = el("span", null, sub);
+    subEl.title = sub;   // the header shows one line; the full text on hover
+    t.appendChild(subEl);
     h.appendChild(t);
     c.appendChild(h);
     return c;
@@ -356,12 +362,13 @@
   }
 
   // Initial load + recurring deltas for a database card (DynamoDB, DocumentDB).
-  function loadControls(c, service, name, created, loaded) {
+  function loadControls(c, service, name, created, loaded, part) {
     var job = jobsByKey[service];
     var running = !!(job && job.status === "running");
     var targets = state.targets[service];
-
-    section(c, "Initial load");
+    var p0 = progress(service);
+    if (p0) c.appendChild(p0);
+    if (part === "initial") {
     var sizeKey = service + "Size";
     var size = loaded.size || sel[sizeKey];
     var row = el("div", "ct-controls");
@@ -382,7 +389,8 @@
     c.appendChild(row);
     if (loaded.initial && loaded.target) c.appendChild(el("p", "ct-meta", "Loaded: " + cap(loaded.size) + " (~" + num(loaded.target) + " records)."));
 
-    section(c, "Delta loads (recurring)");
+    }
+    if (part !== "delta") return;
     var recKey = service + "Records";
     var next = loaded.batches.length + 1;
     var fmtKey = service + "DeltaFormats";
@@ -416,37 +424,192 @@
     c.appendChild(drow);
     describe();
     c.appendChild(meta);
-    var p = progress(service);
-    if (p) c.appendChild(p);
     c.appendChild(history(loaded.batches, function (b) {
       return b.formats && b.formats.length && b.files ? api + "/" + service + "/download?batch=" + b.batch : null;
     }));
   }
 
-  // ---------- cards ----------
+  // ---------- layout: a fixed navigation on the left, one service at a time on the right ----------
+  function services() {
+    var S = state.streaming, list = [
+      { key: "rds", group: "Batch ingestion", label: "Amazon RDS", icon: "AmazonRDS.svg", ok: state.rds.created, jobs: ["rds"],
+        what: "PostgreSQL, loaded from the S3 landing zone",
+        facts: [["Tables", state.rds.tables_found + " of " + state.rds.tables_expected],
+          ["Loaded", state.rds.s3_load && state.rds.s3_load.state && state.rds.s3_load.state.size
+            ? cap(state.rds.s3_load.state.size) + " + " + (state.rds.s3_load.state.batches || []).length + " Δ" : "—"]],
+        build: function () { return tabbed(rdsCard(), "rds", rdsReport); } },
+      { key: "dynamodb", group: "Batch ingestion", label: "DynamoDB", icon: "AmazonDynamoDB.svg", ok: state.dynamodb.created, jobs: ["dynamodb"],
+        what: "Key-value tables, initial and delta loads",
+        facts: [["Items", num(state.dynamodb.tables.reduce(function (a, t) { return a + (t.items || 0); }, 0))],
+          ["Delta batches", num(state.dynamodb.loaded.batches.length)]],
+        build: function () { return tabbed(dynamoCard(), "dynamodb", dynamodbReport); } }];
+    if (state.docdb) list.push({ key: "docdb", group: "Batch ingestion", label: "DocumentDB", icon: "AmazonDocumentDB.svg", ok: state.docdb.created,
+      what: "MongoDB-compatible collections, initial and delta loads",
+      facts: [["Documents", num(state.docdb.collections.reduce(function (a, c) { return a + (c.documents || 0); }, 0))],
+        ["Delta batches", num(state.docdb.loaded.batches.length)]],
+      jobs: ["docdb"], build: function () { return tabbed(docdbCard(), "docdb", docdbReport); } });
+    list.push({ key: "s3", group: "Batch ingestion", label: "Amazon S3", icon: "AmazonSimpleStorageService.svg", ok: state.s3.exists, jobs: ["s3"],
+      what: "Data lake landing zone: files in 5 formats",
+      facts: [["Initial loads", num(state.sizes.reduce(function (a, z) { return a + Object.keys(state.s3.initial[z] || {}).length; }, 0))],
+        ["Delta batches", num(state.sizes.reduce(function (a, z) { return a + (state.s3.deltas[z] || []).length; }, 0))]],
+      build: function () { return tabbed(s3Card(), "s3", s3ReportBody); } });
+    if (S) {
+      list.push({ key: "kafka", group: "Real-time ingestion", label: "MSK · Kafka", icon: "AmazonMSK.svg", ok: S.kafka.created, jobs: [],
+        what: "Topics with partitions and offsets",
+        facts: [["Topics", num(S.kafka.topics.filter(function (t) { return t.exists; }).length)],
+          ["Messages", num(S.kafka.topics.reduce(function (a, t) { return a + (t.messages || 0); }, 0))]],
+        build: function () { return tabbed(mskCard(), "kafka", kafkaReport); } });
+      list.push({ key: "sqs", group: "Real-time ingestion", label: "Amazon SQS", icon: "AmazonSQS.svg", ok: S.sqs.created, jobs: [],
+        what: "Standard and FIFO queues, dead-letter queues",
+        facts: [["Queues", num(S.sqs.queues.filter(function (q) { return q.exists; }).length)],
+          ["Waiting", num(S.sqs.queues.reduce(function (a, q) { return a + (q.messages || 0); }, 0))]],
+        build: function () { return tabbed(sqsCard(), "sqs", sqsReport); } });
+      if (S.kinesis) list.push({ key: "kinesis", group: "Real-time ingestion", label: "Kinesis", icon: "AmazonKinesis.svg", ok: S.kinesis.created,
+        what: "Data stream with shards and sequence numbers",
+        facts: [["Shards", num((S.kinesis.shards || []).length)], ["Records", num(S.kinesis.records || 0)]],
+        jobs: [], build: function () { return tabbed(kinesisCard(), "kinesis", kinesisReport); } });
+      list.push({ key: "stream", group: "Real-time ingestion", label: "Change stream", icon: "AmazonMSK.svg", ok: !!S.stream.snapshot,
+        what: "Snapshot, live changes and delivery to S3",
+        facts: [["Snapshot rows", num(S.stream.snapshot_rows || 0)], ["Change events", num((S.stream.totals || {}).events || 0)]],
+        jobs: ["stream", "archive", "sqsarchive", "kinesisarchive"],
+        build: function () { return tabbed(streamCard(), "stream", streamReport); } });
+    }
+    return list;
+  }
+
   function render() {
     if (!state) return;
     root.innerHTML = "";
-    var grid = el("div", "ct-grid");
-    grid.appendChild(rdsCard());
-    grid.appendChild(dynamoCard());
-    if (state.docdb) grid.appendChild(docdbCard());
-    root.appendChild(grid);
-    root.appendChild(s3Card());
-    if (state.streaming) {
-      var sgrid = el("div", "ct-grid ct-grid-2");
-      sgrid.appendChild(mskCard());
-      sgrid.appendChild(sqsCard());
-      if (state.streaming.kinesis) sgrid.appendChild(kinesisCard());
-      root.appendChild(sgrid);
-      root.appendChild(streamCard());
-    }
-    root.appendChild(noteEl);
+    var list = services();
+    var overview = { key: "overview", label: "Overview", icon: "AWSControlTower.svg", jobs: [], ok: true,
+      build: function () { return overviewPage(list); } };
+    var current = sel.service === "overview" ? overview : list.filter(function (x) { return x.key === sel.service; })[0] || overview;
+    var layout = el("div", "ct-layout");
+    var nav = el("nav", "ct-nav");
+    nav.setAttribute("aria-label", "Services");
+    var group = null;
+    [overview].concat(list).forEach(function (x) {
+      if (x.group && x.group !== group) { group = x.group; nav.appendChild(el("h6", null, group)); }
+      var b = el("button", x === current ? "on" : null);
+      b.type = "button";
+      if (x === current) b.setAttribute("aria-current", "page");
+      var img = new Image();
+      img.src = ICONS + x.icon;
+      img.alt = "";
+      b.appendChild(img);
+      b.appendChild(el("span", "ct-nav-label", x.label));
+      var running = x.jobs.some(function (k) { var j = jobsByKey[k]; return j && j.status === "running"; });
+      if (x !== overview) {
+        var dot = el("span", "ct-dot " + (running ? "busy" : x.ok ? "ok" : ""));
+        dot.title = running ? "Working…" : x.ok ? "Created" : "Not created yet";
+        b.appendChild(dot);
+      }
+      b.addEventListener("click", function () { if (x !== current) openService(x.key); });
+      nav.appendChild(b);
+    });
+    var main = el("div", "ct-main");
+    main.appendChild(current.build());
+    main.appendChild(noteEl);
+    layout.appendChild(nav);
+    layout.appendChild(main);
+    root.appendChild(layout);
+  }
+
+  function openService(key) {
+    sel.service = key;
+    save();
+    if (sel.tabs && sel.tabs[key] === "report") loadCardReport(key);
+    render();
+    var layout = document.querySelector(".ct-layout");
+    var top = layout.getBoundingClientRect().top + window.scrollY - 80;
+    if (window.scrollY > top) window.scrollTo({ top: top, behavior: "smooth" });
+  }
+
+  // Overview: batch ingestion first, then real-time ingestion, one tile per service.
+  function overviewPage(list) {
+    var page = el("section", "ct-overview");
+    var intro = {
+      "Batch ingestion": "Databases and the S3 landing zone, filled with an initial load and recurring delta batches.",
+      "Real-time ingestion": "Change events as they happen, through Kafka, SQS and Kinesis, delivered to the S3 data lake."
+    };
+    ["Batch ingestion", "Real-time ingestion"].forEach(function (g) {
+      var items = list.filter(function (x) { return x.group === g; });
+      if (!items.length) return;
+      var sec = el("div", "ct-ov-group");
+      var h = el("div", "ct-ov-head");
+      h.appendChild(el("h2", null, g));
+      var done = items.filter(function (x) { return x.ok; }).length;
+      h.appendChild(el("span", "ct-chip", done + " of " + items.length + " set up"));
+      sec.appendChild(h);
+      sec.appendChild(el("p", "ct-meta", intro[g]));
+      var grid = el("div", "ct-ov-grid");
+      items.forEach(function (x) {
+        var running = x.jobs.some(function (k) { var j = jobsByKey[k]; return j && j.status === "running"; });
+        var t = el("button", "ct-ov-tile");
+        t.type = "button";
+        var top = el("div", "ct-ov-top");
+        var img = new Image();
+        img.src = ICONS + x.icon;
+        img.alt = "";
+        top.appendChild(img);
+        var name = el("div");
+        name.appendChild(el("b", null, x.label));
+        name.appendChild(el("span", null, x.what));
+        top.appendChild(name);
+        t.appendChild(top);
+        var facts = el("dl", "ct-ov-facts");
+        (x.facts || []).forEach(function (f) {
+          var d = el("div");
+          d.appendChild(el("dt", null, f[0]));
+          d.appendChild(el("dd", null, f[1]));
+          facts.appendChild(d);
+        });
+        t.appendChild(facts);
+        var st = el("span", "ct-ov-status " + (running ? "busy" : x.ok ? "ok" : ""));
+        st.appendChild(el("span", "ct-dot"));
+        st.appendChild(document.createTextNode(running ? "Working…" : x.ok ? "Set up" : "Not set up yet"));
+        t.appendChild(st);
+        t.addEventListener("click", function () { openService(x.key); });
+        grid.appendChild(t);
+      });
+      sec.appendChild(grid);
+      page.appendChild(sec);
+    });
+    return page;
+  }
+
+  // Sub-tabs inside a card or report. Returns the id of the one showing.
+  function panes(box, key, list) {
+    sel.panes = sel.panes || {};
+    var cur = sel.panes[key];
+    if (!list.some(function (x) { return x[0] === cur; })) cur = list[0][0];
+    var bar = el("div", "ct-panes");
+    bar.setAttribute("role", "tablist");
+    list.forEach(function (x) {
+      var b = el("button", x[0] === cur ? "on" : null, x[1]);
+      b.type = "button";
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", x[0] === cur ? "true" : "false");
+      b.addEventListener("click", function () { sel.panes[key] = x[0]; save(); render(); });
+      bar.appendChild(b);
+    });
+    box.appendChild(bar);
+    return cur;
+  }
+
+  function howBox(summary, text) {
+    var d = el("details", "ct-how");
+    d.appendChild(el("summary", null, summary));
+    d.appendChild(el("p", null, text));
+    return d;
   }
 
   function rdsCard() {
     var r = state.rds;
     var c = card("Amazon RDS", "AmazonRDS.svg", "PostgreSQL · instance " + r.instance);
+    var pane = panes(c, "rds", [["model", "Data model"], ["load", "Load from S3"], ["script", "Python script"]]);
+    if (pane === "load") { rdsLoad(c, r); return c; }
+    if (pane === "script") { rdsScript(c, r); return c; }
     var text;
     if (r.created) text = "Data model created: " + r.tables_found + " tables in " + r.database + "." + r.schema;
     else if (r.error) text = r.error;
@@ -465,10 +628,132 @@
     return c;
   }
 
+  // Load the S3 landing zone into RDS, like aws_s3.table_import_from_s3: initial load, then the delta batches.
+  function rdsLoad(c, r) {
+    var job = jobsByKey.rds;
+    var running = !!(job && job.status === "running");
+    var p = progress("rds");
+    if (p) c.appendChild(p);
+    if (!r.created) {
+      c.appendChild(statusRow(false, "Create the data model first (Data model tab)."));
+      return;
+    }
+    var L = r.s3_load || { state: {}, sizes: {} };
+    if (L.error) c.appendChild(el("p", "ct-meta", L.error));
+    var st = L.state || {}, sizes = Object.keys(L.sizes || {});
+    var goS3 = button("Open Amazon S3", false, function () { openService("s3"); }, { secondary: true, small: true });
+    if (!sizes.length) {
+      c.appendChild(statusRow(false, !L.bucket_exists ? "Create the landing-zone bucket and an initial load on the S3 card first."
+        : "Create an initial load on the S3 card first (Initial load tab), in CSV, JSON Lines, Parquet or zipped CSV."));
+      c.appendChild(goS3);
+      return;
+    }
+    var batchesIn = function (z) { return (L.sizes[z] || {}).batches || []; };
+    var applied = (st.batches || []).length;
+    var pending = st.size ? batchesIn(st.size).filter(function (b) {
+      return !(st.batches || []).some(function (a) { return a.batch === b.batch; });
+    }) : [];
+    c.appendChild(statusRow(!!st.size, st.size
+      ? "Loaded the " + st.size + " initial load (" + (FORMAT_LABELS[st.format] || st.format) + ", " + num(st.rows) + " rows) · " +
+        applied + " of " + batchesIn(st.size).length + " delta batches applied"
+      : "Nothing loaded yet."));
+
+    var size = st.size || (sizes.indexOf(sel.rdsSize) >= 0 ? sel.rdsSize : sizes[0]);
+    var row = el("div", "ct-controls");
+    row.appendChild(choice("Initial load in S3", sizes.map(function (z) {
+      var o = L.sizes[z];
+      return { value: z, label: cap(z) + " · " + (o.format ? (FORMAT_LABELS[o.format] || o.format) : "XML only") + " · " +
+        o.batches.length + (o.batches.length === 1 ? " delta batch" : " delta batches") };
+    }), size, !!st.size || running, function (v) { sel.rdsSize = v; save(); render(); }));
+    c.appendChild(row);
+
+    var actions = el("div", "ct-actions");
+    actions.appendChild(button(busy["rds-load"] ? "Starting…" : st.size ? "Initial data loaded" : "Load initial data from S3",
+      !!st.size || running || busy["rds-load"] || !(L.sizes[size] && L.sizes[size].format), function () {
+        run("rds-load", "RDS: load the " + size + " initial load from S3", function () {
+          return request("POST", api + "/rds/load", { size: size });
+        });
+      }, { done: !!st.size }));
+    actions.appendChild(button(busy["rds-deltas"] ? "Starting…" : pending.length ? "Apply " + pending.length + " new delta batch" +
+      (pending.length === 1 ? "" : "es") : "No new delta batches", !st.size || !pending.length || running || busy["rds-deltas"], function () {
+        run("rds-deltas", "RDS: apply " + pending.length + " delta batch" + (pending.length === 1 ? "" : "es") + " from S3", function () {
+          return request("POST", api + "/rds/deltas");
+        });
+      }, { secondary: !pending.length }));
+    if (st.size) actions.appendChild(deleteButton(busy["rds-del"] ? "Deleting…" : "Delete loaded data", running || busy["rds-del"],
+      "Empty every " + r.database + " table so you can load again, maybe another size? The tables stay.", function () {
+        run("rds-del", "Delete RDS data", function () { return request("DELETE", api + "/rds/data"); });
+      }));
+    actions.appendChild(goS3);
+    c.appendChild(actions);
+
+    if (st.batches && st.batches.length) {
+      var ul = el("ul", "ct-sink-runs");
+      st.batches.slice(-4).reverse().forEach(function (b) {
+        var li = el("li");
+        li.appendChild(el("b", null, "Batch " + b.batch));
+        li.appendChild(el("span", null, (FORMAT_LABELS[b.format] || b.format) + " · +" + num(b.inserts) + " inserted · " +
+          num(b.updates) + " updated · " + num(b.deletes) + " deleted"));
+        ul.appendChild(li);
+      });
+      c.appendChild(ul);
+    }
+    c.appendChild(howBox("How it works", "Like aws_s3.table_import_from_s3 on RDS for PostgreSQL: the initial load empties the tables, " +
+      "then COPYs every part file of s3://" + state.s3.bucket + "/<format>/" + size + "/initial/ into them, parent tables first. " +
+      "Delta batches are applied in order, one transaction per batch: inserts parent tables first, then updates (the last one per row), " +
+      "then deletes child tables first, so every foreign key stays valid. CSV is read when it's there, else zipped CSV, JSON Lines or " +
+      "Parquet; XML isn't read. Generate more batches on the S3 card, then apply them here. What's been loaded is kept in " +
+      r.database + ".public.control_tower_loads."));
+  }
+
+  // The same load as a Python script students download and run on their own machine.
+  function codeBlock(text) {
+    var w = el("div", "ct-code");
+    w.appendChild(el("pre", null, text));
+    var b = el("button", "ct-copy", "Copy");
+    b.type = "button";
+    b.addEventListener("click", function () {
+      var done = function () { b.textContent = "Copied"; setTimeout(function () { b.textContent = "Copy"; }, 1500); };
+      if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, function () {});
+    });
+    w.appendChild(b);
+    return w;
+  }
+
+  function rdsScript(c, r) {
+    c.appendChild(el("p", "ct-meta", "rds_load_from_s3.py does what the Load from S3 tab does, from your machine: it reads the " +
+      "landing-zone files with boto3 and COPYs them into " + r.database + " with psycopg, then applies the new delta batches. " +
+      "It keeps track in the same table as the page, so you can mix the two."));
+    var row = el("div", "ct-actions");
+    row.appendChild(link("Download rds_load_from_s3.py", api + "/rds/script", false, false, "ct-btn"));
+    row.appendChild(link("View the script ↗", api + "/rds/script?view=true", false, true));
+    c.appendChild(row);
+    var steps = el("ol", "ct-steps");
+    var step = function (title, cmd) {
+      var li = el("li");
+      li.appendChild(el("b", null, title));
+      if (cmd) li.appendChild(codeBlock(cmd));
+      steps.appendChild(li);
+    };
+    step("Install the libraries (once)", "pip install boto3 \"psycopg[binary]\" pyarrow");
+    step("Load: the initial load if it isn't there yet, then every new delta batch", "python rds_load_from_s3.py --size small");
+    step("Later, after new delta batches on the S3 card", "python rds_load_from_s3.py --deltas-only");
+    step("Other options", "python rds_load_from_s3.py --status              # what's loaded, what's waiting in S3\n" +
+      "python rds_load_from_s3.py --size medium --reload # empty the tables, load another size\n" +
+      "python rds_load_from_s3.py --help");
+    c.appendChild(steps);
+    c.appendChild(howBox("Before you run it", "Create the RDS data model (Data model tab) and an S3 initial load (Amazon S3, Initial load " +
+      "tab). The script connects to S3 at http://localhost:4566 and to Postgres at " + (r.host_endpoint || "localhost:7001") +
+      " as " + (r.user || "tinitiate") + "; its defaults match this environment, and --host, --port, --user, --password and " +
+      "--endpoint change them. The company (" + slug + ") is filled in already."));
+  }
+
   function dynamoCard() {
     var d = state.dynamodb;
     var c = card("Amazon DynamoDB", "AmazonDynamoDB.svg", d.tables_expected + " tables · keys from the primary keys · an index per foreign key");
-    c.appendChild(statusRow(d.created, d.created ? "Data model created: " + d.tables_found + " tables"
+    var pane = panes(c, "dynamodb", [["model", "Data model"], ["initial", "Initial load"], ["delta", "Delta loads"]]);
+    var top = pane === "model" ? c : el("div");
+    top.appendChild(statusRow(d.created, d.created ? "Data model created: " + d.tables_found + " tables"
       : d.tables_found + " of " + d.tables_expected + " tables exist"));
     var row = el("div", "ct-actions");
     row.appendChild(button(busy.ddb ? "Creating…" : d.created ? "Data model created" : "Create data model (DDL)",
@@ -476,39 +761,41 @@
       { done: d.created }));
     row.appendChild(link("Download DDL script", api + "/dynamodb/ddl"));
     if (d.admin_url) row.appendChild(link("Browse tables ↗", d.admin_url, false, true));
-    c.appendChild(row);
-    loadControls(c, "dynamodb", "DynamoDB", d.created, d.loaded);
+    top.appendChild(row);
+    loadControls(c, "dynamodb", "DynamoDB", d.created, d.loaded, pane);
     var ul = el("ul", "ct-tables");
     d.tables.forEach(function (t) {
       ul.appendChild(el("li", t.exists ? "ok" : "", t.name + (t.exists ? " · " + num(t.items) : "")));
     });
-    c.appendChild(ul);
+    top.appendChild(ul);
     return c;
   }
 
   function docdbCard() {
     var d = state.docdb;
     var c = card("Amazon DocumentDB", "AmazonDocumentDB.svg", "MongoDB-compatible · cluster " + d.cluster);
+    var pane = panes(c, "docdb", [["model", "Data model"], ["initial", "Initial load"], ["delta", "Delta loads"]]);
+    var top = pane === "model" ? c : el("div");
     var text;
     if (d.error) text = d.error;
     else if (d.created) text = "Data model created: " + d.collections_found + " collections in database " + d.database;
     else if (!d.cluster_status) text = "Not created. The first click also starts the shared cluster (can take a minute).";
     else if (d.cluster_status !== "available") text = "Cluster is " + d.cluster_status + "…";
     else text = d.collections_found + " of " + d.collections_expected + " collections exist";
-    c.appendChild(statusRow(d.created, text));
+    top.appendChild(statusRow(d.created, text));
     var row = el("div", "ct-actions");
     row.appendChild(button(busy.docdb ? "Creating…" : d.created ? "Data model created" : "Create data model (DDL)",
       d.created || busy.docdb, function () { run("docdb", "Create DocumentDB data model", function () { return request("POST", api + "/docdb"); }); },
       { done: d.created }));
     row.appendChild(link("Download DDL script", api + "/docdb/ddl"));
-    c.appendChild(row);
-    loadControls(c, "docdb", "DocumentDB", d.created, d.loaded);
+    top.appendChild(row);
+    loadControls(c, "docdb", "DocumentDB", d.created, d.loaded, pane);
     var ul = el("ul", "ct-tables");
     d.collections.forEach(function (col) {
       ul.appendChild(el("li", col.exists ? "ok" : "", col.name + (col.exists ? " · " + num(col.documents) : "")));
     });
-    c.appendChild(ul);
-    c.appendChild(el("p", "ct-meta", "Connect with Compass or mongosh: " + d.connection_string + " (password in the README)."));
+    top.appendChild(ul);
+    top.appendChild(el("p", "ct-meta", "Connect with Compass or mongosh: " + d.connection_string + " (password in the README)."));
     return c;
   }
 
@@ -517,24 +804,37 @@
     var job = jobsByKey.s3;
     var running = !!(job && job.status === "running");
     var c = card("Amazon S3 · landing zone", "AmazonSimpleStorageService.svg", "s3://" + s.bucket);
-    c.classList.add("ct-wide");
-    c.appendChild(statusRow(s.exists, s.exists ? "Bucket created" : "Bucket not created yet"));
+    var pane = panes(c, "s3", [["buckets", "Buckets"], ["initial", "Initial load"], ["delta", "Delta loads"]]);
+    var top = pane === "buckets" ? c : el("div");
+    top.appendChild(statusRow(s.exists, s.exists ? "Bucket created" : "Bucket not created yet"));
     var row = el("div", "ct-actions");
     row.appendChild(button(busy.bucket ? "Creating…" : s.exists ? "Bucket created" : "Create landing-zone bucket",
       s.exists || busy.bucket, function () { run("bucket", "Create bucket", function () { return request("POST", api + "/s3/bucket"); }); },
       { done: s.exists }));
-    c.appendChild(row);
+    var zones = s.zones || [];
+    var zonesMade = zones.filter(function (z) { return z.exists; });
+    var allZones = zones.length && zonesMade.length === zones.length;
+    row.appendChild(button(busy.zones ? "Creating…" : allZones ? "Zone buckets created" : "Add zone buckets (raw · curated · analytics)",
+      allZones || busy.zones, function () {
+        run("zones", "Create zone buckets", function () { return request("POST", api + "/s3/zones"); });
+      }, { done: allZones, secondary: !allZones }));
+    if (zonesMade.length) row.appendChild(deleteButton(busy["zones-del"] ? "Deleting…" : "Delete zone buckets", busy["zones-del"],
+      "Delete " + zonesMade.map(function (z) { return z.bucket; }).join(", ") + " and every file in them? The landing zone stays.", function () {
+        run("zones-del", "Delete zone buckets", function () { return request("DELETE", api + "/s3/zones"); });
+      }));
+    top.appendChild(row);
+    if (zones.length) top.appendChild(el("p", "ct-meta", "Data-lake zones: " + zones.map(function (z) {
+      return "s3://" + z.bucket + (z.exists ? " ✓" : " (not created)");
+    }).join(" · ") + ". Landing zone = files as they arrive, raw = kept as received, curated = cleaned and typed, " +
+      "analytics = ready for reports. Loads go to the landing zone; the other zones are for your own jobs (Glue, Athena, Spark)."));
     var p = progress("s3");
     if (p) c.appendChild(p);
 
-    var cols = el("div", "ct-s3");
-    var left = el("div"), right = el("div");
-    cols.appendChild(left);
-    cols.appendChild(right);
-    c.appendChild(cols);
+    var left = el("div", "ct-pane"), right = el("div", "ct-pane");
+    if (pane === "initial") c.appendChild(left);
+    else if (pane === "delta") c.appendChild(right);
 
     // Initial load: one button per format, split into part files.
-    section(left, "Initial load");
     var controls = el("div", "ct-controls");
     controls.appendChild(sizeSelect("Data size", sel.size, state.targets.s3, function (v) { sel.size = v; save(); render(); },
       false, state.files));
@@ -576,7 +876,8 @@
     left.appendChild(list);
 
     // Recurring deltas for the chosen base size, written only in the formats picked here.
-    section(right, "Delta loads (recurring)");
+    right.appendChild(sizeSelect("Builds on the initial load of", sel.size, state.targets.s3, function (v) { sel.size = v; save(); render(); },
+      false, state.files));
     var fmts = state.formats.filter(function (f) { return have[f]; });
     var batches = s.deltas[sel.size] || [];
     var next = batches.length + 1;
@@ -615,15 +916,211 @@
       return api + "/s3/download?size=" + sel.size + "&load=delta&batch=" + b.batch;
     }));
 
-    c.appendChild(el("p", "ct-meta", "Record counts are totals across all tables. Master tables (customers, products, accounts) stay small; " +
-      "transaction tables (orders, payments, transactions) grow, with up to three years of history. Medium and Large split big tables into " +
-      "10 and 100 files (at least 1,000 records per file). Each folder has a _manifest.json listing its files and row counts. Delta rows carry " +
-      "change_type (INSERT, UPDATE or DELETE), change_ts and batch_id. A batch is about 70% inserts, 20% updates and 10% deletes, and " +
-      "every table's file gets all three. Deletes take a transaction with its child rows (an order with its items and payments), " +
-      "or a master row nothing uses yet, so every foreign key stays valid."));
     return c;
   }
 
+  // ---------- tabs: every card has "Control Tower" (its buttons) and "Report" (counts) ----------
+  var reports = {}, reportBusy = {};
+  var TAB_ICONS = {   // sliders for the controls, a bar chart for the report
+    ct: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">' +
+      '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/>' +
+      '<circle cx="17" cy="18" r="2"/></svg>',
+    report: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">' +
+      '<path d="M3 20h18"/><path d="M7 16v-5"/><path d="M12 16V5"/><path d="M17 16V9"/></svg>'
+  };
+  var GET_REPORTS = { rds: 1, dynamodb: 1, docdb: 1, s3: 1 };   // GET /api/companies/<slug>/<key>/report
+
+  function tabbed(c, key, reportFn) {
+    var tab = sel.tabs && sel.tabs[key] === "report" ? "report" : "ct";
+    var bar = el("div", "ct-tabs");
+    bar.setAttribute("role", "tablist");
+    [["ct", "Control Tower"], ["report", "Report"]].forEach(function (t) {
+      var b = el("button", t[0] === tab ? "on" : null);
+      b.type = "button";
+      b.title = t[1];
+      b.setAttribute("aria-label", t[1]);
+      b.innerHTML = TAB_ICONS[t[0]];
+      b.appendChild(el("span", null, t[1]));
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", t[0] === tab ? "true" : "false");
+      b.addEventListener("click", function () {
+        if (t[0] === tab) return;
+        sel.tabs = sel.tabs || {};
+        sel.tabs[key] = t[0];
+        save();
+        if (t[0] === "report") loadCardReport(key);
+        render();
+      });
+      bar.appendChild(b);
+    });
+    var head = c.querySelector(".ct-head");
+    head.parentNode.insertBefore(bar, head.nextSibling);   // a Material tab strip under the header
+    if (tab === "report") {
+      Array.prototype.slice.call(c.children).forEach(function (ch) { if (ch !== head && ch !== bar) c.removeChild(ch); });
+      var box = el("div", "ct-rep");
+      reportFn(box);
+      c.appendChild(box);
+    }
+    return c;
+  }
+
+  function loadCardReport(key) {
+    if (key === "kafka" || key === "sqs" || key === "kinesis") return fetchReport(false);
+    if (!GET_REPORTS[key] || reportBusy[key]) return;
+    if (key === "s3" && !(state && state.s3.exists)) { reports.s3 = null; return; }
+    reportBusy[key] = true;
+    request("GET", api + "/" + key + "/report").then(function (r) { reports[key] = r; }).catch(function (e) {
+      reports[key] = { error: e.message };
+    }).then(function () { delete reportBusy[key]; render(); });
+  }
+
+  // Refresh button and "as of" line. Returns false while there's nothing to show yet.
+  function repHead(box, key, r) {
+    var row = el("div", "ct-rep-head");
+    row.appendChild(button(reportBusy[key] ? "Counting…" : "Refresh", !!reportBusy[key], function () { loadCardReport(key); render(); },
+      { secondary: true, small: true }));
+    if (r && r.ran) row.appendChild(el("span", "ct-meta", "As of " + r.ran.slice(0, 16).replace("T", " ") + " UTC" +
+      (r.seconds != null ? " · " + r.seconds + " s" : "")));
+    box.appendChild(row);
+    if (!r) { box.appendChild(el("p", "ct-meta", "Counting…")); return false; }
+    if (r.error) { box.appendChild(el("p", "ct-meta", r.error)); return false; }
+    return true;
+  }
+
+  function stats(box, items) {
+    var w = el("div", "ct-stats");
+    items.forEach(function (s) {
+      var b = el("div");
+      b.appendChild(el("b", null, s[1]));
+      b.appendChild(el("span", null, s[0]));
+      w.appendChild(b);
+    });
+    box.appendChild(w);
+  }
+
+  function dash(v) { return v == null ? "—" : v; }
+  function size(n) { return n == null ? "—" : bytes(n); }
+  function total(list, k) { return list.reduce(function (a, x) { return a + (x[k] || 0); }, 0); }
+
+  function loadsLine(box, loaded) {
+    if (!loaded || !loaded.initial) { box.appendChild(el("p", "ct-meta", "No initial load yet.")); return; }
+    var b = loaded.batches || [];
+    box.appendChild(el("p", "ct-meta", "Initial load: " + cap(loaded.size || "") + (loaded.target ? " (~" + num(loaded.target) + " records)" : "") +
+      " · " + b.length + (b.length === 1 ? " delta batch" : " delta batches") +
+      (b.length ? " (+" + num(total(b, "inserts")) + " · ~" + num(total(b, "updates")) + " · −" + num(total(b, "deletes")) + ")" : "") + "."));
+  }
+
+  function rdsReport(box) {
+    var r = reports.rds;
+    if (!repHead(box, "rds", r)) return;
+    var t = r.tables.filter(function (x) { return x.exists; });
+    stats(box, [["Tables", t.length + " of " + r.tables.length], ["Rows", num(total(t, "rows"))], ["Database size", size(r.db_bytes)]]);
+    box.appendChild(grid(["Table", "Rows", "Size", "Cols", "FKs"], r.tables.map(function (x) {
+      return { cells: [x.table, dash(x.rows), size(x.bytes), x.columns, x.foreign_keys] };
+    })));
+    box.appendChild(el("p", "ct-meta", "Database " + r.database + ", schema " + r.schema + ", on instance " + r.instance +
+      ". The RDS card creates the tables only; rows are what you load yourself."));
+  }
+
+  function dynamodbReport(box) {
+    var r = reports.dynamodb;
+    if (!repHead(box, "dynamodb", r)) return;
+    var t = r.tables.filter(function (x) { return x.exists; });
+    var b = (r.loaded && r.loaded.batches) || [];
+    stats(box, [["Tables", t.length + " of " + r.tables.length], ["Items", num(total(t, "items"))],
+      ["Indexes", num(total(t, "indexes"))], ["Delta batches", num(b.length)]]);
+    box.appendChild(grid(["Table (" + slug + "-…)", "Items", "Key", "Indexes"], r.tables.map(function (x) {
+      return { cells: [x.table.replace(slug + "-", ""), dash(x.items), x.keys, x.indexes] };
+    })));
+    loadsLine(box, r.loaded);
+  }
+
+  function docdbReport(box) {
+    var r = reports.docdb;
+    if (!repHead(box, "docdb", r)) return;
+    var t = r.collections.filter(function (x) { return x.exists; });
+    var b = (r.loaded && r.loaded.batches) || [];
+    stats(box, [["Collections", t.length + " of " + r.collections.length], ["Documents", num(total(t, "documents"))],
+      ["Data size", size(r.db_bytes)], ["Delta batches", num(b.length)]]);
+    box.appendChild(grid(["Collection", "Documents", "Size", "Indexes"], r.collections.map(function (x) {
+      return { cells: [x.collection, dash(x.documents), size(x.bytes), dash(x.indexes)] };
+    })));
+    loadsLine(box, r.loaded);
+  }
+
+  function s3ReportBody(box) {
+    if (!state.s3.exists) { box.appendChild(el("p", "ct-meta", "Create the landing-zone bucket first (Control Tower tab).")); return; }
+    var r = reports.s3;
+    if (!repHead(box, "s3", r)) return;
+    var buckets = r.buckets.filter(function (b) { return b.exists; });
+    stats(box, [["Buckets", num(buckets.length)], ["Objects", num(total(buckets, "objects"))], ["Size", bytes(total(buckets, "bytes"))],
+      ["Records", num(total(buckets, "records"))]]);
+    var rp = panes(box, "s3-report", [["buckets", "Buckets"], ["tables", "Records per table"], ["folders", "Folders"]]);
+    if (rp === "buckets") box.appendChild(grid(["Bucket", "Zone", "Objects", "Size", "Records"], buckets.map(function (b) {
+      return { cells: [b.bucket, b.zone, b.objects, bytes(b.bytes), dash(b.records)] };
+    })));
+    if (rp === "tables" && !r.tables.length) box.appendChild(el("p", "ct-meta", "No loads in the landing zone yet."));
+    if (rp === "tables" && r.tables.length) {
+      var sizes = state.sizes.filter(function (z) {
+        return r.tables.some(function (t) { return t.initial[z] != null || t.delta[z] != null; });
+      });
+      var headers = ["Table"];
+      sizes.forEach(function (z) { headers.push(cap(z), "Δ " + cap(z)); });
+      headers.push("Files", "Size");
+      var tot = { files: 0, bytes: 0 };
+      var rows = r.tables.map(function (t) {
+        var cells = [t.table];
+        sizes.forEach(function (z) {
+          cells.push(dash(t.initial[z]), dash(t.delta[z]));
+          tot[z] = (tot[z] || 0) + (t.initial[z] || 0);
+          tot["d" + z] = (tot["d" + z] || 0) + (t.delta[z] || 0);
+        });
+        tot.files += t.files;
+        tot.bytes += t.bytes;
+        return { cells: cells.concat([t.files, bytes(t.bytes)]) };
+      });
+      var tc = ["Total"];
+      sizes.forEach(function (z) { tc.push(tot[z], tot["d" + z]); });
+      rows.push({ total: true, cells: tc.concat([tot.files, bytes(tot.bytes)]) });
+      box.appendChild(grid(headers, rows));
+    }
+    if (rp === "folders" && !r.loads.length && !r.archives.length) box.appendChild(el("p", "ct-meta", "No folders yet."));
+    if (rp === "folders" && (r.loads.length || r.archives.length)) {
+      box.appendChild(grid(["Folder", "Files", "Size", "Records"], r.loads.slice(0, 15).map(function (f) {
+        return { cells: [f.folder, f.files, bytes(f.bytes), dash(f.records)] };
+      }).concat(r.archives.map(function (a) {
+        return { cells: [a.prefix + " (" + a.source + ")", a.files, bytes(a.bytes), a.records] };
+      }))));
+      if (r.loads.length > 15) box.appendChild(el("p", "ct-meta", (r.loads.length - 15) + " more folders: use Download on the Control Tower tab, or the API."));
+    }
+    box.appendChild(el("p", "ct-meta", "Records from each folder's _manifest.json; every format counts in the bucket total. " +
+      "Per table each load counts once; Δ = delta rows."));
+  }
+
+  function streamReport(box) {
+    var S = state.streaming, st = S.stream || {}, A = S.archive || {};
+    var t = st.totals || {};
+    stats(box, [["Snapshot rows", num(st.snapshot_rows || 0)], ["Change events", num(t.events || 0)],
+      ["+ / ~ / −", num(t.inserts || 0) + " / " + num(t.updates || 0) + " / " + num(t.deletes || 0)], ["Held back", num(st.pending || 0)]]);
+    var runs = (st.runs || []).slice().reverse();
+    var rp = panes(box, "stream-report", [["runs", "Recent runs"], ["deliveries", "Deliveries to S3"]]);
+    if (rp === "runs") {
+    if (runs.length) box.appendChild(grid(["Started (UTC)", "Events", "Rate", "+ / ~ / −", "Destinations"], runs.map(function (r) {
+      return { cells: [r.started.slice(0, 16).replace("T", " "), r.events, r.actual_rate + "/s",
+        num(r.inserts) + " / " + num(r.updates) + " / " + num(r.deletes),
+        r.destinations.map(function (d) { return S.destinations[d]; }).join(", ")] };
+    })));
+    else box.appendChild(el("p", "ct-meta", "No stream runs yet."));
+    }
+    if (rp !== "deliveries") return;
+    var arch = [["Kafka → S3", A.prefix, A.files, A.bytes, A.records]];
+    if (A.sqs) arch.push(["SQS → S3", A.sqs.prefix, A.sqs.files, A.sqs.bytes, A.sqs.records]);
+    if (A.kinesis) arch.push(["Kinesis → S3", A.kinesis.prefix, A.kinesis.files, A.kinesis.bytes, A.kinesis.records]);
+    box.appendChild(el("p", "ct-meta", "Files delivered to s3://" + (A.bucket || "") + "/"));
+    box.appendChild(grid(["Archive", "Folder", "Files", "Size", "Events"], arch.map(function (a) {
+      return { cells: [a[0], a[1] || "", a[2] || 0, bytes(a[3] || 0), a[4] || 0] };
+    })));
+  }
 
   // ---------- real-time streaming: Amazon MSK (Kafka) and Amazon SQS ----------
   var peeks = {};   // "kafka:<table>" or "sqs:<queue>" -> { loading, data, error }
@@ -775,19 +1272,21 @@
   function mskCard() {
     var k = state.streaming.kafka;
     var c = card("Amazon MSK · Kafka", "AmazonMSK.svg", "Cluster " + k.cluster + " · " + k.partitions + " partitions per topic · keyed by primary key");
+    var pane = panes(c, "kafka", [["topics", "Topics"], ["consumer", "Sample consumer"]]);
+    var top = pane === "topics" ? c : el("div");
     var text;
     if (k.error) text = k.error;
     else if (k.created) text = "Topics created: " + k.topics.length + " topics, one per table";
     else if (!k.cluster_status) text = "Not created. The first click also starts the shared Kafka cluster (a few seconds).";
     else if (k.cluster_status !== "ACTIVE") text = "Cluster is " + k.cluster_status.toLowerCase() + "…";
     else text = k.topics.filter(function (t) { return t.exists; }).length + " of " + k.topics.length + " topics exist";
-    c.appendChild(statusRow(k.created, text));
+    top.appendChild(statusRow(k.created, text));
     var row = el("div", "ct-actions");
     row.appendChild(button(busy.kafka ? "Creating…" : k.created ? "Topics created" : "Create Kafka topics",
       k.created || busy.kafka, function () { run("kafka", "Create Kafka topics", function () { return request("POST", api + "/kafka"); }); },
       { done: k.created }));
     if (k.ui_url) row.appendChild(link("Browse topics ↗", k.ui_url, !k.created, true));
-    c.appendChild(row);
+    top.appendChild(row);
     if (k.bootstrap_host) c.appendChild(el("p", "ct-meta", "Bootstrap servers: " + k.bootstrap_host + " from your machine, " +
       k.bootstrap + " from other containers. No authentication."));
     var ul = el("ul", "ct-qlist");
@@ -804,8 +1303,11 @@
       var p = peekPanel("kafka:" + t.table, "Each shows its partition, offset, key and value; a null value is a tombstone.");
       if (p) ul.appendChild(p);
     });
-    c.appendChild(ul);
-    if (k.created) sampleConsumer(c);
+    top.appendChild(ul);
+    if (pane === "consumer") {
+      if (k.created) sampleConsumer(c);
+      else c.appendChild(el("p", "ct-meta", "Create the Kafka topics first."));
+    }
     return c;
   }
 
@@ -813,7 +1315,6 @@
   var consumed = null;   // last result, kept across re-renders
   function sampleConsumer(c) {
     var group = slug + "-sample-consumer";
-    section(c, "Sample consumer");
     c.appendChild(el("p", "ct-meta", "Reads the next messages from all " + slug + " topics as consumer group " + group +
       " and commits how far it got, like an application. Click again to carry on from there. Kafka UI's Consumers page shows the group and its lag."));
     var row = el("div", "ct-actions");
@@ -872,16 +1373,18 @@
   function sqsCard() {
     var q = state.streaming.sqs;
     var c = card("Amazon SQS", "AmazonSQS.svg", "Standard and FIFO queues · dead-letter queues · S3 events");
+    var pane = panes(c, "sqs", [["queues", "Queues"], ["consumer", "Sample consumer"]]);
+    var top = pane === "queues" ? c : el("div");
     var text = q.error ? q.error : q.created ? "Queues created: " + q.queues.length + " queues"
       : q.queues.filter(function (x) { return x.exists; }).length + " of " + q.queues.length + " queues exist";
-    c.appendChild(statusRow(q.created, text));
+    top.appendChild(statusRow(q.created, text));
     var row = el("div", "ct-actions");
     row.appendChild(button(busy.sqs ? "Creating…" : q.created ? "Queues created" : "Create SQS queues",
       q.created || busy.sqs, function () { run("sqs", "Create SQS queues", function () { return request("POST", api + "/sqs"); }); },
       { done: q.created }));
-    c.appendChild(row);
+    top.appendChild(row);
     var l = q.landing;
-    c.appendChild(el("p", "ct-meta", l.connected ? "S3 → SQS: files written to s3://" + l.bucket + " send an event to the landing-events queue."
+    top.appendChild(el("p", "ct-meta", l.connected ? "S3 → SQS: files written to s3://" + l.bucket + " send an event to the landing-events queue."
       : !l.bucket_exists ? "S3 → SQS: create the S3 bucket below, and new files will send events to the landing-events queue."
       : "S3 → SQS: create the queues to get an event for every new file in s3://" + l.bucket + "."));
     var KIND = { standard: "Standard · at least once, best-effort order", fifo: "FIFO · exactly once, in order per row",
@@ -900,9 +1403,12 @@
       var p = peekPanel("sqs:" + x.name, "Peeking doesn't receive them, so they stay in the queue.");
       if (p) ul.appendChild(p);
     });
-    c.appendChild(ul);
-    if (q.created) sqsConsumer(c, q);
-    c.appendChild(el("p", "ct-meta", "From your machine: endpoint http://localhost:4566, queue URL http://localhost:4566/000000000000/<queue>. " +
+    top.appendChild(ul);
+    if (pane === "consumer") {
+      if (q.created) sqsConsumer(c, q);
+      else c.appendChild(el("p", "ct-meta", "Create the SQS queues first."));
+    }
+    top.appendChild(el("p", "ct-meta", "From your machine: endpoint http://localhost:4566, queue URL http://localhost:4566/000000000000/<queue>. " +
       "Queues are kept in memory, so after Floci restarts create them again."));
     return c;
   }
@@ -910,7 +1416,6 @@
   // Sample SQS consumer: receive + delete like a worker, make a message fail until it's dead-lettered, redrive it back.
   var sqsResult = null;
   function sqsConsumer(c, q) {
-    section(c, "Sample consumer");
     var names = q.queues.map(function (x) { return x.name; });
     var name = names.indexOf(sel.sqsQueue) >= 0 ? sel.sqsQueue : slug + "-changes";
     var queue = q.queues.filter(function (x) { return x.name === name; })[0];
@@ -976,8 +1481,7 @@
     var running = !!(job && job.status === "running");
     var streaming = running && /^(Stream at|Publish \d)/.test(job.label);
     var c = card("Real-time change stream", "AmazonMSK.svg", "Inserts, updates and deletes as they happen · to Kafka, SQS and Kinesis");
-    c.classList.add("ct-wide");
-    c.querySelector(".ct-head").appendChild(reportLink());
+    var pane = panes(c, "stream", [["snapshot", "1 · Snapshot"], ["stream", "2 · Change stream"], ["deliver", "3 · Deliver to data lake"]]);
     var has = function (name) { return q.queues.some(function (x) { return x.name === name && x.exists; }); };
     var avail = { kafka: k.created, sqs: has(slug + "-changes"), sqs_fifo: has(slug + "-changes.fifo"), kinesis: !!(S.kinesis && S.kinesis.created) };
     var opts = Object.keys(S.destinations).map(function (d) {
@@ -986,14 +1490,11 @@
     });
     var pick = function (list) { return list.filter(function (d) { return avail[d]; }); };
 
-    var cols = el("div", "ct-s3");
-    var left = el("div"), right = el("div");
-    cols.appendChild(left);
-    cols.appendChild(right);
-    c.appendChild(cols);
+    var left = el("div", "ct-pane"), right = el("div", "ct-pane");
+    if (pane === "snapshot") c.appendChild(left);
+    else if (pane === "stream") c.appendChild(right);
 
     // Snapshot
-    section(left, "1 · Snapshot (initial load)");
     var size = st.size || sel.streamSize;
     left.appendChild(choice("Data size", Object.keys(S.targets).map(function (s) {
       return { value: s, label: cap(s) + " (~" + num(S.targets[s]) + " records)" };
@@ -1016,7 +1517,7 @@
       }, { done: !!st.snapshot });
     srow.appendChild(snapBtn);
     if (st.snapshot) srow.appendChild(deleteButton(busy["stream-reset"] ? "Resetting…" : "Reset stream", running || busy["stream-reset"],
-      "Empty every Kafka topic and SQS queue for this company, delete its S3 stream archive and its demo consumer groups, " +
+      "Empty every Kafka topic and SQS queue for this company, delete the files delivered to S3 and its demo consumer groups, " +
       "and forget the snapshot and its changes? Topics and queues stay, so you can publish a new snapshot.", function () {
         run("stream-reset", "Reset stream", function () { return request("DELETE", api + "/stream"); });
       }));
@@ -1028,7 +1529,6 @@
         "Consumers build their tables from it, then apply the changes."));
 
     // Stream
-    section(right, "2 · Change stream");
     var streamPicked = pick(sel.streamDests);
     var startBtn;
     right.appendChild(checks("Send to", opts, streamPicked, !st.snapshot || running, function (v) {
@@ -1039,12 +1539,16 @@
     }));
     var slider = rateSlider(sel.streamRate, S.rates, function (v) { sel.streamRate = v; save(); }, !st.snapshot || running);
     right.appendChild(slider.el);
+    var two = el("div", "ct-s3"), ra = el("div"), rb = el("div");
+    two.appendChild(ra);
+    two.appendChild(rb);
+    right.appendChild(two);
     var A = S.archive;
     var canArchive = A.bucket_exists && k.created;
     var canSqsArchive = A.bucket_exists && A.sqs.queue_exists;
     var canKinesisArchive = A.bucket_exists && A.kinesis && A.kinesis.stream_exists;
     var sqsDest = /\.fifo$/.test(A.sqs.queue) ? "sqs_fifo" : "sqs";
-    right.appendChild(checks("Archive to S3 every minute", [
+    ra.appendChild(checks("Deliver to data lake every minute", [
       { value: "kafka", label: "Kafka → S3", ok: canArchive,
         offTitle: !A.bucket_exists ? "Create the S3 landing-zone bucket first" : "Create the Kafka topics first" },
       { value: "sqs", label: "SQS → S3 (" + A.sqs.queue.replace(slug + "-", "") + ")", ok: canSqsArchive,
@@ -1081,12 +1585,12 @@
       });
       crow.appendChild(startBtn);
     }
-    right.appendChild(crow);
+    ra.appendChild(crow);
 
     // Publish an exact number of changes, at the rate above, then stop.
     var counter = rateSlider(sel.streamCount, S.counts, function (v) { sel.streamCount = v; save(); }, !st.snapshot || running,
       "Or publish an exact number of changes", "");
-    right.appendChild(counter.el);
+    rb.appendChild(counter.el);
     var nrow = el("div", "ct-actions");
     var countLabel = function (n) { return "Publish " + num(n) + (n === 1 ? " change" : " changes"); };
     var countBtn = button(busy["stream-count"] ? "Starting…" : countLabel(counter.value()),
@@ -1105,13 +1609,13 @@
       });
     counter.el.querySelector("input").onvalue = function (n) { if (!busy["stream-count"]) countBtn.textContent = countLabel(n); };
     nrow.appendChild(countBtn);
-    right.appendChild(nrow);
-    right.appendChild(el("p", "ct-meta", "Sends exactly that many change events to every ticked destination, at the rate above, so " +
+    rb.appendChild(nrow);
+    rb.appendChild(el("p", "ct-meta", "Sends exactly that many change events to every ticked destination, at the rate above, so " +
       "each queue gets exactly that many more messages. Changes are made in micro-batches; the rest of the last one is held back " +
       "and sent first next time, so the order stays safe." + (st.pending ? " Held back now: " + num(st.pending) + "." : "")));
     var p = progress("stream");
-    if (p) c.insertBefore(p, cols);
-    right.appendChild(el("p", "ct-meta", st.snapshot
+    if (p) c.insertBefore(p, c.querySelector(".ct-panes").nextSibling);
+    ra.appendChild(el("p", "ct-meta", st.snapshot
       ? "About 70% inserts, 20% updates and 10% deletes, dated today. Each micro-batch (2 seconds of events, at least 50) is sent in a safe " +
         "order: inserts parent-first, then updates, then deletes child-first. Stopping finishes the current micro-batch. Kafka and the " +
         "Standard queue keep up with 1,000/s; Floci's FIFO queue slows as messages pass through it, so with FIFO ticked use about 200/s " +
@@ -1135,11 +1639,11 @@
       });
       hist.appendChild(ul);
     } else if (st.snapshot) hist.appendChild(el("p", "ct-meta", streaming ? "This run appears here when it finishes." : "No stream runs yet."));
-    right.appendChild(hist);
-    archiveSection(c, A, k, running);
-    reportSection(c);
+    if (pane === "stream" && st.totals && st.totals.events) rb.appendChild(el("p", "ct-meta", "So far: " + num(st.totals.events) +
+      " change events in " + (st.runs || []).length + " recent runs. The Report tab lists them."));
+    if (pane === "deliver") archiveSection(c, A, k, running);
 
-    c.appendChild(el("p", "ct-meta", "Every message is a Debezium-style change event: {op, before, after, ts_ms, source}. op is r (snapshot), " +
+    if (pane === "snapshot") c.appendChild(howBox("What a change event looks like", "Every message is a Debezium-style change event: {op, before, after, ts_ms, source}. op is r (snapshot), " +
       "c (insert), u (update) or d (delete); columns are snake_case like the RDS tables. Updates carry only after; deletes carry the " +
       "deleted row in before. Kafka: topic <company>.<schema>.<table>, key = the primary key, so a row's changes stay in order on one " +
       "partition; master tables are compacted and each delete is followed by a tombstone (null value). SQS: the Standard queue and " +
@@ -1147,130 +1651,160 @@
     return c;
   }
 
-  // Kafka -> S3 archive, like the Kafka Connect S3 sink or Amazon Data Firehose.
-  function archiveSection(c, A, k, streamRunning) {
-    var box = el("div", "ct-archive");
-    section(box, "3 · Archive to S3");
-    var job = jobsByKey.archive;
-    var archiving = !!(job && job.status === "running");
-    var LABEL = { json: "JSON Lines", csv: "CSV", parquet: "Parquet" };
-    box.appendChild(el("p", "ct-meta", "Copies the change events into s3://" + A.bucket + "/, from Kafka, an SQS queue or Kinesis, in the " +
-      "ticked formats. JSON Lines keeps each event exactly as sent. CSV and Parquet hold one row per event: the row's columns (the deleted " +
-      "row's values for a delete) plus change_type, change_ts, batch_id and seq, like the S3 delta files. Files are split by table, date " +
-      "and hour, and new files send an S3 event to the landing-events queue."));
-    if (A.error) box.appendChild(el("p", "ct-meta", A.error));
-    var saving = busy["archive-formats"];
-    box.appendChild(checks("Formats", A.all_formats.map(function (f) { return { value: f, label: LABEL[f] || f, ok: true }; }),
-      A.formats, archiving || saving, function (v) {
-        if (!v.length) { note("Pick at least one archive format.", "err"); render(); return; }
-        busy["archive-formats"] = true;
-        request("PUT", api + "/stream/archive/settings", { formats: v })
-          .then(function () { note("Archive formats: " + v.map(function (f) { return LABEL[f]; }).join(", ") +
-            ". They apply to events archived from now on; delete the archive to rewrite earlier events in them.", "ok"); })
-          .catch(function (e) { note("Archive formats: " + e.message, "err"); })
-          .then(function () { delete busy["archive-formats"]; load(); });
-      }));
-    box.appendChild(el("h4", "ct-subhead", "From Kafka"));
-    box.appendChild(el("p", "ct-meta", "Like the Kafka Connect S3 sink: s3://" + A.bucket + "/" + A.prefix +
-      "<format>/<table>/date=…/hour=…/<table>+<partition>+<first offset>.<ext>. It's a Kafka consumer (group " + A.group +
-      ") that commits after the files are written, so each run carries on where the last one stopped. Kafka keeps the messages, so " +
-      "the archive can be deleted and rebuilt. Tombstones are skipped."));
-    var parts = A.all_formats.filter(function (f) { return A.by_format[f]; }).map(function (f) {
-      return LABEL[f] + " " + num(A.by_format[f].files) + " files (" + bytes(A.by_format[f].bytes) + ")";
-    });
-    var status = !A.bucket_exists ? "Create the S3 landing-zone bucket first (S3 card below)."
-      : !k.created ? "Create the Kafka topics first."
-      : (A.files ? num(A.records) + " events archived: " + parts.join(" · ") + "." : "Nothing archived yet.") +
-        (A.lag != null ? " " + num(A.lag) + " Kafka messages not archived yet." : "");
-    box.appendChild(statusRow(A.files > 0 && A.lag === 0, status));
+  // ---------- 3 · Deliver to data lake: Kafka, SQS and Kinesis -> S3 ----------
+  var FMT_LABEL = { json: "JSON Lines", csv: "CSV", parquet: "Parquet" };
+  var howOpen = {};
+
+  // One delivery panel. o: key, icon, title, pattern, extra, kv [[label, value]], ok, status, actions, job, runs, how
+  function sinkPanel(o) {
+    var p = el("div", "ct-sink");
+    var h = el("div", "ct-sink-head");
+    var img = new Image();
+    img.src = ICONS + o.icon;
+    img.alt = "";
+    h.appendChild(img);
+    var t = el("div");
+    t.appendChild(el("b", null, o.title));
+    t.appendChild(el("span", null, o.pattern));
+    h.appendChild(t);
+    p.appendChild(h);
+    if (o.extra) p.appendChild(o.extra);
+    var dl = el("dl", "ct-kv");
+    o.kv.forEach(function (x) { dl.appendChild(el("dt", null, x[0])); dl.appendChild(el("dd", null, x[1])); });
+    p.appendChild(dl);
+    p.appendChild(statusRow(o.ok, o.status));
     var row = el("div", "ct-actions");
-    row.appendChild(button(busy["archive"] ? "Starting…" : archiving ? "Working…" : "Archive now",
-      !A.bucket_exists || !k.created || !A.lag || archiving || busy["archive"], function () {
-        run("archive", "Archive Kafka to S3", function () { return request("POST", api + "/stream/archive"); });
-      }));
-    if (A.files) row.appendChild(deleteButton(busy["archive-delete"] ? "Deleting…" : "Delete archive", archiving || busy["archive-delete"],
-      "Delete all " + num(A.files) + " archive files in s3://" + A.bucket + "/" + A.prefix + " and start the archive again from the " +
-      "oldest message still in Kafka? Use this to rewrite everything in newly picked formats.", function () {
-        run("archive-delete", "Delete S3 stream archive", function () { return request("DELETE", api + "/stream/archive"); });
-      }));
-    if (A.files) row.appendChild(link("Download archive", api + "/stream/archive/download?source=kafka", false, false, "ct-link"));
-    box.appendChild(row);
-    var p = progress("archive");
-    if (p) box.appendChild(p);
-    if (A.runs && A.runs.length) {
-      var ul = el("ul", "ct-batches");
-      A.runs.slice().reverse().forEach(function (r) {
+    o.actions.forEach(function (a) { if (a) row.appendChild(a); });
+    p.appendChild(row);
+    var pr = progress(o.job);
+    if (pr) p.appendChild(pr);
+    if (o.runs && o.runs.length) {
+      var ul = el("ul", "ct-sink-runs");
+      o.runs.slice(-1).forEach(function (r) {
         var li = el("li");
-        li.appendChild(el("b", null, r.at.slice(11, 16) + " UTC"));
-        li.appendChild(el("span", "ct-meta", num(r.records) + " events → " + num(r.files) + " files (" + bytes(r.bytes) + ")" + (r.formats ? ", " + r.formats.join(", ") : "") + " in " + r.seconds + " s" +
-          (r.tombstones_skipped ? ", " + num(r.tombstones_skipped) + " tombstones skipped" : "")));
+        li.appendChild(el("b", null, "Last run " + r.at.slice(11, 16)));
+        li.appendChild(el("span", null, r.text));
         ul.appendChild(li);
       });
-      box.appendChild(ul);
+      p.appendChild(ul);
     }
-    sqsArchive(box, A, LABEL);
-    if (A.kinesis) kinesisArchive(box, A, LABEL);
+    var d = el("details", "ct-how");
+    d.open = !!howOpen[o.key];
+    d.addEventListener("toggle", function () { howOpen[o.key] = d.open; });
+    d.appendChild(el("summary", null, "How it works"));
+    d.appendChild(el("p", null, o.how));
+    p.appendChild(d);
+    return p;
+  }
+
+  function filesText(files, size) { return files ? num(files) + " · " + bytes(size) : "None yet"; }
+  function runText(r, what) {
+    return num(r.records) + " " + what + " → " + num(r.files) + " files (" + bytes(r.bytes) + ") in " + r.seconds + " s";
+  }
+
+  function archiveSection(c, A, k, streamRunning) {
+    var box = el("div", "ct-archive");
+    box.appendChild(el("p", "ct-meta", "Delivers the change events to s3://" + A.bucket + "/ as files partitioned by table, date and hour."));
+    if (A.error) box.appendChild(el("p", "ct-meta", A.error));
+    var job = jobsByKey.archive;
+    var busyFormats = !!(job && job.status === "running") || busy["archive-formats"];
+    box.appendChild(checks("File formats", A.all_formats.map(function (f) { return { value: f, label: FMT_LABEL[f] || f, ok: true }; }),
+      A.formats, busyFormats, function (v) {
+        if (!v.length) { note("Pick at least one file format.", "err"); render(); return; }
+        busy["archive-formats"] = true;
+        request("PUT", api + "/stream/archive/settings", { formats: v })
+          .then(function () { note("File formats: " + v.map(function (f) { return FMT_LABEL[f]; }).join(", ") +
+            ". They apply to deliveries from now on; delete the delivered files to rewrite earlier events in them.", "ok"); })
+          .catch(function (e) { note("File formats: " + e.message, "err"); })
+          .then(function () { delete busy["archive-formats"]; load(); });
+      }));
+    box.appendChild(howBox("About the files", "Works the way Kafka Connect, Lambda and Amazon Data Firehose feed a data lake, and every " +
+      "new file raises an S3 event on the landing-events queue. JSON Lines keeps each event exactly as sent. CSV and Parquet hold one row " +
+      "per event: the row's columns plus change_type, change_ts, batch_id and seq, like the S3 delta files."));
+    var sinks = el("div", "ct-sinks");
+    sinks.appendChild(kafkaSink(A, k));
+    sinks.appendChild(sqsSink(A));
+    if (A.kinesis) sinks.appendChild(kinesisSink(A));
+    box.appendChild(sinks);
     c.appendChild(box);
   }
 
-  // SQS -> S3 archive: receive, write files, delete (like an SQS-triggered Lambda). It empties the queue.
-  function sqsArchive(box, A, LABEL) {
+  function kafkaSink(A, k) {
+    var job = jobsByKey.archive;
+    var working = !!(job && job.status === "running");
+    var status = !A.bucket_exists ? "Create the landing-zone bucket first (S3 card)."
+      : !k.created ? "Create the Kafka topics first."
+      : A.lag ? num(A.lag) + " messages waiting for delivery"
+      : A.files ? "Up to date" : "Nothing to deliver yet";
+    return sinkPanel({
+      key: "kafka", icon: "AmazonMSK.svg", title: "Amazon MSK → Amazon S3", pattern: "Kafka Connect S3 sink", job: "archive",
+      kv: [["Folder", A.prefix], ["Delivered", num(A.records) + " events"],
+        ["Files", filesText(A.files, A.bytes)], ["Pending", A.lag == null ? "—" : num(A.lag) + " messages"], ["Consumer group", A.group]],
+      ok: A.files > 0 && A.lag === 0, status: status,
+      actions: [
+        button(busy.archive ? "Starting…" : working ? "Delivering…" : "Deliver now",
+          !A.bucket_exists || !k.created || !A.lag || working || busy.archive, function () {
+            run("archive", "Deliver Kafka to S3", function () { return request("POST", api + "/stream/archive"); });
+          }),
+        A.files ? link("Download", api + "/stream/archive/download?source=kafka", false, false, "ct-link") : null,
+        A.files ? deleteButton(busy["archive-delete"] ? "Deleting…" : "Delete files", working || busy["archive-delete"],
+          "Delete all " + num(A.files) + " delivered files in s3://" + A.bucket + "/" + A.prefix + " and deliver again from the oldest " +
+          "message still in Kafka? Use this to rewrite everything in newly picked formats.", function () {
+            run("archive-delete", "Delete Kafka files in S3", function () { return request("DELETE", api + "/stream/archive"); });
+          }) : null],
+      runs: (A.runs || []).map(function (r) {
+        return { at: r.at, text: runText(r, "events") + (r.tombstones_skipped ? ", " + num(r.tombstones_skipped) + " tombstones skipped" : "") };
+      }),
+      how: "A Kafka consumer (group " + A.group + ") reads every topic and writes s3://" + A.bucket + "/" + A.prefix +
+        "<format>/<table>/date=…/hour=…/<table>+<partition>+<first offset>.<ext>. It commits its offsets only after the files are " +
+        "written, so each run carries on where the last one stopped. Kafka keeps the messages, so the files can be deleted and " +
+        "delivered again. Tombstones are skipped."
+    });
+  }
+
+  function sqsSink(A) {
     var Q = A.sqs;
     var job = jobsByKey.sqsarchive;
     var working = !!(job && job.status === "running");
-    box.appendChild(el("h4", "ct-subhead", "From SQS"));
-    box.appendChild(el("p", "ct-meta", "Like an SQS-triggered Lambda that writes to S3: receives the queue's messages, writes them to s3://" +
-      A.bucket + "/" + Q.prefix + "<queue>/<format>/<table>/date=…/hour=…/ (sorted by seq), then deletes them from the queue. Unlike the " +
-      "Kafka archive, this empties the queue: archived messages are gone from SQS and can't be archived again. Messages that aren't change " +
-      "events stay in the queue (after 3 tries they move to the dead-letter queue)."));
-    var row = el("div", "ct-controls");
-    row.appendChild(choice("Queue", Q.queues.map(function (q) { return { value: q, label: q + (/\.fifo$/.test(q) ? " (FIFO)" : " (Standard)") }; }),
+    var pick = el("div", "ct-controls");
+    pick.appendChild(choice("Queue", Q.queues.map(function (q) { return { value: q, label: q + (/\.fifo$/.test(q) ? " (FIFO)" : " (Standard)") }; }),
       Q.queue, working || busy["sqs-archive-queue"], function (v) {
         busy["sqs-archive-queue"] = true;
         request("PUT", api + "/stream/archive/settings", { sqs_queue: v })
-          .catch(function (e) { note("SQS archive queue: " + e.message, "err"); })
+          .catch(function (e) { note("Queue: " + e.message, "err"); })
           .then(function () { delete busy["sqs-archive-queue"]; load(); });
       }));
-    box.appendChild(row);
-    var parts = [];
-    Object.keys(Q.by_queue).forEach(function (q) {
-      Object.keys(Q.by_queue[q]).forEach(function (f) {
-        parts.push(q.replace(slug + "-", "") + " " + (LABEL[f] || f) + " " + num(Q.by_queue[q][f].files) + " files (" + bytes(Q.by_queue[q][f].bytes) + ")");
-      });
-    });
-    var status = !A.bucket_exists ? "Create the S3 landing-zone bucket first (S3 card below)."
+    var status = !A.bucket_exists ? "Create the landing-zone bucket first (S3 card)."
       : !Q.queue_exists ? "Create the SQS queues first."
-      : (Q.files ? num(Q.records) + " messages archived: " + parts.join(" · ") + "." : "Nothing archived from SQS yet.") +
-        " " + num(Q.waiting) + " messages waiting in " + Q.queue + ".";
-    box.appendChild(statusRow(Q.files > 0 && Q.waiting === 0, status));
-    var actions = el("div", "ct-actions");
-    actions.appendChild(button(busy["sqs-archive"] ? "Starting…" : working ? "Working…" : "Archive queue now",
-      !A.bucket_exists || !Q.queue_exists || !Q.waiting || working || busy["sqs-archive"], function () {
-        if (!window.confirm("Archive the " + num(Q.waiting) + " messages in " + Q.queue + " to S3? They're deleted from the queue " +
-          "once written, so other consumers won't get them.")) return;
-        run("sqs-archive", "Archive SQS to S3", function () { return request("POST", api + "/stream/sqs-archive"); });
-      }));
-    if (Q.files) actions.appendChild(deleteButton(busy["sqs-archive-delete"] ? "Deleting…" : "Delete SQS archive", working || busy["sqs-archive-delete"],
-      "Delete all " + num(Q.files) + " files in s3://" + A.bucket + "/" + Q.prefix + "? The archived messages were already deleted from " +
-      "SQS, so they can't be archived again.", function () {
-        run("sqs-archive-delete", "Delete SQS archive", function () { return request("DELETE", api + "/stream/sqs-archive"); });
-      }));
-    if (Q.files) actions.appendChild(link("Download SQS archive", api + "/stream/archive/download?source=sqs", false, false, "ct-link"));
-    box.appendChild(actions);
-    var p = progress("sqsarchive");
-    if (p) box.appendChild(p);
-    if (Q.runs && Q.runs.length) {
-      var ul = el("ul", "ct-batches");
-      Q.runs.slice().reverse().forEach(function (r) {
-        var li = el("li");
-        li.appendChild(el("b", null, r.at.slice(11, 16) + " UTC"));
-        li.appendChild(el("span", "ct-chip", r.queue.replace(slug + "-", "")));
-        li.appendChild(el("span", "ct-meta", num(r.records) + " messages → " + num(r.files) + " files (" + bytes(r.bytes) + "), " +
-          r.formats.join(", ") + " in " + r.seconds + " s" + (r.left_in_queue ? ", " + num(r.left_in_queue) + " left in the queue" : "")));
-        ul.appendChild(li);
-      });
-      box.appendChild(ul);
-    }
+      : Q.waiting ? num(Q.waiting) + " messages waiting in the queue"
+      : Q.files ? "Up to date" : "Nothing to deliver yet";
+    return sinkPanel({
+      key: "sqs", icon: "AmazonSQS.svg", title: "Amazon SQS → Amazon S3", pattern: "Lambda consumer", job: "sqsarchive", extra: pick,
+      kv: [["Folder", Q.prefix + "<queue>/"], ["Delivered", num(Q.records) + " messages"],
+        ["Files", filesText(Q.files, Q.bytes)], ["Waiting", Q.waiting == null ? "—" : num(Q.waiting) + " messages"]],
+      ok: Q.files > 0 && Q.waiting === 0, status: status,
+      actions: [
+        button(busy["sqs-archive"] ? "Starting…" : working ? "Delivering…" : "Deliver now",
+          !A.bucket_exists || !Q.queue_exists || !Q.waiting || working || busy["sqs-archive"], function () {
+            if (!window.confirm("Deliver the " + num(Q.waiting) + " messages in " + Q.queue + " to S3? They're removed from the queue " +
+              "once written, so other consumers won't get them.")) return;
+            run("sqs-archive", "Deliver SQS to S3", function () { return request("POST", api + "/stream/sqs-archive"); });
+          }),
+        Q.files ? link("Download", api + "/stream/archive/download?source=sqs", false, false, "ct-link") : null,
+        Q.files ? deleteButton(busy["sqs-archive-delete"] ? "Deleting…" : "Delete files", working || busy["sqs-archive-delete"],
+          "Delete all " + num(Q.files) + " files in s3://" + A.bucket + "/" + Q.prefix + "? The messages were already removed from SQS, " +
+          "so they can't be delivered again.", function () {
+            run("sqs-archive-delete", "Delete SQS files in S3", function () { return request("DELETE", api + "/stream/sqs-archive"); });
+          }) : null],
+      runs: (Q.runs || []).map(function (r) {
+        return { at: r.at, text: r.queue.replace(slug + "-", "") + ": " + runText(r, "messages") +
+          (r.left_in_queue ? ", " + num(r.left_in_queue) + " left in the queue" : "") };
+      }),
+      how: "Works like an SQS-triggered Lambda: receives the queue's messages, writes them to s3://" + A.bucket + "/" + Q.prefix +
+        "<queue>/<format>/<table>/date=…/hour=…/ (sorted by seq), then deletes them from the queue. Unlike Kafka and Kinesis this " +
+        "empties the queue, so delivered messages can't be delivered again. Messages that aren't change events stay in the queue " +
+        "(after 3 tries they move to the dead-letter queue)."
+    });
   }
 
   function shardName(id) { return "shard " + Number(String(id).replace("shardId-", "")); }
@@ -1280,14 +1814,16 @@
   function kinesisCard() {
     var K = state.streaming.kinesis;
     var c = card("Amazon Kinesis Data Streams", "AmazonKinesis.svg", "Stream " + K.name + " · shards · partition key " + K.partition_key);
+    var pane = panes(c, "kinesis", [["stream", "Data stream"], ["consumer", "Sample consumer"]]);
+    var top = pane === "stream" ? c : el("div");
     var text = K.error ? K.error : K.created ? "Data stream active: " + K.shards.length + " shards, " + (K.retention_hours / 24) + "-day retention"
       : K.exists ? "Stream is " + String(K.status).toLowerCase() + "…" : "Not created yet.";
-    c.appendChild(statusRow(K.created, text));
+    top.appendChild(statusRow(K.created, text));
     var row = el("div", "ct-actions");
     row.appendChild(button(busy.kinesis ? "Creating…" : K.created ? "Data stream created" : "Create data stream",
       K.exists || busy.kinesis, function () { run("kinesis", "Create Kinesis data stream", function () { return request("POST", api + "/kinesis"); }); },
       { done: K.created }));
-    c.appendChild(row);
+    top.appendChild(row);
     if (K.created) {
       var ul = el("ul", "ct-qlist");
       var li = el("li", "ok");
@@ -1301,18 +1837,20 @@
       ul.appendChild(li);
       var p = peekPanel("kinesis", "Each shows its shard, sequence number and partition key, and the change event.");
       if (p) ul.appendChild(p);
-      c.appendChild(ul);
-      c.appendChild(el("p", "ct-meta", "Like Kafka, Kinesis keeps records (for " + (K.retention_hours / 24) + " days) and any number of consumers can read " +
+      top.appendChild(ul);
+      top.appendChild(el("p", "ct-meta", "Like Kafka, Kinesis keeps records (for " + (K.retention_hours / 24) + " days) and any number of consumers can read " +
         "them. Each record's partition key (<table>:<id>) picks its shard, so a row's changes stay in order. A shard is like a Kafka partition, " +
         "and a sequence number like an offset. From your machine: endpoint http://localhost:4566, stream " + K.name + "."));
-      kinesisConsumer(c, K);
+    }
+    if (pane === "consumer") {
+      if (K.created) kinesisConsumer(c, K);
+      else c.appendChild(el("p", "ct-meta", "Create the Kinesis data stream first."));
     }
     return c;
   }
 
   // KCL-style sample consumer: checkpoints per shard in a DynamoDB lease table.
   function kinesisConsumer(c, K) {
-    section(c, "Sample consumer");
     c.appendChild(el("p", "ct-meta", "Works like the Kinesis Client Library (KCL): reads each shard after its checkpoint, then saves the new checkpoint " +
       "(the last sequence number processed) in a DynamoDB lease table, " + K.lease_table + ", one item per shard. Click again to carry on from there."));
     var row = el("div", "ct-actions");
@@ -1369,48 +1907,35 @@
     c.appendChild(box);
   }
 
-  // Kinesis -> S3 archive, like Amazon Data Firehose.
-  function kinesisArchive(box, A, LABEL) {
+  function kinesisSink(A) {
     var Kn = A.kinesis;
     var job = jobsByKey.kinesisarchive;
     var working = !!(job && job.status === "running");
-    box.appendChild(el("h4", "ct-subhead", "From Kinesis"));
-    box.appendChild(el("p", "ct-meta", "Like Amazon Data Firehose: reads each shard after its archive checkpoint and writes s3://" + A.bucket + "/" +
-      Kn.prefix + "<format>/<table>/date=…/hour=…/<table>+<shard>+<first sequence number>.<ext>. The checkpoints are saved only after the " +
-      "files are in S3. Kinesis keeps the records, so the archive can be deleted and rebuilt while they're still in the stream."));
-    var parts = A.all_formats.filter(function (f) { return Kn.by_format[f]; }).map(function (f) {
-      return LABEL[f] + " " + num(Kn.by_format[f].files) + " files (" + bytes(Kn.by_format[f].bytes) + ")";
-    });
-    var status = !A.bucket_exists ? "Create the S3 landing-zone bucket first (S3 card below)."
+    var status = !A.bucket_exists ? "Create the landing-zone bucket first (S3 card)."
       : !Kn.stream_exists ? "Create the Kinesis data stream first."
-      : (Kn.files ? num(Kn.records) + " records archived: " + parts.join(" · ") + "." : "Nothing archived from Kinesis yet.") +
-        (Kn.lag != null ? " " + num(Kn.lag) + " records not archived yet." : "");
-    box.appendChild(statusRow(Kn.files > 0 && Kn.lag === 0, status));
-    var row = el("div", "ct-actions");
-    row.appendChild(button(busy["kinesis-archive"] ? "Starting…" : working ? "Working…" : "Archive stream now",
-      !A.bucket_exists || !Kn.stream_exists || !Kn.lag || working || busy["kinesis-archive"], function () {
-        run("kinesis-archive", "Archive Kinesis to S3", function () { return request("POST", api + "/stream/kinesis-archive"); });
-      }));
-    if (Kn.files) row.appendChild(deleteButton(busy["kinesis-archive-delete"] ? "Deleting…" : "Delete Kinesis archive", working || busy["kinesis-archive-delete"],
-      "Delete all " + num(Kn.files) + " files in s3://" + A.bucket + "/" + Kn.prefix + " and its checkpoints, so the next run archives every " +
-      "record still in the stream again?", function () {
-        run("kinesis-archive-delete", "Delete Kinesis archive", function () { return request("DELETE", api + "/stream/kinesis-archive"); });
-      }));
-    if (Kn.files) row.appendChild(link("Download Kinesis archive", api + "/stream/archive/download?source=kinesis", false, false, "ct-link"));
-    box.appendChild(row);
-    var p = progress("kinesisarchive");
-    if (p) box.appendChild(p);
-    if (Kn.runs && Kn.runs.length) {
-      var ul = el("ul", "ct-batches");
-      Kn.runs.slice().reverse().forEach(function (r) {
-        var li = el("li");
-        li.appendChild(el("b", null, r.at.slice(11, 16) + " UTC"));
-        li.appendChild(el("span", "ct-meta", num(r.records) + " records → " + num(r.files) + " files (" + bytes(r.bytes) + "), " +
-          r.formats.join(", ") + " in " + r.seconds + " s"));
-        ul.appendChild(li);
-      });
-      box.appendChild(ul);
-    }
+      : Kn.lag ? num(Kn.lag) + " records waiting for delivery"
+      : Kn.files ? "Up to date" : "Nothing to deliver yet";
+    return sinkPanel({
+      key: "kinesis", icon: "AmazonKinesis.svg", title: "Amazon Kinesis → Amazon S3", pattern: "Amazon Data Firehose", job: "kinesisarchive",
+      kv: [["Folder", Kn.prefix], ["Delivered", num(Kn.records) + " records"],
+        ["Files", filesText(Kn.files, Kn.bytes)], ["Pending", Kn.lag == null ? "—" : num(Kn.lag) + " records"]],
+      ok: Kn.files > 0 && Kn.lag === 0, status: status,
+      actions: [
+        button(busy["kinesis-archive"] ? "Starting…" : working ? "Delivering…" : "Deliver now",
+          !A.bucket_exists || !Kn.stream_exists || !Kn.lag || working || busy["kinesis-archive"], function () {
+            run("kinesis-archive", "Deliver Kinesis to S3", function () { return request("POST", api + "/stream/kinesis-archive"); });
+          }),
+        Kn.files ? link("Download", api + "/stream/archive/download?source=kinesis", false, false, "ct-link") : null,
+        Kn.files ? deleteButton(busy["kinesis-archive-delete"] ? "Deleting…" : "Delete files", working || busy["kinesis-archive-delete"],
+          "Delete all " + num(Kn.files) + " files in s3://" + A.bucket + "/" + Kn.prefix + " and their checkpoints, so the next run " +
+          "delivers every record still in the stream again?", function () {
+            run("kinesis-archive-delete", "Delete Kinesis files in S3", function () { return request("DELETE", api + "/stream/kinesis-archive"); });
+          }) : null],
+      runs: (Kn.runs || []).map(function (r) { return { at: r.at, text: runText(r, "records") }; }),
+      how: "Works like Amazon Data Firehose: reads each shard after its checkpoint and writes s3://" + A.bucket + "/" + Kn.prefix +
+        "<format>/<table>/date=…/hour=…/<table>+<shard>+<first sequence number>.<ext>. Checkpoints are saved only after the files " +
+        "are in S3. Kinesis keeps the records, so the files can be deleted and delivered again while the records are still in the stream."
+    });
   }
 
   // ---------- stream report: runs clients/stream_report.py in the API container ----------
@@ -1432,18 +1957,6 @@
   function runReport() {
     if (reportRunning()) return;
     run("report", "Stream report", function () { return request("POST", api + "/stream/report"); });
-  }
-
-  function reportLink() {
-    var a = el("a", "ct-link", reportRunning() ? "Stream report running…" : "Run stream report");
-    a.href = "#ct-stream-report";
-    a.addEventListener("click", function (e) {
-      e.preventDefault();
-      runReport();
-      var box = document.getElementById("ct-stream-report");
-      if (box) box.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
-    return a;
   }
 
   var OP_NAMES = ["snapshot", "insert", "update", "delete"];
@@ -1477,83 +1990,84 @@
     return ul;
   }
 
-  function reportBody(r) {
-    var body = el("div", "ct-report-body");
-    // Kafka
-    var k = r.kafka || {};
-    var kb = el("div", "ct-report-part");
-    kb.appendChild(el("h4", null, "Kafka (Amazon MSK)"));
-    var kc = k.companies && k.companies[slug];
-    if (k.error) kb.appendChild(el("p", "ct-meta", k.error));
-    else if (!kc) kb.appendChild(el("p", "ct-meta", "No topics for this company yet."));
-    else {
-      kb.appendChild(el("p", "ct-meta", num(kc.topics.length) + " topics · " + num(kc.messages) + " messages · cluster " + k.cluster +
-        ". Each delete is followed by a tombstone, so Kafka holds more messages than SQS or Kinesis."));
-      var rows = kc.topics.map(function (t) {
-        return { cells: [t.topic, t.messages].concat(opCells(t.ops), [t.tombstones,
-          Object.keys(t.partitions).map(function (p) { return "p" + p + ": " + num(t.partitions[p]); }).join("  ")]) };
-      });
-      rows.push({ total: true, cells: ["Total", kc.messages].concat(opCells(sumOps(kc.topics.map(function (t) { return t.ops; }))),
-        [kc.topics.reduce(function (a, t) { return a + (t.tombstones || 0); }, 0), ""]) });
-      kb.appendChild(grid(["Topic", "Messages", "Snapshot", "Insert", "Update", "Delete", "Tombstone", "Per partition"], rows));
-      var newest = [];
-      kc.topics.forEach(function (t) { t.newest.forEach(function (n) { newest.push({ text: n.text, where: t.table + " p" + n.partition + " offset " + n.offset }); }); });
-      var nl = newestList(newest, function (n) { return n.where; });
-      if (nl) { kb.appendChild(el("p", "ct-meta", "Newest messages per topic:")); kb.appendChild(nl); }
-    }
-    body.appendChild(kb);
-    // SQS
-    var sb = el("div", "ct-report-part");
-    sb.appendChild(el("h4", null, "Amazon SQS"));
-    var sq = r.sqs || {};
-    if (sq.error) sb.appendChild(el("p", "ct-meta", sq.error));
-    else if (!sq[slug]) sb.appendChild(el("p", "ct-meta", "No queues for this company yet."));
-    else {
-      sb.appendChild(el("p", "ct-meta", "Counts only: SQS has no read-only receive, because receiving a message counts as a delivery try."));
-      sb.appendChild(grid(["Queue", "Type", "Waiting", "In flight", "Delayed"], sq[slug].map(function (q) {
-        return { cells: [q.queue, q.type, q.waiting, q.in_flight, q.delayed] };
-      })));
-    }
-    body.appendChild(sb);
-    // Kinesis
-    var nb = el("div", "ct-report-part");
-    nb.appendChild(el("h4", null, "Amazon Kinesis Data Streams"));
-    var ks = r.kinesis;
-    if (ks && ks.error) nb.appendChild(el("p", "ct-meta", ks.error));
-    else if (!ks || !ks.length) nb.appendChild(el("p", "ct-meta", "No data stream for this company yet."));
-    else ks.forEach(function (s) {
-      nb.appendChild(el("p", "ct-meta", s.stream + " · " + s.status + " · " + s.shards.length + " shards · " + num(s.records) +
-        " records · kept " + s.retention_hours + " hours"));
-      nb.appendChild(grid(["Shard", "Records", "Snapshot", "Insert", "Update", "Delete"], s.shards.map(function (x) {
-        return { cells: [shardName(x.shard), x.records].concat(opCells(x.ops)) };
-      }).concat([{ total: true, cells: ["Total", s.records].concat(opCells(s.ops)) }])));
-      var tables = Object.keys(s.tables);
-      if (tables.length) nb.appendChild(grid(["Table", "Records", "Snapshot", "Insert", "Update", "Delete"], tables.map(function (t) {
-        return { cells: [t, s.tables[t].records].concat(opCells(s.tables[t].ops)) };
-      })));
-      var nl = newestList(s.newest, function (n) { return shardName(n.shard) + " seq …" + n.sequence.slice(-8); });
-      if (nl) { nb.appendChild(el("p", "ct-meta", "Newest records:")); nb.appendChild(nl); }
-    });
-    body.appendChild(nb);
-    return body;
-  }
-
-  function reportSection(c) {
-    var box = el("div", "ct-archive ct-report");
-    box.id = "ct-stream-report";
-    section(box, "4 · Stream report");
-    box.appendChild(el("p", "ct-meta", "Runs the client program clients/stream_report.py in the background: it reads every Kafka topic " +
-      "and the Kinesis stream from the start, and counts the SQS queues. It changes nothing: no consumer group, no checkpoint, " +
-      "and no SQS message is received. The same script runs from your machine: python clients/stream_report.py " + slug + "."));
-    var row = el("div", "ct-actions");
+  // Kafka, SQS and Kinesis report tabs: the parts of the last stream report (clients/stream_report.py).
+  function streamReportHead(box, part) {
+    var row = el("div", "ct-rep-head");
     var going = reportRunning();
-    row.appendChild(button(going ? "Running…" : report ? "Run stream report again" : "Run stream report", going, runReport, { secondary: !!report }));
-    if (report) row.appendChild(el("span", "ct-meta", "Last run " + report.ran.slice(0, 16).replace("T", " ") + " UTC, took " + report.seconds + " s"));
+    row.appendChild(button(going ? "Running…" : report ? "Run report again" : "Run report", going, runReport, { secondary: !!report, small: true }));
+    if (report) row.appendChild(el("span", "ct-meta", "As of " + report.ran.slice(0, 16).replace("T", " ") + " UTC · " + report.seconds + " s"));
     box.appendChild(row);
     var p = progress("report");
     if (p) box.appendChild(p);
-    if (report) box.appendChild(reportBody(report));
-    c.appendChild(box);
+    if (!report) {
+      box.appendChild(el("p", "ct-meta", "Runs clients/stream_report.py in the background: reads every Kafka topic and the Kinesis " +
+        "stream from the start and counts the SQS queues (one run fills the Kafka, SQS and Kinesis reports). Read-only. " +
+        "From your machine: python clients/stream_report.py " + slug + "."));
+      return null;
+    }
+    return report[part];
+  }
+
+  function kafkaReport(box) {
+    var k = streamReportHead(box, "kafka");
+    if (!k) return;
+    var kc = k.companies && k.companies[slug];
+    if (k.error) { box.appendChild(el("p", "ct-meta", k.error)); return; }
+    if (!kc) { box.appendChild(el("p", "ct-meta", "No topics for this company yet.")); return; }
+    var ops = sumOps(kc.topics.map(function (t) { return t.ops; }));
+    stats(box, [["Topics", num(kc.topics.length)], ["Messages", num(kc.messages)], ["+ / ~ / −", num(ops.insert) + " / " + num(ops.update) + " / " + num(ops.delete)],
+      ["Tombstones", num(kc.topics.reduce(function (a, t) { return a + (t.tombstones || 0); }, 0))]]);
+    var rp = panes(box, "kafka-report", [["topics", "Topics"], ["newest", "Newest messages"]]);
+    var rows = kc.topics.map(function (t) {
+      return { cells: [t.table, t.messages].concat(opCells(t.ops), [t.tombstones,
+        Object.keys(t.partitions).map(function (p) { return "p" + p + ": " + num(t.partitions[p]); }).join("  ")]) };
+    });
+    rows.push({ total: true, cells: ["Total", kc.messages].concat(opCells(ops),
+      [kc.topics.reduce(function (a, t) { return a + (t.tombstones || 0); }, 0), ""]) });
+    if (rp === "topics") box.appendChild(grid(["Topic", "Messages", "Snapshot", "Insert", "Update", "Delete", "Tombstone", "Per partition"], rows));
+    var newest = [];
+    kc.topics.forEach(function (t) { t.newest.forEach(function (n) { newest.push({ text: n.text, where: t.table + " p" + n.partition + " offset " + n.offset }); }); });
+    var nl = newestList(newest, function (n) { return n.where; });
+    if (rp === "newest") box.appendChild(nl || el("p", "ct-meta", "No messages yet."));
+    box.appendChild(el("p", "ct-meta", "Cluster " + k.cluster + ". Each delete is followed by a tombstone, so Kafka holds more messages than SQS or Kinesis."));
+  }
+
+  function sqsReport(box) {
+    var sq = streamReportHead(box, "sqs");
+    if (!sq) return;
+    if (sq.error) { box.appendChild(el("p", "ct-meta", sq.error)); return; }
+    var qs = sq[slug];
+    if (!qs) { box.appendChild(el("p", "ct-meta", "No queues for this company yet.")); return; }
+    stats(box, [["Queues", num(qs.length)], ["Waiting", num(total(qs, "waiting"))], ["In flight", num(total(qs, "in_flight"))],
+      ["Delayed", num(total(qs, "delayed"))]]);
+    box.appendChild(grid(["Queue", "Type", "Waiting", "In flight", "Delayed"], qs.map(function (q) {
+      return { cells: [q.queue, q.type, q.waiting, q.in_flight, q.delayed] };
+    })));
+    box.appendChild(el("p", "ct-meta", "Counts only: SQS has no read-only receive, because receiving a message counts as a delivery try."));
+  }
+
+  function kinesisReport(box) {
+    var ks = streamReportHead(box, "kinesis");
+    if (!ks) return;
+    if (ks.error) { box.appendChild(el("p", "ct-meta", ks.error)); return; }
+    if (!ks.length) { box.appendChild(el("p", "ct-meta", "No data stream for this company yet.")); return; }
+    ks.forEach(function (s) {
+      stats(box, [["Shards", num(s.shards.length)], ["Records", num(s.records)],
+        ["+ / ~ / −", num(s.ops.insert) + " / " + num(s.ops.update) + " / " + num(s.ops.delete)], ["Kept", s.retention_hours + " h"]]);
+      var rp = panes(box, "kinesis-report", [["shards", "Shards"], ["tables", "Per table"], ["newest", "Newest records"]]);
+      if (rp === "shards") box.appendChild(grid(["Shard", "Records", "Snapshot", "Insert", "Update", "Delete"], s.shards.map(function (x) {
+        return { cells: [shardName(x.shard), x.records].concat(opCells(x.ops)) };
+      }).concat([{ total: true, cells: ["Total", s.records].concat(opCells(s.ops)) }])));
+      var tables = Object.keys(s.tables);
+      if (rp === "tables") {
+        box.appendChild(grid(["Table", "Records", "Snapshot", "Insert", "Update", "Delete"], tables.map(function (t) {
+          return { cells: [t, s.tables[t].records].concat(opCells(s.tables[t].ops)) };
+        })));
+      }
+      var nl = newestList(s.newest, function (n) { return shardName(n.shard) + " seq …" + n.sequence.slice(-8); });
+      if (rp === "newest") box.appendChild(nl || el("p", "ct-meta", "No records yet."));
+      box.appendChild(el("p", "ct-meta", s.stream + " · " + s.status + "."));
+    });
   }
 
   root.appendChild(el("p", "ct-loading", "Loading status…"));

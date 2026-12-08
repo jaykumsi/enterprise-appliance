@@ -59,6 +59,9 @@ Each company's **AWS Control Tower** tab (for example <http://localhost:8081/dom
 |---|---|---|
 | Amazon RDS | **Create data model (DDL)** | Creates the shared Postgres RDS instance `tinitiate-rds` if it doesn't exist yet, then a database for the company (for example `bank_harborstone`) with all of its tables. |
 | Amazon RDS | **Download DDL script** | Downloads the Postgres DDL (`<company>-postgres-ddl.sql`). |
+| Amazon RDS | **Load from S3** tab: **Load initial data from S3** | Pick a size that has an initial load in the S3 landing zone. Empties the RDS tables, then COPYs every part file into them, parent tables first, like `aws_s3.table_import_from_s3`. Reads CSV, else zipped CSV, JSON Lines or Parquet (not XML). See [Load RDS from S3](#load-rds-from-s3). |
+| Amazon RDS | **Load from S3** tab: **Apply N new delta batches** | Applies the S3 delta batches of the loaded size that RDS doesn't have yet, in order, one transaction per batch. **Delete loaded data** empties the tables so you can load again, for example another size. |
+| Amazon RDS | **Python script** tab: **Download rds_load_from_s3.py** | Downloads [`clients/rds_load_from_s3.py`](#load-rds-from-s3) with the company filled in, plus the commands to install its libraries and run it. It does the same load from your machine. |
 | Amazon DynamoDB | **Create data model (DDL)** | Creates one table per company table, named `<company>-<table>`. The key is the table's primary key, and each foreign key gets a global secondary index. |
 | Amazon DynamoDB | **Download DDL script** | Downloads the CreateTable definitions as JSON (`<company>-dynamodb-ddl.json`). |
 | Amazon DynamoDB | **Browse tables** | Opens DynamoDB Admin. |
@@ -73,6 +76,8 @@ Each company's **AWS Control Tower** tab (for example <http://localhost:8081/dom
 | Amazon S3 | **Generate delta batch N** | Writes the next delta batch, with the number of records picked on the slider, on top of the chosen size's initial load. It's written only in the formats you tick above the slider (any format that has that initial load), under `<format>/<size>/delta/batch-NNNN/<table>/`. You can generate as many batches as you like. |
 | Amazon S3 | **Download** | Downloads one format's initial load, or one delta batch, as a .zip. |
 | Amazon S3 | **Delete** (next to a created format) | Asks first, then deletes that format's initial load for the chosen size, so you can create it again. Delta batches stay while another format still has that size's initial load. Deleting the last one also deletes that size's delta batches, and the next delta starts again at batch 1. |
+| Amazon S3 | **Add zone buckets (raw · curated · analytics)** | Creates the data-lake zone buckets `s3://<company>-raw`, `<company>-curated` and `<company>-analytics` next to the landing zone. Loads still go to the landing zone; the zones are for students' own jobs (Glue, Athena, Spark). **Delete zone buckets** asks first, then deletes them and every file in them. See [Zone buckets](#zone-buckets). |
+| Amazon S3 | **Report** tab | The bucket report: totals (buckets, objects, size, records), each bucket with its objects, size and records, records per table (initial and delta, per size) and the load folders. See [Bucket report](#bucket-report). |
 | Amazon MSK · Kafka | **Create Kafka topics** | Starts the shared Kafka cluster `tinitiate-msk` if it doesn't exist yet (a few seconds), then creates one topic per table, `<company>.<schema>.<table>`, with 3 partitions. Master tables get compacted topics; transaction tables keep messages for 7 days. |
 | Amazon MSK · Kafka | **Browse topics** | Opens Kafka UI on the company's topics: messages, partitions, offsets, consumer groups and topic settings. |
 | Amazon MSK · Kafka | **Read next 100** / **Read next 1,000** | Sample consumer: reads the next messages from the company's topics as consumer group `<company>-sample-consumer` and commits how far it got. The card shows what it read and, per partition, the committed offset, the end offset and the lag. Each click carries on from there, and the group appears on Kafka UI's **Consumers** page. **Reset consumer group** starts it again from the first message. |
@@ -88,13 +93,41 @@ Each company's **AWS Control Tower** tab (for example <http://localhost:8081/dom
 | Real-time change stream | **Publish snapshot** | Publishes every row of the starting data (Small ~200, Medium ~2,000 or Large ~10,000 records) as read events to the ticked destinations: Kafka topics, the SQS Standard queue, the SQS FIFO queue and the Kinesis data stream. |
 | Real-time change stream | **Publish N changes** (slider: 1 to 10,000) | Sends exactly that many inserts, updates and deletes to the ticked destinations, at the picked rate, then stops. Each queue gets exactly that many more messages, which makes it easy to demo a queue holding, say, 25 messages. |
 | Real-time change stream | **Start stream** / **Stop stream** | Sends inserts, updates and deletes at the picked rate (1 to 1,000 events per second) for 1, 5, 15 or 60 minutes, or until you stop it. While it runs, the message counts on the Kafka, SQS and Kinesis cards update every 5 seconds. See [Real-time streaming](#real-time-streaming). |
-| Real-time change stream | **Archive now** / **Kafka → S3** every minute | Writes the change events from Kafka to the landing-zone bucket under `stream/<format>/`, as JSON Lines, CSV and/or Parquet files per table, date and hour. **Delete archive** removes the files so the archive can be rewritten, for example in other formats. See [Archive to S3](#archive-to-s3). |
-| Real-time change stream | **Archive queue now** / **SQS → S3** every minute | Receives the messages of the picked SQS change queue (Standard or FIFO), writes them to the landing-zone bucket under `sqs/<queue>/<format>/`, then deletes them from the queue. This empties the queue. **Delete SQS archive** removes the files. See [From SQS](#from-sqs). |
-| Real-time change stream | **Archive stream now** / **Kinesis → S3** every minute | Like Amazon Data Firehose: writes the Kinesis records to the landing-zone bucket under `kinesis/<format>/`. **Delete Kinesis archive** removes the files and checkpoints so the archive can be rebuilt. See [From Kinesis](#from-kinesis). |
-| Real-time change stream | **Run stream report** (link in the card's header, or in **4 · Stream report**) | Runs the client program [`clients/stream_report.py`](#client-program-count-what-has-been-published) in the background and shows its results on the page: messages per Kafka topic and partition (with snapshot, insert, update, delete and tombstone counts), waiting and in-flight messages per SQS queue, and records per Kinesis shard and table, plus the newest messages. Read-only. |
+| Real-time change stream | **Deliver now** (Kafka panel) / **Kafka → S3** every minute | Writes the change events from Kafka to the landing-zone bucket under `stream/<format>/`, as JSON Lines, CSV and/or Parquet files per table, date and hour. **Delete files** (Kafka panel) removes the files so the archive can be rewritten, for example in other formats. See [Deliver to data lake](#deliver-to-data-lake). |
+| Real-time change stream | **Deliver now** (SQS panel) / **SQS → S3** every minute | Receives the messages of the picked SQS change queue (Standard or FIFO), writes them to the landing-zone bucket under `sqs/<queue>/<format>/`, then deletes them from the queue. This empties the queue. **Delete files** (SQS panel) removes the files. See [From SQS](#from-sqs). |
+| Real-time change stream | **Deliver now** (Kinesis panel) / **Kinesis → S3** every minute | Like Amazon Data Firehose: writes the Kinesis records to the landing-zone bucket under `kinesis/<format>/`. **Delete files** (Kinesis panel) removes the files and checkpoints so the archive can be rebuilt. See [From Kinesis](#from-kinesis). |
+| Amazon MSK · Kafka, Amazon SQS, Kinesis | **Report** tab: **Run report** | Runs the client program [`clients/stream_report.py`](#client-program-count-what-has-been-published) in the background. One run fills all three Report tabs: messages per Kafka topic and partition (with snapshot, insert, update, delete and tombstone counts) and the newest messages; waiting, in-flight and delayed messages per SQS queue; records per Kinesis shard and table and the newest records. Read-only. |
 | Real-time change stream | **Reset stream** | Asks first, then empties the company's topics, queues and Kinesis stream, deletes the S3 archives, the demo consumer groups and the Kinesis lease table, and forgets the snapshot, so you can publish a new one. |
 
 Kafka, SQS, Kinesis and the change stream are explained in [Real-time streaming](#real-time-streaming).
+
+**Layout.** The page opens on the **Overview**: first **Batch ingestion** (Amazon RDS, DynamoDB, DocumentDB, Amazon S3), then **Real-time ingestion** (MSK · Kafka, Amazon SQS, Kinesis, Change stream), with a tile per service showing whether it's set up and its key numbers. Select a tile, or a service in the fixed menu on the left, to show just that service, so each fits on one screen. **Overview** at the top of the menu brings you back. A dot next to each name shows its state: green when created, purple and pulsing while a job runs, grey when not created yet. On narrow screens the menu moves above the service.
+
+**Sub-tabs.** Longer services are split into sub-tabs under the main tabs:
+
+| Service | Control Tower sub-tabs | Report sub-tabs |
+|---|---|---|
+| DynamoDB, DocumentDB | Data model · Initial load · Delta loads | — |
+| Amazon S3 | Buckets · Initial load · Delta loads | Buckets · Records per table · Folders |
+| MSK · Kafka | Topics · Sample consumer | Topics · Newest messages |
+| Amazon SQS | Queues · Sample consumer | — |
+| Kinesis | Data stream · Sample consumer | Shards · Per table · Newest records |
+| Change stream | 1 · Snapshot · 2 · Change stream · 3 · Deliver to data lake | Recent runs · Deliveries to S3 |
+
+A job's progress bar shows at the top of its service, whichever sub-tab is open. The page remembers the service, tab and sub-tabs you last picked.
+
+**Two tabs on every card,** in the strip under its header. **Control Tower** (sliders icon) has the card's buttons. **Report** (chart icon) shows counts for what's there now, in compact tables:
+
+| Card | Report |
+|---|---|
+| Amazon RDS | Tables found, rows and size per table (after **Load from S3**), columns, foreign keys, and the database size. |
+| Amazon DynamoDB | Items per table, key, indexes, and the initial load and delta batches applied. |
+| Amazon DocumentDB | Documents, size and indexes per collection, the data size, and the loads applied. |
+| Amazon S3 | The [bucket report](#bucket-report). |
+| Amazon MSK · Kafka, Amazon SQS, Kinesis | The parts of the [stream report](#client-program-count-what-has-been-published): select **Run report** on any of the three. |
+| Real-time change stream | Snapshot rows, change events (inserts, updates, deletes), held-back changes, recent runs, and the files and events in the three S3 archives. |
+
+The RDS, DynamoDB, DocumentDB and S3 reports count when you open the tab, again with **Refresh**, and again after any load finishes. The page remembers which tab each card shows.
 
 Loads, deletes, snapshots, streams and archive runs work in the background with a progress bar, so you can leave the page while they run. Only one at a time runs per company and service.
 
@@ -154,6 +187,30 @@ Every load keeps all keys, unique constraints, checks and foreign keys valid. S3
 
 Deltas on Medium and Large datasets take that minimum even when small: choosing which generated rows to update means rebuilding the initial load in memory.
 
+#### Zone buckets
+
+**Add zone buckets** creates three more buckets next to the landing zone, the usual data-lake layers:
+
+| Bucket | Zone | Holds |
+|---|---|---|
+| `<company>-landing-zone` | landing | Files as they arrive: the loads and the stream archives. |
+| `<company>-raw` | raw | The data kept as received, for example copied from the landing zone. |
+| `<company>-curated` | curated | Cleaned, typed and de-duplicated data, with the deltas applied. |
+| `<company>-analytics` | analytics | Tables ready for reports and dashboards. |
+
+Control Tower doesn't write to the zones. They are for the students' own jobs, for example `aws s3 cp s3://bank-harborstone-landing-zone/csv/ s3://bank-harborstone-raw/csv/ --recursive`.
+
+#### Bucket report
+
+Select the **Report** tab on the S3 card (once the bucket exists). It counts when the tab opens, again with **Refresh**, and again after a load finishes. It only reads the bucket listings and manifests.
+
+- **Totals.** Buckets, objects, size and records across the company's buckets.
+- **Buckets.** The landing zone and each zone bucket, with objects, size and records.
+- **Records per table.** Initial and delta (Δ) records per size for every table, plus files and size across all formats.
+- **Load folders.** Each initial load and delta batch per format, and the stream archives (`stream/`, `sqs/`, `kinesis/`), with files, size and records.
+
+Records come from each load folder's `_manifest.json`. In the bucket total every format counts, because each format holds its own copy of the rows. **Records per table** counts each load once. Files without a manifest, such as those you copy into a zone bucket, count as objects only (shown as —). The same numbers are at `GET /api/companies/<company>/s3/report` as JSON.
+
 **Disk space.** A Large initial load in all five formats is roughly 1.2 GB per company in the Floci volume: about 140 MB as CSV, 18 MB as Parquet, 30 MB zipped, and 400–550 MB each as JSON and XML. Use `docker compose down -v` or the commands in [Start again](#start-again) to free it.
 
 ### Real-time streaming
@@ -166,7 +223,7 @@ The **Real-time change stream** card sends the company's data as change events, 
    Or use the **Or publish an exact number of changes** slider and **Publish N changes** to send exactly that many (1 to 10,000), for example to put exactly 25 messages in a queue.
 4. Watch it: the message counts on the Kafka, SQS and Kinesis cards update every 5 seconds while a stream runs, and **Peek** shows the newest messages.
 5. Consume it: with your own code, or with the sample consumers on the Kafka, SQS and Kinesis cards (see [Consuming the data](#consuming-the-data)).
-6. Archive it to S3, from Kafka, an SQS queue and/or Kinesis, as JSON Lines, CSV or Parquet (see [Archive to S3](#archive-to-s3)).
+6. Deliver it to the S3 data lake, from Kafka, an SQS queue and/or Kinesis, as JSON Lines, CSV or Parquet (see [Deliver to data lake](#deliver-to-data-lake)).
 
 New to streaming? Read [How it all fits together](#how-it-all-fits-together) first, then follow the [classroom walkthrough](#classroom-walkthrough).
 
@@ -204,7 +261,7 @@ Everything else follows from that:
 | Who runs it in AWS | Amazon MSK (you choose brokers) | Fully managed (you choose shards) | Fully managed (nothing to size) |
 | Typical use | Company-wide event backbone, CDC | Clickstream, IoT, logs, CDC that stays inside AWS; feeds Lambda and Firehose | Background jobs, decoupling one service from another, "a file arrived" events |
 
-**Where S3 comes in.** None of the three services is long-term storage. To keep the history for analytics, events are copied into the landing-zone bucket as files (JSON Lines, CSV or Parquet). That's what the **Archive to S3** buttons do, and it works the way real tools do: the Kafka Connect S3 sink for Kafka, an SQS-triggered Lambda for SQS, and Amazon Data Firehose for Kinesis. Data is **in S3 only after it has been archived**. Streaming alone doesn't write to S3.
+**Where S3 comes in.** None of the three services is long-term storage. To keep the history for analytics, events are copied into the landing-zone bucket as files (JSON Lines, CSV or Parquet). That's what the **Deliver to data lake** section does, and it works the way real tools do: the Kafka Connect S3 sink for Kafka, an SQS-triggered Lambda for SQS, and Amazon Data Firehose for Kinesis. Data is **in S3 only after it has been archived**. Streaming alone doesn't write to S3.
 
 **The landing-events queue** shows the other direction: S3 → SQS. Every new file in the bucket (the S3 card's files and the archive files) sends an "object created" event to `<company>-landing-events`. A loader would receive that event, load the file named in it, and delete the message. That's the usual event-driven way to ingest files.
 
@@ -237,9 +294,9 @@ Use one company, for example Harborstone (`bank-harborstone`). Each step says wh
    - *Idea:* a queue is a to-do list; done work is removed.
    - Then select **Fail one message** a few times. The message ends up in `<company>-changes-dlq`. Pick the dead-letter queue and select **Move messages back** (redrive).
    - *Idea:* failures don't block the queue; they're set aside for later.
-7. **Archive to S3.** In **3 · Archive to S3**, tick **JSON Lines** and **Parquet**, then select **Archive now** (Kafka), **Archive stream now** (Kinesis) and **Archive queue now** (SQS).
+7. **Deliver to the data lake.** In **3 · Deliver to data lake**, tick **JSON Lines** and **Parquet**, then select **Deliver now** on the Kafka panel, **Deliver now** on the Kinesis panel and **Deliver now** on the SQS panel.
    - *Look:* in the Floci UI's S3 page, the bucket has `stream/`, `kinesis/` and `sqs/` folders, split by table, `date=` and `hour=`. The Kafka and Kinesis counts are unchanged, but the archived SQS queue is now **empty**.
-   - *Idea:* logs can be archived again and again; a queue is emptied by whoever consumes it. Query the Parquet files with the DuckDB example in [Archive to S3](#archive-to-s3).
+   - *Idea:* logs can be archived again and again; a queue is emptied by whoever consumes it. Query the Parquet files with the DuckDB example in [Deliver to data lake](#deliver-to-data-lake).
 8. **See the file events.** Peek the `<company>-landing-events` queue.
    - *Look:* one S3 event per archive file just written, naming the bucket and key.
    - *Idea:* S3 → SQS is how a pipeline learns that a new file has arrived.
@@ -415,13 +472,13 @@ Things to point out to students:
 - **SQS can't be read without side effects.** Every receive counts as a delivery try, and 3 tries move a message to the dead-letter queue. So by default the script shows only counts. `--sqs-consume N` works like a real worker: it receives N messages from `<company>-changes` and deletes them.
 - **Kafka has more messages than SQS or Kinesis:** each delete on a Kafka topic is followed by a tombstone. For example, after a 198-row snapshot and 300 changes (52 of them deletes), Kafka has 550 messages, and SQS and Kinesis have 498 each.
 
-**On the page:** **Run stream report**, in the change stream card's header or in its **4 · Stream report** section, runs the same script in the `control-tower-api` container, in the background, and shows the results as tables (a few seconds). The last report is kept, so it's still there after a reload. Compose copies the script into the API image (`additional_contexts` in `compose.yaml`), so after changing it, run `docker compose up -d --build control-tower-api`.
+**On the page:** **Run report**, on the **Report** tab of the Kafka, SQS or Kinesis card, runs the same script in the `control-tower-api` container, in the background, and shows each service's part on its card (a few seconds). The last report is kept, so it's still there after a reload. Compose copies the script into the API image (`additional_contexts` in `compose.yaml`), so after changing it, run `docker compose up -d --build control-tower-api`.
 
 The script connects to Floci at `http://localhost:4566`. Set `AWS_ENDPOINT_URL`, or `KAFKA_BOOTSTRAP` for the Kafka brokers, to use another endpoint.
 
-#### Archive to S3
+#### Deliver to data lake
 
-The **3 · Archive to S3** section copies the change events into the company's landing-zone bucket, from Kafka, an SQS queue or Kinesis, so the stream history can be queried later, for example with Athena, Spark or DuckDB.
+The **3 · Deliver to data lake** section copies the change events into the company's landing-zone bucket, from Kafka, an SQS queue or Kinesis, so the stream history can be queried later, for example with Athena, Spark or DuckDB. It has one panel per source (Amazon MSK, Amazon SQS, Amazon Kinesis), each showing its S3 folder, what's been delivered, the files, what's still waiting, its last three runs and a **How it works** note.
 
 **Formats** (shared by all three archives): tick any of **JSON Lines**, **CSV** and **Parquet** (JSON Lines is ticked by default). Each run writes every ticked format, and the choice applies to events archived from then on.
 - **JSON Lines:** one change event per line, exactly as sent.
@@ -431,17 +488,17 @@ Files are split by table and by the date and hour the event happened (UTC), and 
 
 ##### From Kafka
 
-**Archive now**, or **Kafka → S3** under **Archive to S3 every minute** when starting a stream. It works like the Kafka Connect S3 sink or Amazon Data Firehose.
+**Deliver now** (Kafka panel), or **Kafka → S3** under **Deliver to data lake every minute** when starting a stream. It works like the Kafka Connect S3 sink or Amazon Data Firehose.
 
 - **File layout:** `stream/<format>/<table>/date=YYYY-MM-DD/hour=HH/<table>+<partition>+<first offset>.<ext>`, with `<format>` being `json`, `csv` or `parquet` and `<ext>` being `jsonl`, `csv` or `parquet`. A file holds at most 10,000 events, in Kafka order for its partition.
 - **How it keeps its place:** it's a Kafka consumer, group `<company>-s3-archive`. It commits its position only after the files are in S3, so each run carries on where the last one stopped, and a failed run is simply redone. The card shows how many Kafka messages aren't archived yet.
 - **Tombstones** (null values) are skipped, because a file has nothing to write for them.
-- **Delete archive:** deletes the files and starts the consumer group again from the oldest message still in Kafka. Because Kafka keeps the messages, you can rebuild the archive, for example in newly ticked formats: tick the formats, select **Delete archive**, then **Archive now**.
+- **Delete archive:** deletes the files and starts the consumer group again from the oldest message still in Kafka. Because Kafka keeps the messages, you can rebuild the archive, for example in newly ticked formats: tick the formats, select **Delete files** (Kafka panel), then **Deliver now** (Kafka panel).
 - **Download archive** gets the whole `stream/` folder as a .zip.
 
 ##### From SQS
 
-**Archive queue now**, or **SQS → S3** under **Archive to S3 every minute** when starting a stream (the picked queue must be ticked under **Send to**). It works like an SQS-triggered Lambda that writes batches to S3:
+**Deliver now** (SQS panel), or **SQS → S3** under **Deliver to data lake every minute** when starting a stream (the picked queue must be ticked under **Send to**). It works like an SQS-triggered Lambda that writes batches to S3:
 
 1. Receive up to 1,000 messages from the picked change queue, `<company>-changes` (Standard) or `<company>-changes.fifo` (FIFO). They're hidden from other consumers for 5 minutes while it works.
 2. Write the change events to S3, sorted by `seq` within each file: `sqs/<queue>/<format>/<table>/date=YYYY-MM-DD/hour=HH/<table>+<run time>+<part>.<ext>`.
@@ -449,7 +506,7 @@ Files are split by table and by the date and hour the event happened (UTC), and 
 4. Repeat until the queue is empty.
 
 How it differs from the Kafka archive:
-- **It empties the queue.** Archived messages are gone from SQS, so other consumers won't get them and they can't be archived again. **Delete SQS archive** deletes only the files.
+- **It empties the queue.** Archived messages are gone from SQS, so other consumers won't get them and they can't be archived again. **Delete files** (SQS panel) deletes only the files.
 - **Pick one queue.** The Standard and FIFO queues hold the same events, so archiving both gives you every event twice (in separate `sqs/<queue>/` folders).
 - **Duplicates and order:** a Standard queue can deliver a message twice and doesn't keep the order; use `seq` to sort and de-duplicate. On a FIFO queue, a row's next change is only handed out after the previous one is deleted, so the archive keeps each row's changes in order.
 - **Other messages:** messages that aren't change events stay in the queue; after 3 tries SQS moves them to the dead-letter queue.
@@ -457,11 +514,11 @@ How it differs from the Kafka archive:
 
 ##### From Kinesis
 
-**Archive stream now**, or **Kinesis → S3** under **Archive to S3 every minute** when starting a stream (tick **Kinesis data stream** under **Send to**). It works like Amazon Data Firehose, AWS's managed delivery from Kinesis to S3:
+**Deliver now** (Kinesis panel), or **Kinesis → S3** under **Deliver to data lake every minute** when starting a stream (tick **Kinesis data stream** under **Send to**). It works like Amazon Data Firehose, AWS's managed delivery from Kinesis to S3:
 
 - **File layout:** `kinesis/<format>/<table>/date=YYYY-MM-DD/hour=HH/<table>+<shard>+<first sequence number>.<ext>`.
 - **How it keeps its place:** a checkpoint per shard, saved only after the files are in S3, so a failed run is simply redone.
-- **Like Kafka, unlike SQS:** the records stay in the stream, so **Delete Kinesis archive** (files and checkpoints) followed by **Archive stream now** rebuilds it from everything still in the stream.
+- **Like Kafka, unlike SQS:** the records stay in the stream, so **Delete files** (Kinesis panel) (files and checkpoints) followed by **Deliver now** (Kinesis panel) rebuilds it from everything still in the stream.
 - **Download Kinesis archive** gets the whole `kinesis/` folder as a .zip.
 
 **Reset stream** deletes all three archive folders but keeps the format choice and the picked queue.
@@ -498,9 +555,33 @@ GROUP BY change_type;
 | Kafka messages | The broker's Docker volume, `floci-aws-msk-<id>` | 7 days for transaction topics; master topics keep the latest value per key. Survives restarts. |
 | Kinesis records | Floci's data volume (`aws_floci_data`) | 7 days. Survives restarts. |
 | SQS messages | Floci's memory | Until consumed, up to 4 days. **Lost when Floci restarts:** select **Create SQS queues** again. Set `FLOCI_SQS_STORAGE_MODE=hybrid` in `.env` to keep them, at the cost of speed as queues fill. |
-| S3 archives (`stream/<format>/` from Kafka, `sqs/<queue>/<format>/` from SQS, `kinesis/<format>/` from Kinesis) | The landing-zone bucket, in the `aws_floci_data` volume | Until **Delete archive** / **Delete SQS archive** / **Delete Kinesis archive** or **Reset stream**. |
+| S3 archives (`stream/<format>/` from Kafka, `sqs/<queue>/<format>/` from SQS, `kinesis/<format>/` from Kinesis) | The landing-zone bucket, in the `aws_floci_data` volume | Until **Delete files** (Kafka panel) / **Delete files** (SQS panel) / **Delete files** (Kinesis panel) or **Reset stream**. |
 | Kinesis sample consumer checkpoints | DynamoDB table `<company>-kinesis-sample-consumer`, in the `aws_floci_data` volume | Until **Reset checkpoints** or **Reset stream**. |
 | Stream progress (snapshot, runs, held-back changes, the last stream report, archive totals and settings, Kinesis record count and archive checkpoints) | The `control_tower_exports` volume | Until **Reset stream** (the archive formats and picked queue are kept). |
+
+### Load RDS from S3
+
+The RDS card's **Load from S3** tab loads the company's S3 landing zone into the Postgres tables, the way `aws_s3.table_import_from_s3` does on RDS for PostgreSQL:
+
+1. **Data model** tab: **Create data model (DDL)**.
+2. Amazon S3: create the bucket and an initial load (CSV is simplest), and as many delta batches as you like.
+3. **Load from S3** tab: pick the size and select **Load initial data from S3**. The tables are emptied, then every part file is copied in, parent tables first.
+4. Generate more delta batches on the S3 card, then select **Apply N new delta batches**. Each batch runs in one transaction: `INSERT` rows parent tables first, then `UPDATE` rows (the last one per row), then `DELETE` rows child tables first, so every foreign key stays valid.
+
+**From your machine: `clients/rds_load_from_s3.py`.** The same load as a Python script, for students to read and run. Download it from the RDS card's **Python script** tab (the company is filled in), or run it from this folder with `--company`:
+
+```powershell
+pip install boto3 "psycopg[binary]" pyarrow        # pyarrow only for Parquet files
+python rds_load_from_s3.py --size small             # the initial load if it isn't there yet, then every new delta batch
+python rds_load_from_s3.py --deltas-only            # later: only the new delta batches
+python rds_load_from_s3.py --status                 # what's loaded and what's waiting in S3; changes nothing
+python rds_load_from_s3.py --size medium --reload   # empty the tables and load another size
+python clients\rds_load_from_s3.py --company bank-harborstone --size small   # from this folder
+```
+
+It connects to S3 at `http://localhost:4566` and to Postgres at `localhost:7001` as `tinitiate`. `--endpoint`, `--host`, `--port`, `--user` and `--password` (or `AWS_ENDPOINT_URL`, `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`) change that. It finds the tables and their order from the database itself.
+
+What's been loaded (the size, format and applied batches) is kept in `<database>.public.control_tower_loads`. The page and the script both use it, so you can load with one and carry on with the other. **Delete loaded data** empties the tables and forgets it. The **Report** tab shows the rows per table. A Medium load (100,000 rows) takes about 2 seconds, and a 5,000-record delta batch about 5.
 
 ### Connect to RDS
 
@@ -564,6 +645,7 @@ To reset a company, delete its resources with the AWS CLI (set up as shown in [U
 
 ```bash
 aws s3 rb s3://bank-harborstone-landing-zone --force   # includes _control_tower/ and the stream/, sqs/ and kinesis/ archives
+for z in raw curated analytics; do aws s3 rb s3://bank-harborstone-$z --force; done   # zone buckets, if you added them
 aws dynamodb delete-table --table-name bank-harborstone-branches   # repeat for each table
 aws dynamodb delete-item --table-name tinitiate-control-tower-loads --key '{"company":{"S":"bank-harborstone"}}'
 ```
@@ -696,5 +778,5 @@ docker volume ls -q --filter name=floci-aws   # check the list, then remove what
 - **Kafka UI shows the cluster offline (red dot) or loads forever:** if no Kafka cluster exists yet, select **Create Kafka topics**. If the cluster was deleted and created again, `msk-keeper` restarts Kafka UI within 15 seconds; otherwise run `docker restart tinitiate-aws-kafka-ui-1`.
 - **Kafka UI's Consumers page is empty:** no consumer group has committed an offset yet. Select **Read next 100** on the Kafka card, archive Kafka to S3, or run your own consumer.
 - **SQS messages stay "waiting":** that's normal. Nobody has received and deleted them yet; see [Consuming the data](#consuming-the-data).
-- **SQS messages disappeared:** something consumed them: the SQS archive (**Archive queue now** or **SQS → S3** every minute), **Receive and delete**, a student's consumer, or **Reset stream**. They may also have expired after 4 days, or been lost when Floci restarted. Archived messages are in `sqs/<queue>/` in the landing-zone bucket.
+- **SQS messages disappeared:** something consumed them: the SQS archive (**Deliver now** (SQS panel) or **SQS → S3** every minute), **Receive and delete**, a student's consumer, or **Reset stream**. They may also have expired after 4 days, or been lost when Floci restarted. Archived messages are in `sqs/<queue>/` in the landing-zone bucket.
 - **The Kafka broker doesn't come back after a restart:** check `docker compose logs msk-keeper`; it starts stopped brokers every 15 seconds.

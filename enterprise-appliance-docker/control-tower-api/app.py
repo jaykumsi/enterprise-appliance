@@ -18,6 +18,7 @@ from functools import lru_cache
 import boto3
 import boto3.dynamodb.types
 import psycopg
+import psycopg.sql
 from botocore.config import Config
 from botocore.exceptions import ClientError
 from fastapi import FastAPI, HTTPException, Query
@@ -28,6 +29,7 @@ from starlette.background import BackgroundTask
 from pymongo import DeleteOne, MongoClient, ReplaceOne
 from pymongo.errors import PyMongoError
 
+import custom_tables
 import datasets
 import documents
 import formats
@@ -152,7 +154,259 @@ def rds_status(slug):
         expected = {t.snake for t in tables}
         out["tables_found"] = len(expected & found)
         out["created"] = expected <= found
+    if out["created"]:
+        try:
+            out["s3_load"] = _rds_s3_status(slug, inst)
+        except Exception as e:  # noqa: BLE001 - show it on the card
+            out["s3_load"] = {"error": f"Can't read the S3 loads: {e}", "state": {}, "sizes": {}}
     return out
+
+
+# ---------- RDS: load the S3 landing-zone files (like aws_s3.table_import_from_s3) ----------
+
+RDS_LOAD_FORMATS = ["csv", "zipped", "json", "parquet"]   # formats the loader reads, best first (XML isn't read)
+RDS_STATE_TABLE = "public.control_tower_loads"
+
+
+def _rds_state(c):
+    c.execute(f"CREATE TABLE IF NOT EXISTS {RDS_STATE_TABLE} (id int PRIMARY KEY, state jsonb NOT NULL)")
+    row = c.execute(f"SELECT state FROM {RDS_STATE_TABLE} WHERE id = 1").fetchone()
+    return row[0] if row else {}
+
+
+def _rds_save_state(c, state):
+    c.execute(f"INSERT INTO {RDS_STATE_TABLE} (id, state) VALUES (1, %s) ON CONFLICT (id) DO UPDATE SET state = EXCLUDED.state",
+              (json.dumps(state),))
+
+
+def _best_format(available):
+    return next((f for f in RDS_LOAD_FORMATS if f in available), None)
+
+
+def _rds_s3_options(slug):
+    """{size: {"format", "batches": [{"batch", "format"}]}} for every size with an initial load in the landing zone."""
+    bucket = _names(slug)["bucket"]
+    out = {}
+    if not _bucket_exists(bucket):
+        return out, False
+    keys = _keys(bucket)
+    for size in datasets.TARGETS:
+        have = _initial_formats(bucket, size, keys)
+        if not have:
+            continue
+        batches = [{"batch": b["batch"], "records": b.get("records"),
+                    "format": _best_format(b.get("formats") or list(have))} for b in _s3_state(bucket, size).get("batches", [])]
+        out[size] = {"format": _best_format(have), "formats": list(have), "batches": batches}
+    return out, True
+
+
+def _rds_s3_status(slug, inst):
+    sizes, bucket_exists = _rds_s3_options(slug)
+    with _connect(inst, _names(slug)["database"]) as c:
+        state = _rds_state(c)
+    return {"state": state, "sizes": sizes, "bucket_exists": bucket_exists, "error": None}
+
+
+def _csv_value(v):
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if hasattr(v, "isoformat"):
+        return v.isoformat()
+    return str(v)
+
+
+def _as_csv(bucket, key, fmt, table):
+    """A landing-zone file as CSV bytes with a header row, ready for COPY."""
+    body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+    if fmt == "csv":
+        return body
+    if fmt == "zipped":
+        with zipfile.ZipFile(io.BytesIO(body)) as z:
+            return z.read(z.namelist()[0])
+    if fmt == "json":
+        rows = [json.loads(line) for line in body.decode("utf-8").splitlines() if line.strip()]
+    else:   # parquet
+        import pyarrow.parquet as pq
+        rows = pq.read_table(io.BytesIO(body)).to_pylist()
+    cols = [c.snake for c in table.columns] + [k for k in ("change_type", "change_ts", "batch_id") if rows and k in rows[0]]
+    buf = io.StringIO()
+    import csv as _csv
+    w = _csv.writer(buf, lineterminator="\n")
+    w.writerow(cols)
+    for r in rows:
+        w.writerow([_csv_value(r.get(c)) for c in cols])
+    return buf.getvalue().encode("utf-8")
+
+
+def _copy_csv(c, target, data):
+    """COPY CSV bytes (with a header) into target, using the header's columns."""
+    header = data.split(b"\n", 1)[0].decode("utf-8").strip().split(",")
+    q = psycopg.sql.SQL("COPY {} ({}) FROM STDIN (FORMAT csv, HEADER true)").format(
+        target, psycopg.sql.SQL(", ").join(psycopg.sql.Identifier(h) for h in header))
+    with c.cursor() as cur:
+        with cur.copy(q) as cp:
+            cp.write(data)
+        return cur.rowcount
+
+
+def _rds_ready_for_load(slug):
+    inst = _instance()
+    if not inst or inst.get("DBInstanceStatus") != "available":
+        raise HTTPException(409, "Create the RDS data model first.")
+    found = _rds_tables(inst, slug)
+    if found is None or not {t.snake for t in schema(slug)} <= found:
+        raise HTTPException(409, "Create the RDS data model first.")
+    return inst
+
+
+def _part_keys(bucket, prefix):
+    return sorted(k for k in _keys(bucket, prefix) if "/part-" in k)
+
+
+class RdsLoadRequest(BaseModel):
+    size: str
+
+
+@app.post("/api/companies/{slug}/rds/load")
+def rds_load(slug: str, req: RdsLoadRequest):
+    """Empty the tables, then COPY the size's S3 initial load into them, parent tables first."""
+    _check_slug(slug)
+    _check_size(req.size)
+    inst = _rds_ready_for_load(slug)
+    sizes, _ = _rds_s3_options(slug)
+    if req.size not in sizes:
+        raise HTTPException(409, f"No {req.size} initial load in the S3 landing zone yet. Create one on the S3 card first.")
+    fmt = sizes[req.size]["format"]
+    if not fmt:
+        raise HTTPException(409, f"The {req.size} initial load is only in XML, which RDS doesn't load. Create it as CSV too.")
+    tables = schema(slug)
+    bucket = _names(slug)["bucket"]
+    files = {t.snake: _part_keys(bucket, f"{fmt}/{req.size}/initial/{t.snake}/") for t in tables}
+    total = sum(len(v) for v in files.values())
+
+    def work(progress):
+        done, rows = 0, {}
+        with _connect(inst, _names(slug)["database"]) as c:
+            with c.transaction():
+                # Part files of a table can point at each other (a reversal pointing at an earlier transaction), so
+                # foreign keys are checked by the data generator, not row by row here.
+                c.execute("SET LOCAL session_replication_role = replica")
+                c.execute(psycopg.sql.SQL("TRUNCATE {} CASCADE").format(psycopg.sql.SQL(", ").join(
+                    psycopg.sql.Identifier(t.schema, t.snake) for t in tables)))
+                for t in tables:
+                    for key in files[t.snake]:
+                        _copy_csv(c, psycopg.sql.Identifier(t.schema, t.snake), _as_csv(bucket, key, fmt, t))
+                        done += 1
+                        progress(done, total, f"Copying {t.snake}")
+                    rows[t.snake] = c.execute(psycopg.sql.SQL("SELECT count(*) FROM {}").format(
+                        psycopg.sql.Identifier(t.schema, t.snake))).fetchone()[0]
+                state = {"size": req.size, "format": fmt, "target": TARGETS["s3"][req.size], "rows": sum(rows.values()),
+                         "tables": rows, "loaded": _now(), "batches": []}
+                _rds_save_state(c, state)
+        return {"rds_load": True, "rows": state["rows"], "files": total, "format": fmt, "size": req.size}
+
+    return jobs.start(f"{slug}:rds", slug, f"RDS: load the {req.size} initial load from S3 ({fmt})", total, work)
+
+
+@app.post("/api/companies/{slug}/rds/deltas")
+def rds_deltas(slug: str):
+    """Apply every S3 delta batch of the loaded size that RDS doesn't have yet, one transaction per batch:
+    inserts parent tables first, then updates (the last one per row), then deletes child tables first."""
+    _check_slug(slug)
+    inst = _rds_ready_for_load(slug)
+    with _connect(inst, _names(slug)["database"]) as c:
+        state = _rds_state(c)
+    if not state.get("size"):
+        raise HTTPException(409, "Load the initial data from S3 first.")
+    sizes, _ = _rds_s3_options(slug)
+    applied = {b["batch"] for b in state.get("batches", [])}
+    todo = [b for b in sizes.get(state["size"], {}).get("batches", []) if b["batch"] not in applied]
+    if not todo:
+        raise HTTPException(409, f"No new {state['size']} delta batches in S3. Generate one on the S3 card first.")
+    bad = [b["batch"] for b in todo if not b["format"]]
+    if bad:
+        raise HTTPException(409, f"Delta batch {bad[0]} is only in XML, which RDS doesn't load. Generate batches in CSV.")
+    tables = schema(slug)
+    bucket = _names(slug)["bucket"]
+    ident = psycopg.sql.Identifier
+    SQL = psycopg.sql.SQL
+
+    def work(progress):
+        totals = {"inserts": 0, "updates": 0, "deletes": 0}
+        st = dict(state)
+        with _connect(inst, _names(slug)["database"]) as c:
+            for i, b in enumerate(todo):
+                fmt, n = b["format"], b["batch"]
+                got = {"batch": n, "format": fmt, "inserts": 0, "updates": 0, "deletes": 0}
+                with c.transaction():
+                    for t in tables:   # stage each table's rows in a temporary table
+                        tmp = ident(f"_delta_{t.snake}")
+                        c.execute(SQL("CREATE TEMP TABLE {} (LIKE {}) ON COMMIT DROP").format(tmp, ident(t.schema, t.snake)))
+                        c.execute(SQL("ALTER TABLE {} ADD COLUMN change_type text, ADD COLUMN change_ts text, "
+                                      "ADD COLUMN batch_id int, ADD COLUMN _n bigserial").format(tmp))
+                        for key in _part_keys(bucket, f"{fmt}/{state['size']}/delta/batch-{n:04d}/{t.snake}/"):
+                            _copy_csv(c, tmp, _as_csv(bucket, key, fmt, t))
+                    for t in tables:   # inserts, parent tables first
+                        cols = SQL(", ").join(ident(col.snake) for col in t.columns)
+                        cur = c.execute(SQL("INSERT INTO {} ({}) SELECT {} FROM {} WHERE change_type = 'INSERT' ORDER BY _n").format(
+                            ident(t.schema, t.snake), cols, cols, ident(f"_delta_{t.snake}")))
+                        got["inserts"] += cur.rowcount
+                    for t in tables:   # updates: the last one per row
+                        pk = [tsql.snake(k) for k in t.primary_key]
+                        rest = [col.snake for col in t.columns if col.snake not in pk]
+                        if not rest:
+                            continue
+                        cur = c.execute(SQL("UPDATE {} AS x SET {} FROM (SELECT DISTINCT ON ({}) * FROM {} WHERE change_type = 'UPDATE' "
+                                            "ORDER BY {}, _n DESC) AS u WHERE {}").format(
+                            ident(t.schema, t.snake),
+                            SQL(", ").join(SQL("{} = u.{}").format(ident(col), ident(col)) for col in rest),
+                            SQL(", ").join(ident(k) for k in pk), ident(f"_delta_{t.snake}"),
+                            SQL(", ").join(ident(k) for k in pk),
+                            SQL(" AND ").join(SQL("x.{} = u.{}").format(ident(k), ident(k)) for k in pk)))
+                        got["updates"] += cur.rowcount
+                    for t in reversed(tables):   # deletes, child tables first
+                        pk = [tsql.snake(k) for k in t.primary_key]
+                        cur = c.execute(SQL("DELETE FROM {} AS x USING {} AS d WHERE d.change_type = 'DELETE' AND {}").format(
+                            ident(t.schema, t.snake), ident(f"_delta_{t.snake}"),
+                            SQL(" AND ").join(SQL("x.{} = d.{}").format(ident(k), ident(k)) for k in pk)))
+                        got["deletes"] += cur.rowcount
+                    st["batches"] = st.get("batches", []) + [{**got, "applied": _now()}]
+                    _rds_save_state(c, st)
+                for k in totals:
+                    totals[k] += got[k]
+                progress(i + 1, len(todo), f"Applied batch {n}")
+        return {"rds_deltas": True, "batches": len(todo), **totals}
+
+    return jobs.start(f"{slug}:rds", slug, f"RDS: apply {len(todo)} delta batch{'es' if len(todo) > 1 else ''} from S3",
+                      len(todo), work)
+
+
+@app.get("/api/companies/{slug}/rds/script")
+def rds_script(slug: str, view: bool = Query(False)):
+    """clients/rds_load_from_s3.py with this company as its default. view=true shows it in the browser."""
+    _check_slug(slug)
+    schema(slug)   # 404 for unknown companies
+    with open(os.path.join(os.path.dirname(__file__), "rds_load_from_s3.py"), encoding="utf-8") as f:
+        body = f.read().replace("DEFAULT_COMPANY = None ", f'DEFAULT_COMPANY = "{slug}"', 1)
+    if view:
+        return Response(body, media_type="text/plain; charset=utf-8")
+    return Response(body, media_type="text/x-python", headers=_attachment("rds_load_from_s3.py"))
+
+
+@app.delete("/api/companies/{slug}/rds/data")
+def rds_data_delete(slug: str):
+    """Empty the company's RDS tables and forget the S3 load, so it can be loaded again."""
+    _check_slug(slug)
+    inst = _rds_ready_for_load(slug)
+    tables = schema(slug)
+    with _connect(inst, _names(slug)["database"]) as c:
+        with c.transaction():
+            c.execute(psycopg.sql.SQL("TRUNCATE {} CASCADE").format(psycopg.sql.SQL(", ").join(
+                psycopg.sql.Identifier(t.schema, t.snake) for t in tables)))
+            c.execute(f"DROP TABLE IF EXISTS {RDS_STATE_TABLE}")
+    return rds_status(slug)
 
 
 def _wait_available():
@@ -371,18 +625,65 @@ def _initial_formats(bucket, size, keys=None):
     return out
 
 
+# ----- tables added on the S3 card (custom_tables.py) -----
+
+CUSTOM_KEY = "_control_tower/custom_tables.json"
+
+
+def _custom_defs(bucket):
+    return _get_json(bucket, CUSTOM_KEY) or []
+
+
+def _save_custom_defs(bucket, defs):
+    s3.put_object(Bucket=bucket, Key=CUSTOM_KEY, Body=json.dumps(defs, indent=2).encode(), ContentType="application/json")
+
+
+@lru_cache(maxsize=6)
+def _s3_model_cached(slug, key):
+    defs = json.loads(key)
+    base = model(slug)
+    if not defs:
+        return base
+    tables, seeds = custom_tables.build(defs, base.tables, base.data, base.last_date)
+    return datasets.Model(base.tables + tables, {**base.data, **seeds}, custom=[t.name for t in tables])
+
+
+def s3_model(slug, defs):
+    """The company's tables plus the added ones in defs."""
+    return _s3_model_cached(slug, json.dumps(defs or [], sort_keys=True))
+
+
+def _size_defs(bucket, state):
+    """The added tables a size's loads use: the ones saved with its first initial load, else the current list.
+    Every format and delta batch of a size has the same tables, so adding a table only changes sizes without data."""
+    return state.get("custom_tables", []) if "initial_ids" in state else _custom_defs(bucket)
+
+
 def s3_status(slug):
     bucket = _names(slug)["bucket"]
+    base = model(slug)
     out = {"bucket": bucket, "exists": False, "initial": {s: {} for s in datasets.TARGETS},
            "deltas": {s: [] for s in datasets.TARGETS},
-           "layout": "<format>/<size>/initial/<table>/part-NNNNN.<ext> and <format>/<size>/delta/batch-NNNN/<table>/"}
+           "layout": "<format>/<size>/initial/<table>/part-NNNNN.<ext> and <format>/<size>/delta/batch-NNNN/<table>/",
+           "zones": [{"zone": z, "bucket": b, "exists": _bucket_exists(b)} for z, b in _zone_buckets(slug)],
+           "company_tables": [{"name": t.name, "snake": t.snake, "pk": t.primary_key[0],
+                               "kind": "transaction" if t.name in base.transactional else "master"} for t in base.tables],
+           "custom_tables": [], "custom_by_size": {s: None for s in datasets.TARGETS},
+           "column_types": {k: v[2] for k, v in custom_tables.TYPES.items()},
+           "max_custom_tables": custom_tables.MAX_TABLES}
     if not _bucket_exists(bucket):
         return out
     out["exists"] = True
     keys = _keys(bucket)
+    defs = _custom_defs(bucket)
+    out["custom_tables"] = [{**d, "kind": custom_tables.kind(d, base.tables),
+                             "columns_text": custom_tables.describe(d, base.tables)} for d in defs]
     for size in datasets.TARGETS:
         out["initial"][size] = _initial_formats(bucket, size, keys)
-        out["deltas"][size] = _s3_state(bucket, size).get("batches", [])
+        state = _s3_state(bucket, size)
+        out["deltas"][size] = state.get("batches", [])
+        if "initial_ids" in state:   # the size has data: its added tables are fixed
+            out["custom_by_size"][size] = [d["name"] for d in state.get("custom_tables", [])]
     return out
 
 
@@ -410,7 +711,8 @@ def s3_data(slug: str, req: DataRequest):
         raise HTTPException(409, "Create the landing-zone bucket first.")
     if req.format in _initial_formats(bucket, req.size):
         raise HTTPException(409, f"The {req.size} {req.format} initial load already exists.")
-    m = model(slug)
+    defs = _size_defs(bucket, _s3_state(bucket, req.size))
+    m = s3_model(slug, defs)
     target = TARGETS["s3"][req.size]
     plan = datasets.initial_plan(m, target, datasets.FILES[req.size])
 
@@ -424,7 +726,7 @@ def s3_data(slug: str, req: DataRequest):
         state = _s3_state(bucket, req.size)
         if "initial_ids" not in state:
             _s3_save_state(bucket, req.size, {**state, "target": target, "initial_ids": next_ids,
-                                              "next_ids": state.get("next_ids") or next_ids})
+                                              "next_ids": state.get("next_ids") or next_ids, "custom_tables": defs})
         return {"rows": sum(sink.counts.values()), "files": len(sink.files[req.format])}
 
     return jobs.start(f"{slug}:s3", slug, f"{req.size.capitalize()} {req.format} initial load", plan["total"], work)
@@ -451,7 +753,7 @@ def s3_delta(slug: str, req: DeltaRequest):
             raise HTTPException(409, f"No {base} initial load in {', '.join(missing)} yet. "
                                      f"Deltas can be written in: {', '.join(available)}.")
     fmts = [f for f in formats.FORMATS if f in (req.formats or available)]
-    m = model(slug)
+    m = s3_model(slug, _size_defs(bucket, _s3_state(bucket, base)))
     target = TARGETS["s3"][base]
 
     def work(progress):
@@ -536,6 +838,279 @@ def s3_download(slug: str, size: str = Query(...), load: str = Query(...), forma
                                 format or "") if x)
     return FileResponse(tmp.name, media_type="application/zip", filename=f"{name}.zip",
                         background=BackgroundTask(os.unlink, tmp.name))
+
+
+# ----- data-lake zone buckets next to the landing zone -----
+
+ZONES = ["raw", "curated", "analytics"]
+
+
+def _zone_buckets(slug):
+    return [(z, f"{slug}-{z}") for z in ZONES]
+
+
+def _objects(bucket, prefix=""):
+    """[(key, size)] of every object in the bucket."""
+    out = []
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
+        out += [(o["Key"], o["Size"]) for o in page.get("Contents", [])]
+    return out
+
+
+@app.post("/api/companies/{slug}/s3/zones")
+def s3_zones_create(slug: str):
+    """Create the raw, curated and analytics buckets that don't exist yet."""
+    _check_slug(slug)
+    schema(slug)
+    made = [b for _, b in _zone_buckets(slug) if not _bucket_exists(b)]
+    if not made:
+        raise HTTPException(409, "The zone buckets already exist.")
+    for b in made:
+        s3.create_bucket(Bucket=b)
+    return {**s3_status(slug), "created": made}
+
+
+@app.delete("/api/companies/{slug}/s3/zones")
+def s3_zones_delete(slug: str):
+    """Delete the raw, curated and analytics buckets and everything in them. The landing zone stays."""
+    _check_slug(slug)
+    removed, files = [], 0
+    for _, b in _zone_buckets(slug):
+        if _bucket_exists(b):
+            files += _s3_delete_keys(b, [k for k, _ in _objects(b)])
+            s3.delete_bucket(Bucket=b)
+            removed.append(b)
+    if not removed:
+        raise HTTPException(404, "There are no zone buckets to delete.")
+    return {"deleted_buckets": removed, "deleted_files": files}
+
+
+# ----- tables added to the S3 loads -----
+
+class CustomColumn(BaseModel):
+    name: str
+    type: str
+    values: list[str] | str | None = None
+
+
+class CustomTable(BaseModel):
+    name: str
+    parent: str | None = None
+    columns: list[CustomColumn]
+
+
+@app.post("/api/companies/{slug}/s3/tables")
+def s3_table_add(slug: str, req: CustomTable):
+    _check_slug(slug)
+    bucket = _names(slug)["bucket"]
+    if not _bucket_exists(bucket):
+        raise HTTPException(409, "Create the landing-zone bucket first.")
+    defs = _custom_defs(bucket)
+    try:
+        d = custom_tables.validate(req.model_dump(), model(slug).tables, defs)
+        s3_model(slug, defs + [d])   # build it once, so a problem shows up here and not in a load
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    _save_custom_defs(bucket, defs + [d])
+    return s3_status(slug)
+
+
+@app.delete("/api/companies/{slug}/s3/tables/{name}")
+def s3_table_remove(slug: str, name: str):
+    """Take an added table out of future loads. Files already written keep it, and so do sizes that already have data."""
+    _check_slug(slug)
+    bucket = _names(slug)["bucket"]
+    if not _bucket_exists(bucket):
+        raise HTTPException(404, "The landing-zone bucket doesn't exist.")
+    defs = _custom_defs(bucket)
+    if not any(d["name"] == name for d in defs):
+        raise HTTPException(404, f"No added table called {name}.")
+    _save_custom_defs(bucket, [d for d in defs if d["name"] != name])
+    return s3_status(slug)
+
+
+# ----- bucket report: buckets, sizes and record counts -----
+
+_LOAD_DIR = re.compile(r"^(?P<fmt>[a-z]+)/(?P<size>[a-z]+)/(?:(?P<initial>initial)|delta/batch-(?P<batch>\d+))/")
+
+
+# ----- Report tabs for the database cards -----
+
+@app.get("/api/companies/{slug}/rds/report")
+def rds_report(slug: str):
+    """Rows, size, columns and keys per table in the company's RDS database."""
+    _check_slug(slug)
+    started = time.time()
+    tables = schema(slug)
+    db = _names(slug)["database"]
+    out = {"ran": _now(), "instance": RDS_INSTANCE, "database": db, "schema": tables[0].schema, "tables": [],
+           "db_bytes": None, "error": None}
+    inst = _instance()
+    if not inst or inst.get("DBInstanceStatus") != "available":
+        out["error"] = "The RDS instance isn't running yet. Create the data model first."
+        return out
+    try:
+        found = _rds_tables(inst, slug)
+        if found is None:
+            out["error"] = f"Database {db} doesn't exist yet. Create the data model first."
+            return out
+        with _connect(inst, db) as c:
+            out["db_bytes"] = c.execute("SELECT pg_database_size(current_database())").fetchone()[0]
+            for t in tables:
+                row = {"table": t.snake, "exists": t.snake in found, "rows": None, "bytes": None,
+                       "columns": len(t.columns), "primary_key": ", ".join(tsql.snake(k) for k in t.primary_key),
+                       "foreign_keys": len(t.foreign_keys), "checks": len(t.checks), "uniques": len(t.uniques)}
+                if row["exists"]:
+                    q = psycopg.sql.SQL("SELECT count(*), pg_total_relation_size(%s::regclass) FROM {}.{}").format(
+                        psycopg.sql.Identifier(t.schema), psycopg.sql.Identifier(t.snake))
+                    row["rows"], row["bytes"] = c.execute(q, (f'"{t.schema}"."{t.snake}"',)).fetchone()
+                out["tables"].append(row)
+    except psycopg.Error as e:
+        out["error"] = f"Can't read the RDS database: {e}".strip()
+    out["seconds"] = round(time.time() - started, 1)
+    return out
+
+
+@app.get("/api/companies/{slug}/dynamodb/report")
+def dynamodb_report(slug: str):
+    """Items, size, keys and indexes per DynamoDB table, plus the loads applied."""
+    _check_slug(slug)
+    started = time.time()
+    defs = models.dynamodb_definitions(schema(slug), slug)
+    found = _ddb_existing([d["TableName"] for d in defs])
+    out = {"ran": _now(), "tables": [], "loaded": _loaded(_ddb_state(slug) if found else {}, "dynamodb"), "error": None}
+    for d in defs:
+        n = d["TableName"]
+        row = {"table": n, "exists": n in found, "items": None, "bytes": None,
+               "keys": " + ".join(k["AttributeName"] for k in d["KeySchema"]),
+               "indexes": len(d.get("GlobalSecondaryIndexes", []))}
+        if row["exists"]:
+            t = ddb.describe_table(TableName=n)["Table"]
+            row["items"], row["bytes"] = t.get("ItemCount", 0), t.get("TableSizeBytes", 0)
+            row["indexes"] = len(t.get("GlobalSecondaryIndexes", []))
+        out["tables"].append(row)
+    out["seconds"] = round(time.time() - started, 1)
+    return out
+
+
+@app.get("/api/companies/{slug}/docdb/report")
+def docdb_report(slug: str):
+    """Documents, size and indexes per DocumentDB collection, plus the loads applied."""
+    _check_slug(slug)
+    started = time.time()
+    tables = schema(slug)
+    database = _names(slug)["database"]
+    out = {"ran": _now(), "cluster": DOCDB_CLUSTER, "database": database, "collections": [], "db_bytes": None,
+           "loaded": _loaded({}, "docdb"), "error": None}
+    cluster = _cluster()
+    if not cluster or cluster.get("Status") != "available":
+        out["error"] = "The DocumentDB cluster isn't running yet. Create the data model first."
+        return out
+    try:
+        with _mongo(cluster) as client:
+            db = client[database]
+            existing = set(db.list_collection_names())
+            for t in tables:
+                row = {"collection": t.snake, "exists": t.snake in existing, "documents": None, "bytes": None, "indexes": None}
+                if row["exists"]:
+                    row["documents"] = db[t.snake].count_documents({})
+                    try:
+                        st = db.command("collStats", t.snake)
+                        row["bytes"], row["indexes"] = st.get("size"), st.get("nindexes")
+                    except PyMongoError:
+                        row["indexes"] = len(list(db[t.snake].list_indexes()))
+                out["collections"].append(row)
+            try:
+                out["db_bytes"] = db.command("dbStats").get("dataSize")
+            except PyMongoError:
+                pass
+            out["loaded"] = _loaded(_docdb_state(db[LOADS_COLLECTION].find_one({"_id": "loads"}) or {}), "docdb")
+    except PyMongoError as e:
+        out["error"] = f"Can't connect to DocumentDB: {e}"
+    out["seconds"] = round(time.time() - started, 1)
+    return out
+
+
+@app.get("/api/companies/{slug}/s3/report")
+def s3_report(slug: str):
+    """Every company bucket with its objects, bytes and records, then the landing zone by load folder and by table.
+    Records come from the _manifest.json each load folder has (and the archive counters for the stream folders)."""
+    _check_slug(slug)
+    started = time.time()
+    bucket = _names(slug)["bucket"]
+    out = {"ran": _now(), "buckets": [], "loads": [], "tables": [], "archives": [], "other": {"files": 0, "bytes": 0},
+           "control": {"files": 0, "bytes": 0}, "custom": []}
+    for zone, b in [("landing", bucket)] + _zone_buckets(slug):
+        row = {"bucket": b, "zone": zone, "exists": _bucket_exists(b), "objects": 0, "bytes": 0, "records": None}
+        out["buckets"].append(row)
+        if not row["exists"]:
+            continue
+        objs = _objects(b)
+        row["objects"], row["bytes"] = len(objs), sum(n for _, n in objs)
+        if zone != "landing":
+            recs = [(_get_json(b, k) or {}).get("rows") for k, _ in objs if k.endswith("_manifest.json")]
+            row["records"] = sum(r for r in recs if r) if any(recs) else None
+            continue
+        out["custom"] = [d["name"] for d in _custom_defs(b)]
+        loads, tables = {}, {}
+        archive_prefixes = {streaming.ARCHIVE_PREFIX: "Kafka → S3", streaming.SQS_ARCHIVE_PREFIX: "SQS → S3",
+                            streaming.KINESIS_ARCHIVE_PREFIX: "Kinesis → S3"}
+        archives = {p: {"prefix": p + "/", "source": label, "files": 0, "bytes": 0} for p, label in archive_prefixes.items()}
+        for key, n in objs:
+            top = key.split("/", 1)[0]
+            m = _LOAD_DIR.match(key)
+            if m and m["fmt"] in formats.FORMATS and m["size"] in datasets.TARGETS:
+                folder = m.group(0)
+                f = loads.setdefault(folder, {"folder": folder, "format": m["fmt"], "size": m["size"],
+                                              "load": "initial" if m["initial"] else "delta",
+                                              "batch": int(m["batch"]) if m["batch"] else None,
+                                              "files": 0, "bytes": 0, "records": None, "tables": {}})
+                f["bytes"] += n
+                rest = key[len(folder):]
+                if rest == "_manifest.json":
+                    man = _get_json(b, key) or {}
+                    f["records"], f["tables"] = man.get("rows"), man.get("tables") or {}
+                    continue
+                f["files"] += 1
+                if "/" in rest:
+                    t = tables.setdefault(rest.split("/", 1)[0], {"files": 0, "bytes": 0})
+                    t["files"] += 1
+                    t["bytes"] += n
+            elif top in archives:
+                archives[top]["files"] += 1
+                archives[top]["bytes"] += n
+            elif top == "_control_tower":
+                out["control"]["files"] += 1
+                out["control"]["bytes"] += n
+            else:
+                out["other"]["files"] += 1
+                out["other"]["bytes"] += n
+        st = _archive_state(slug)
+        archives[streaming.ARCHIVE_PREFIX]["records"] = st.get("records", 0)
+        archives[streaming.SQS_ARCHIVE_PREFIX]["records"] = st.get("sqs", {}).get("records", 0)
+        archives[streaming.KINESIS_ARCHIVE_PREFIX]["records"] = st.get("kinesis", {}).get("records", 0)
+        out["archives"] = [a for a in archives.values() if a["files"]]
+        out["loads"] = sorted(loads.values(), key=lambda f: (list(datasets.TARGETS).index(f["size"]),
+                                                              f["load"] != "initial", f["batch"] or 0,
+                                                              list(formats.FORMATS).index(f["format"])))
+        # Records per table: every format of a load holds the same rows, so count one format per load.
+        per, counted = {}, set()
+        for f in out["loads"]:
+            ident = (f["size"], f["load"], f["batch"])
+            if ident in counted or f["records"] is None:
+                continue
+            counted.add(ident)
+            for t, n in f["tables"].items():
+                r = per.setdefault(t, {"table": t, "initial": {}, "delta": {}})
+                r[f["load"]][f["size"]] = r[f["load"]].get(f["size"], 0) + n
+        company = [t.snake for t in model(slug).tables]
+        order = company + out["custom"]
+        names = sorted(set(per) | set(tables), key=lambda t: (order.index(t) if t in order else len(order), t))
+        out["tables"] = [{**per.get(t, {"table": t, "initial": {}, "delta": {}}), **tables.get(t, {"files": 0, "bytes": 0}),
+                          "custom": t not in company} for t in names]
+        row["records"] = sum(f["records"] or 0 for f in out["loads"]) + sum(a["records"] for a in out["archives"])
+    out["seconds"] = round(time.time() - started, 1)
+    return out
 
 
 # ---------- shared load state (DynamoDB, DocumentDB) ----------

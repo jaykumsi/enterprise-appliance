@@ -58,8 +58,9 @@ _DATE_TYPES = ("date", "datetime", "datetime2", "smalldatetime", "datetimeoffset
 class Model:
     """Everything about one company's fixture that generation needs, computed once."""
 
-    def __init__(self, tables, data):
+    def __init__(self, tables, data, custom=()):
         self.tables, self.data = tables, data
+        self.custom = set(custom)   # tables added on the S3 card (custom_tables.py)
         self.by_name = {t.name: t for t in tables}
         tx = set()
         for t in tables:
@@ -393,9 +394,15 @@ def initial(model, target, emit, progress=None):
         return dict(model.first_ids)
     cloner = Cloner(model, model.first_ids)
     events = [(model.by_name[e], model.data[e]) for e in model.events]
+    # Added event tables grow in proportion to their size next to the company's biggest event table, instead of one
+    # clone per round each. Without added tables nothing changes, so earlier loads replay the same.
+    ref = max((len(model.data[e]) for e in model.events if e not in model.custom), default=0)
+    share = {e: min(1.0, len(model.data[e]) / ref) if ref else 1.0 for e in model.custom}
     i = 0
     while produced < target:
         for t, rows in events:
+            if t.name in share and int((i + 1) * share[t.name]) == int(i * share[t.name]):
+                continue
             r = rows[i % len(rows)]
             years_back = 1 + (i // len(rows)) % 3
             produced += cloner.clone(t, r, -365 * years_back, emit)
@@ -777,8 +784,12 @@ def delta(model, base_target, batch, records, next_ids, seed, emit, progress=Non
         anchor = _anchor_date(t, r)
         return cloner.clone(t, r, (day - anchor).days if anchor else 0, emit_insert, allow_new_masters=True)
 
+    weights = [len(model.data[t.name]) for t, _ in event_sources]
     while inserts < want_inserts:
-        t, rows = event_sources[rng.randrange(len(event_sources))]
+        if model.custom:   # added tables get their share of the inserts, by size
+            t, rows = rng.choices(event_sources, weights)[0]
+        else:
+            t, rows = event_sources[rng.randrange(len(event_sources))]
         inserts += clone_event(t, rows[rng.randrange(len(rows))])
         if progress and inserts % 2000 < 5:
             progress(updates + deletes + inserts)
