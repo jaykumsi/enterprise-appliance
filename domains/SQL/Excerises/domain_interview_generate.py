@@ -179,11 +179,16 @@ def generate(models,records):
                 write(qpath,'\n'.join(qlines)+'\n');write(apath,'\n'.join(alines)+'\n')
                 k=len(subs);index.append(f'| [{topic.replace("_"," ")}]({topic}.md#{first_id.lower()}) | {k} | {15*k} | {15*k} | {15*k} | {5*k} |')
                 tindex.append(f'| [{topic}](../questions/{topic}.md) | [Answers]({topic}.md) | {45*k} | {5*k} |')
-            index += ['','## Additional practice','',
+            index += ['','## Additional practice','']
+            if (student/'FULL_SYSTEM.md').exists():   # written by domains/full_model/full_sql_bank.py
+                index += ['- [Full source system](FULL_SYSTEM.md): questions on every table of the full source system, Beginner to Expert.']
+            index += [
                       '- [Domain reporting assignments](REPORTING_ASSIGNMENTS.md):6 earlier integration tasks.',
                       '- [Earlier advanced bridge exercises](ADVANCED_QUERIES.md):5 retained IDs;use the Advanced levelled questions for the new hard standard.',
                       '- [Extra substring practice](SUBSTRING_PRACTICE.md):12 focused drills.','',
                       'The132 subtopics are unchanged. Shared student guides are maintained once at the curriculum root. Share student materials with access to those guides;keep instructor files private.','']
+            if (teacher/'FULL_SYSTEM.md').exists():
+                tindex += ['', '[Full source system answers](FULL_SYSTEM.md): every answer with its real result.']
             tindex += ['', '[Timed interview grading](INTERVIEW_GRADING.md) · [Native validation report](../../../DOMAIN_INTERVIEW_NATIVE_VALIDATION.json)','']
             write(student/'README.md','\n'.join(index));write(teacher/'README.md','\n'.join(tindex))
             write(student/'CODERPAD.md',student_guide(model))

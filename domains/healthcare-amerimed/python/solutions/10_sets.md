@@ -416,7 +416,7 @@ Output:
 
 ```text
 [('CA', 'Cigna'), ('CA', 'Medicaid'), ('FL', 'Medicare'), ('IL', 'Cigna'), ('NY', 'Aetna'), ('NY', 'Self-Pay'), ('TX', 'Aetna'), ('TX', 'Medicare')]
-{'CA', 'NY', 'TX'}
+{'CA', 'TX', 'NY'}
 ```
 
 ### SET-I09 · Membership testing
@@ -475,7 +475,7 @@ print(a, b, round(len(a & b) / len(a | b), 2))
 Output:
 
 ```text
-{'I10', 'E11.9'} {'R50.9', 'I10'} 0.33
+{'I10', 'E11.9'} {'I10', 'R50.9'} 0.33
 ```
 
 ### SET-I12 · Operations
@@ -671,7 +671,7 @@ print(diff_records(old, new))
 Output:
 
 ```text
-({'preferred_language'}, {'region'}, {'email', 'phone'})
+({'preferred_language'}, {'region'}, {'phone', 'email'})
 ```
 
 ### SET-A06 · Comprehensions
@@ -1123,7 +1123,7 @@ assert len(patient_months(ENCOUNTERS)) == 10 and (101, "2024-02") in patient_mon
 Output:
 
 ```text
-set is 257x faster
+set is 278x faster
 ```
 
 ### SET-E04 · Modification (add, discard, update in place)

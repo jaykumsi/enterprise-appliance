@@ -1099,7 +1099,7 @@ Output:
 
 ```text
 chunk 2 failed: UNIQUE constraint failed: vitals_big.id
-{'row_by_row_s': 78.22, 'chunked_s': 0.051, 'speedup': 1532.8}
+{'row_by_row_s': 40.97, 'chunked_s': 0.028, 'speedup': 1467.5}
 ```
 
 ### MY-E03 · Character sets (utf8 vs utf8mb4 and collation surprises)

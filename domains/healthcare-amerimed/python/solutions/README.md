@@ -62,5 +62,6 @@ Keep this folder private. Each `NN_topic.md` has every question, a reference ans
 | 56 | [56 · MySQL Connection Pools (mysql-connector-python)](56_mysql_connection_pool.md) | 15 | 15 | 15 | 5 |
 | 57 | [57 · Amazon S3 with boto3 (Upload and Download)](57_s3.md) | 15 | 15 | 15 | 5 |
 | 58 | [58 · Capstone Projects](58_capstone.md) | 0 | 0 | 0 | 6 |
+| 59 | [59 · Full Source System (all 17 tables)](59_full_system.md) | 15 | 15 | 15 | 5 |
 
-**Total: 2856 questions.**
+**Total: 2906 questions.**

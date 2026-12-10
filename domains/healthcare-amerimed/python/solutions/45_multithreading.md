@@ -952,7 +952,7 @@ print(sorted(outcomes))
 Output:
 
 ```text
-['A ok', 'B ok']
+['A would deadlock', 'B would deadlock']
 ['A ok', 'B ok']
 ```
 
@@ -1113,7 +1113,7 @@ print("unsafe over-admitted:", unsafe[1] > 100 or unsafe[0] < 0, "| safe:", safe
 Output:
 
 ```text
-unsafe over-admitted: False | safe: (0, 100)
+unsafe over-admitted: True | safe: (0, 100)
 ```
 
 ### THR-A06 · Read-write lock
@@ -1587,7 +1587,7 @@ assert r["lock"] == r["queue"] == r["counter"] == 5000 - 8 * 200
 Output:
 
 ```text
-{'unsafe': 4615, 'lock': 3400, 'queue': 3400, 'counter': 3400}
+{'unsafe': 4677, 'lock': 3400, 'queue': 3400, 'counter': 3400}
 ```
 
 ### THR-E02 · Thread communication (worker pool with Queue, results and errors)
@@ -1828,7 +1828,7 @@ assert not t["gil"] or t["cpu"]["threads"] > t["cpu"]["sequential"] * 0.7
 Output:
 
 ```text
-{'gil': True, 'cpu': {'sequential': 0.761, 'threads': 0.749, 'processes': 0.163}, 'io': {'sequential': 0.802, 'threads': 0.202}} cores: 20
+{'gil': True, 'cpu': {'sequential': 0.614, 'threads': 0.762, 'processes': 0.182}, 'io': {'sequential': 0.802, 'threads': 0.202}} cores: 20
 ```
 
 ### THR-E05 · Thread-safe caching (double-checked loading and thread-local state)
@@ -1902,5 +1902,5 @@ assert loads == {"Medicare": 1, "Aetna": 1} and r["seconds"] < 0.35 and r["ids_o
 Output:
 
 ```text
-{'Aetna': 1, 'Medicare': 1} {'seconds': 0.12506330001633614, 'ids_ok': True}
+{'Aetna': 1, 'Medicare': 1} {'seconds': 0.12064919993281364, 'ids_ok': True}
 ```

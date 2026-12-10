@@ -14,7 +14,8 @@ REPO = "https://github.com/tinitiateprime/python/tree/main/"
 
 
 class Topic:
-    def __init__(self, code, title, source, intro="", requires=(), capstone=False):
+    def __init__(self, code, title, source, intro="", requires=(), capstone=False, data="amerimed"):
+        self.data = data          # practice-data module: amerimed (small) or amerimed_full (full source system)
         self.code = code          # short ID prefix, e.g. LISTS
         self.title = title
         self.source = source      # folder in tinitiateprime/python

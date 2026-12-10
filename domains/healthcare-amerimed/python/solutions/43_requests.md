@@ -291,7 +291,7 @@ Output:
 
 ```text
 ----------------------------------------
-Exception occurred during processing of request from ('127.0.0.1', 60885)
+Exception occurred during processing of request from ('127.0.0.1', 62229)
 Traceback (most recent call last):
   File "C:\Python314\Lib\socketserver.py", line 697, in process_request_thread
     self.finish_request(request, client_address)
@@ -596,7 +596,7 @@ Output:
 ```text
 [109, 110, 111] 3
 ----------------------------------------
-Exception occurred during processing of request from ('127.0.0.1', 49830)
+Exception occurred during processing of request from ('127.0.0.1', 53149)
 Traceback (most recent call last):
   File "C:\Python314\Lib\socketserver.py", line 697, in process_request_thread
     self.finish_request(request, client_address)
@@ -912,7 +912,7 @@ Output:
 ```text
 [0.0, 0.0, 0.0, 0.0, 0.0, 0.07, 0.0]
 ----------------------------------------
-Exception occurred during processing of request from ('127.0.0.1', 49864)
+Exception occurred during processing of request from ('127.0.0.1', 53184)
 Traceback (most recent call last):
   File "C:\Python314\Lib\socketserver.py", line 697, in process_request_thread
     self.finish_request(request, client_address)
@@ -1625,8 +1625,8 @@ finally:
 Output:
 
 ```text
-6 x 0.4 s concurrently took 0.42 s
-ReadTimeout after 0.21 s
+6 x 0.4 s concurrently took 0.43 s
+ReadTimeout after 0.20 s
 ```
 
 ### HTTP-E04 · POST, PUT, PATCH and DELETE (synchronising a local list with the API)
@@ -1703,7 +1703,7 @@ Output:
 ```text
 [('PATCH', '/patients/101'), ('POST', '/patients'), ('DELETE', '/patients/106'), ('DELETE', '/patients/108')]
 ----------------------------------------
-Exception occurred during processing of request from ('127.0.0.1', 52607)
+Exception occurred during processing of request from ('127.0.0.1', 55870)
 Traceback (most recent call last):
   File "C:\Python314\Lib\socketserver.py", line 697, in process_request_thread
     self.finish_request(request, client_address)

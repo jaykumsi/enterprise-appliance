@@ -252,7 +252,8 @@ def shell(title, root, body, sub_brand, nav, style=''):
 
 PY_SECTIONS = [('Core language', 1, 14, 'i-file'), ('Modules and packages', 15, 16, 'i-layers'),
                ('Object-oriented programming', 17, 20, 'i-grid'), ('Standard and data libraries', 21, 50, 'i-check'),
-               ('Databases and cloud', 51, 57, 'i-db'), ('Capstone projects', 58, 99, 'i-bars')]
+               ('Databases and cloud', 51, 57, 'i-db'), ('Capstone projects', 58, 58, 'i-bars'),
+               ('Full source system', 59, 99, 'i-db')]
 PY_LEVELS = (('B', 'Beginner'), ('I', 'Intermediate'), ('A', 'Advanced'), ('E', 'Expert'))
 GUIDE = domain_guides.FILE   # per-company domain & architecture guide, shown on the Domain guide tab (domain.html)
 
@@ -486,7 +487,10 @@ def company_pages(slug):
                                           f"All {len(tables)} tables: data dictionary, CSV, JSON, Parquet and SQL scripts")
               + chr(10) + "          " + item(f"../../docs.html?f=domains/{folder}/lakehouse/PROJECT.md", "i-layers", GRADS[0], "Lakehouse project",
                                                "Bronze, silver and gold on Databricks SQL")
-              if (d / "lakehouse" / "README.md").is_file() else ""}
+              if (d / "lakehouse" / "README.md").is_file() else ""}{
+              chr(10) + "          " + item(f"../../docs.html?f=domains/{folder}/sql/questions/FULL_SYSTEM.md", "i-check", GRADS[2], "Full-system SQL questions",
+                                          f"50 questions on all {len(tables)} tables, Beginner to Expert")
+              if (d / "sql" / "questions" / "FULL_SYSTEM.md").is_file() else ""}
         </ul>
       </div>
     </div>
@@ -512,17 +516,21 @@ def company_pages(slug):
                 f'<span>{py_count_text(counts)} &middot; '
                 f'<a href="{docs}/solutions/{stem}.md">Answers</a></span></div></li>' for num, title, stem, counts in rows)
             groups.append(f'''      <h2 class="h2">{i(ico)} {e(label)}</h2>
-      <p class="sub">{len(rows)} {"projects" if lo >= 58 else "topics"}, {sum(sum(t[3].values()) for t in rows):,} questions.</p>
+      <p class="sub">{len(rows)} {"projects" if lo == 58 else "topics"}, {sum(sum(t[3].values()) for t in rows):,} questions.</p>
       <ul class="list">
           {items}
       </ul>''')
         page = head(f'{e(c["company"])} &middot; Python assignments', 'Python assignments',
                     f'{n_topics} topics from the Tinitiate Python course, each with 15 Beginner, 15 Intermediate, 15 Advanced and 5 Expert '
-                    f'questions (job-ready challenges with acceptance checks), plus capstone projects, '
+                    f'questions (job-ready challenges with acceptance checks), plus capstone projects'
+                    + (' and a topic on the full source system (all tables)' if any(t[0] >= 59 for t in py) else '') + ', '
                     f'on {e(c["short"])} data. Solve them in order, then compare with the instructor answers.',
                     f'<div class="actions"><a class="btn" href="{docs}/questions/README.md">All questions{i("i-arrow")}</a>'
                     f'<a class="btn outline" href="{docs}/questions/DATA_GUIDE.md">Practice data</a>'
                     f'<a class="btn outline" href="python/questions/amerimed.py" download>Download amerimed.py</a>'
+                    + (f'<a class="btn outline" href="{docs}/questions/FULL_DATA_GUIDE.md">Full data</a>'
+                       f'<a class="btn outline" href="python/questions/amerimed_full.py" download>Download amerimed_full.py</a>'
+                       if (d / 'python' / 'questions' / 'amerimed_full.py').is_file() else '') +
                     f'<a class="btn outline" href="{docs}/solutions/README.md">Instructor answers</a></div>') + f'''
   <section class="section gutter">
     <div class="wrap">

@@ -461,7 +461,7 @@ Output:
 
 ```text
 ['ICU', 'ER', 'Ward']
-{'ICU'} {'ER', 'Ward'}
+{'ICU'} {'Ward', 'ER'}
 ```
 
 ### DICT-I11 · Comprehensions
@@ -501,7 +501,7 @@ Output:
 
 ```text
 101 {'name': 'Maria Lopez', 'visits': 2, 'total': 500.0, 'types': {'Outpatient'}}
-102 {'name': 'James Carter', 'visits': 2, 'total': 6380.0, 'types': {'Emergency', 'Inpatient'}}
+102 {'name': 'James Carter', 'visits': 2, 'total': 6380.0, 'types': {'Inpatient', 'Emergency'}}
 103 {'name': 'Aisha Khan', 'visits': 2, 'total': 1250.5, 'types': {'Outpatient', 'Emergency'}}
 104 {'name': 'Robert Chen', 'visits': 1, 'total': 8900.0, 'types': {'Inpatient'}}
 105 {'name': 'Emily Davis', 'visits': 1, 'total': 150.0, 'types': {'Outpatient'}}

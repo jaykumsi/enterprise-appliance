@@ -1447,12 +1447,12 @@ assert len(small) < 200 and buffers[0].raw().nbytes == 5_000_000
 Output:
 
 ```text
-protocol 0:    98,873 bytes,    8.5 ms
-protocol 1:    40,727 bytes,    4.4 ms
-protocol 2:    40,729 bytes,    3.8 ms
-protocol 3:    40,729 bytes,    4.7 ms
-protocol 4:    40,639 bytes,    3.7 ms
-protocol 5:    40,639 bytes,    4.1 ms
+protocol 0:    98,873 bytes,   13.4 ms
+protocol 1:    40,727 bytes,    7.3 ms
+protocol 2:    40,729 bytes,    7.4 ms
+protocol 3:    40,729 bytes,    7.5 ms
+protocol 4:    40,639 bytes,    6.9 ms
+protocol 5:    40,639 bytes,    7.0 ms
 out-of-band pickle: 4 bytes + 5,000,000 byte buffer
 ```
 

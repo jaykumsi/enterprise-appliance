@@ -828,7 +828,7 @@ asyncio.run(main())
 Output:
 
 ```text
-True census #1
+False census #1
 ```
 
 ### ASYNC-I14 · Streams (TCP)
@@ -1004,7 +1004,7 @@ asyncio.run(main())
 Output:
 
 ```text
-9 [2, 2]
+9 [2, 1]
 ```
 
 ### ASYNC-A03 · Rate limiter
@@ -1802,7 +1802,7 @@ assert r["threaded"]["ticks"] >= 3 and r["threaded"]["seconds"] < 0.5
 Output:
 
 ```text
-{'direct': {'ticks': 0, 'seconds': 0.8, 'files': ['statement_101.pdf', 'statement_102.pdf', 'statement_103.pdf', 'statement_104.pdf']}, 'threaded': {'ticks': 3, 'seconds': 0.21, 'files': ['statement_101.pdf', 'statement_102.pdf', 'statement_103.pdf', 'statement_104.pdf']}}
+{'direct': {'ticks': 0, 'seconds': 0.8, 'files': ['statement_101.pdf', 'statement_102.pdf', 'statement_103.pdf', 'statement_104.pdf']}, 'threaded': {'ticks': 3, 'seconds': 0.2, 'files': ['statement_101.pdf', 'statement_102.pdf', 'statement_103.pdf', 'statement_104.pdf']}}
 ```
 
 ### ASYNC-E05 · Streams (a tiny async TCP service and client)

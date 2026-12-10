@@ -1384,9 +1384,9 @@ assert lines[2]["level"] == "ERROR" and "ZeroDivisionError" in lines[2]["exc"] a
 Output:
 
 ```text
-{'ts': '2026-12-03T20:30:08.007Z', 'level': 'INFO', 'logger': 'amerimed.billing', 'msg': 'claim C-5001 submitted', 'payer': 'Medicare', 'request_id': 'req-42'}
-{'ts': '2026-12-03T20:30:08.007Z', 'level': 'WARNING', 'logger': 'amerimed.billing', 'msg': 'slow payer response', 'ms': 2300, 'request_id': 'req-42'}
-{'ts': '2026-12-03T20:30:08.007Z', 'level': 'ERROR', 'logger': 'amerimed.billing', 'msg': 'rate calculation failed', 'request_id': 'req-43', 'exc': 'Traceback (most recent call last):\n  Fil...'}
+{'ts': '2026-12-10T22:08:28.499Z', 'level': 'INFO', 'logger': 'amerimed.billing', 'msg': 'claim C-5001 submitted', 'payer': 'Medicare', 'request_id': 'req-42'}
+{'ts': '2026-12-10T22:08:28.499Z', 'level': 'WARNING', 'logger': 'amerimed.billing', 'msg': 'slow payer response', 'ms': 2300, 'request_id': 'req-42'}
+{'ts': '2026-12-10T22:08:28.499Z', 'level': 'ERROR', 'logger': 'amerimed.billing', 'msg': 'rate calculation failed', 'request_id': 'req-43', 'exc': 'Traceback (most recent call last):\n  Fil...'}
 ```
 
 ### LOG-E02 · Handlers (PHI redaction filter on every handler)
@@ -1616,7 +1616,7 @@ assert r["thread_seconds"] < r["flush_seconds"] / 5
 Output:
 
 ```text
-{'received': 400, 'in_order_per_thread': True, 'thread_seconds': 0.002, 'flush_seconds': 2.181}
+{'received': 400, 'in_order_per_thread': True, 'thread_seconds': 0.006, 'flush_seconds': 2.243}
 ```
 
 ### LOG-E05 · Logging to email (rate-limited alerts)

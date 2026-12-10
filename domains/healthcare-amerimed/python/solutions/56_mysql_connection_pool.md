@@ -1876,11 +1876,11 @@ assert best == 4
 Output:
 
 ```text
-{'size': 1, 'seconds': 2.043, 'avg_wait_ms': 991.0}
-{'size': 2, 'seconds': 1.023, 'avg_wait_ms': 474.5}
-{'size': 4, 'seconds': 0.51, 'avg_wait_ms': 222.5}
-{'size': 8, 'seconds': 0.511, 'avg_wait_ms': 169.4}
-{'size': 16, 'seconds': 0.512, 'avg_wait_ms': 100.3}
+{'size': 1, 'seconds': 2.021, 'avg_wait_ms': 981.7}
+{'size': 2, 'seconds': 1.009, 'avg_wait_ms': 475.9}
+{'size': 4, 'seconds': 0.507, 'avg_wait_ms': 225.2}
+{'size': 8, 'seconds': 0.509, 'avg_wait_ms': 178.9}
+{'size': 16, 'seconds': 0.508, 'avg_wait_ms': 100.5}
 smallest good size: 4
 ```
 

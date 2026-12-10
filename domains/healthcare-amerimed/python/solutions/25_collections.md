@@ -1121,7 +1121,7 @@ total {'Metformin': 78, 'Lisinopril': 56, 'Atorvastatin': 18, 'Warfarin': 10, 'A
 min {'Metformin': 38, 'Lisinopril': 25, 'Warfarin': 5}
 max {'Metformin': 40, 'Lisinopril': 31, 'Atorvastatin': 18, 'Warfarin': 5, 'Amoxicillin': 12}
 top2 [('Metformin', 78), ('Lisinopril', 56)]
-only_one_month {'Amoxicillin', 'Atorvastatin'}
+only_one_month {'Atorvastatin', 'Amoxicillin'}
 signed_change {'Metformin': -2, 'Lisinopril': 6, 'Amoxicillin': 12, 'Warfarin': 0, 'Atorvastatin': -18}
 ```
 
@@ -1203,7 +1203,7 @@ Output:
 
 ```text
 ['Reed', 'Kim', 'Ortiz', 'Rehab']
-{'Nair': 1, 'Kim': 1, 'Ortiz': 2, 'Rehab': 1}
+{'Kim': 1, 'Nair': 1, 'Ortiz': 2, 'Rehab': 1}
 ```
 
 ### COLL-E03 · deque (sliding-window rate monitor)

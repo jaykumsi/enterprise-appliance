@@ -1385,5 +1385,5 @@ assert sum(r["tiers"].values()) == 200_000
 Output:
 
 ```text
-{'same': True, 'speedup': 5174, 'mem_before': np.int64(37090007), 'mem_after': np.int64(5400675), 'tiers': {'mid': 89627, 'high': 89103, 'low': 21270}}
+{'same': True, 'speedup': 3908, 'mem_before': np.int64(37090007), 'mem_after': np.int64(5400675), 'tiers': {'mid': 89627, 'high': 89103, 'low': 21270}}
 ```

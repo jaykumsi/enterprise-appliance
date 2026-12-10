@@ -1176,6 +1176,6 @@ assert fast < 0.05
 Output:
 
 ```text
-slow pattern: ['24 ms', '88 ms', '351 ms']
-safe pattern on 10,000 chars: 0.45 ms
+slow pattern: ['44 ms', '177 ms', '681 ms']
+safe pattern on 10,000 chars: 1.01 ms
 ```

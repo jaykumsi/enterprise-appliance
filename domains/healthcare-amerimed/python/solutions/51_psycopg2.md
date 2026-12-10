@@ -1319,7 +1319,7 @@ assert r["deep_page_keyset_ms"] < r["deep_page_offset_ms"]
 Output:
 
 ```text
-{'offset_total': 50000, 'keyset_total': 50000, 'offset_duplicates': 1, 'keyset_duplicates': 0, 'deep_page_offset_ms': 0.79, 'deep_page_keyset_ms': 0.4}
+{'offset_total': 50000, 'keyset_total': 50000, 'offset_duplicates': 1, 'keyset_duplicates': 0, 'deep_page_offset_ms': 0.9, 'deep_page_keyset_ms': 0.34}
 ```
 
 ### PG-E05 · Error classes (retrying serialization failures and deadlocks)

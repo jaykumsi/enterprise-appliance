@@ -1,10 +1,10 @@
 # AmeriMed Healthcare — Python assignments
 
-**57 topics × (15 Beginner + 15 Intermediate + 15 Advanced + 5 Expert) + 6 capstone projects = 2856 questions.**
+**58 topics × (15 Beginner + 15 Intermediate + 15 Advanced + 5 Expert) + 6 capstone projects = 2906 questions.**
 
 Topics follow the Tinitiate Python course: https://github.com/tinitiateprime/python. Study the linked material, then solve the questions in order: Beginner checks one idea, Intermediate combines ideas, Advanced needs design, edge cases and clean code, and Expert questions are job-ready challenges with acceptance checks you run yourself. Finish with the capstone projects: each one builds a small real system from several topics.
 
-Setup: Python 3.11+ (Expert answers use ExceptionGroup, TaskGroup and tomllib), copy [amerimed.py](amerimed.py) next to your answers and read the [practice data guide](DATA_GUIDE.md).
+Setup: Python 3.11+ (Expert answers use ExceptionGroup, TaskGroup and tomllib), copy [amerimed.py](amerimed.py) next to your answers and read the [practice data guide](DATA_GUIDE.md). The full-source-system topic uses [amerimed_full.py](amerimed_full.py) instead: all 17 tables of the real AmeriMed system ([full data guide](FULL_DATA_GUIDE.md)).
 
 | # | Topic | Beginner | Intermediate | Advanced | Expert |
 |---:|---|---:|---:|---:|---:|
@@ -66,5 +66,6 @@ Setup: Python 3.11+ (Expert answers use ExceptionGroup, TaskGroup and tomllib), 
 | 56 | [56 · MySQL Connection Pools (mysql-connector-python)](56_mysql_connection_pool.md) | 15 | 15 | 15 | 5 |
 | 57 | [57 · Amazon S3 with boto3 (Upload and Download)](57_s3.md) | 15 | 15 | 15 | 5 |
 | 58 | [58 · Capstone Projects](58_capstone.md) | 0 | 0 | 0 | 6 |
+| 59 | [59 · Full Source System (all 17 tables)](59_full_system.md) | 15 | 15 | 15 | 5 |
 
-**Total: 2856 questions.**
+**Total: 2906 questions.**

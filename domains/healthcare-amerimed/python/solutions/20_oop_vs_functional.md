@@ -1253,7 +1253,7 @@ print(functional(ENCOUNTERS))
 Output:
 
 ```text
-{'Outpatient': 215.0, 'Emergency': 1443.5, 'Inpatient': 7150.0}
+{'Inpatient': 7150.0, 'Emergency': 1443.5, 'Outpatient': 215.0}
 ```
 
 ### OOPFP-A12 · Dependency injection
