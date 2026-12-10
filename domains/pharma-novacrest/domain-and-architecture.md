@@ -1,6 +1,6 @@
 # Novacrest Pharmaceuticals: domain, architecture and data flow
 
-[Novacrest home](index.html) · [Table definitions](sql/questions/DOMAIN_GUIDE.md) · [AWS Control Tower](control-tower.html)
+[Novacrest home](index.html) · [Table definitions](sql/questions/DOMAIN_GUIDE.md) · [Full data dictionary](lakehouse/README.md) · [Lakehouse project](lakehouse/PROJECT.md) · [AWS Control Tower](control-tower.html)
 
 This guide is the story behind the Novacrest data. Read it once from top to bottom, then do the hands-on checklist at the end. After that you should be able to answer the interview request *"Walk me through a project you worked on"* with confidence: the business, the data model, the architecture, how data moves from source to target, and how the reports are produced.
 
@@ -72,17 +72,35 @@ Interviewers in this industry use these words. Our tables use some of them direc
 
 ## 3. The data model
 
-The source is a normalised **OLTP** (transaction processing) database: 5 tables in the `pharma` schema of SQL Server.
+The source is a normalised **OLTP** (transaction processing) database: 17 tables in the `pharma` schema of SQL Server, 6,443 rows in the sample data. This is the whole source system, the way a real pharma company has it. The SQL course questions use 5 of these tables (marked ★ below: `Suppliers`, `Products`, `Warehouses`, `Batches`, `Inventory`); the other 12 are the systems around them (people, reference data, details, history). Every target (S3, RDS, DynamoDB, DocumentDB, the streams) gets all 17.
+
+The scripts: [`sql/full/schema_solution.sql`](sql/full/schema_solution.sql) creates every table and [`sql/full/data_setup.sql`](sql/full/data_setup.sql) loads the rows, in SQL Server. The same data as CSV, JSON and Parquet, with a column dictionary and a Databricks project, is in the [lakehouse folder](lakehouse/README.md).
 
 ```text
-Suppliers   1 ──< many  Batches     via SupplierID
-Batches     1 ──< many  Batches     via ParentBatchID   (self-reference: links to an earlier row)
-Products    1 ──< many  Batches     via ProductID
-Batches     1 ──< many  Inventory   via BatchID
-Warehouses  1 ──< many  Inventory   via WarehouseID
+Suppliers            1 ──< many  Batches              via SupplierID
+Batches              1 ──< many  Batches              via ParentBatchID   (self-reference: links to an earlier row)
+Products             1 ──< many  Batches              via ProductID
+Batches              1 ──< many  Inventory            via BatchID
+Warehouses           1 ──< many  Inventory            via WarehouseID
+Products             1 ──< many  ProductFormulations  via ProductID
+ActiveIngredients    1 ──< many  ProductFormulations  via IngredientID
+Products             1 ──── 1    ProductDetails       via ProductID
+Warehouses           1 ──< many  Employees            via WarehouseID
+Employees            1 ──< many  Employees            via ManagerEmployeeID   (self-reference: links to an earlier row)
+Batches              1 ──< many  QualityTests         via BatchID
+Employees            1 ──< many  QualityTests         via AnalystEmployeeID
+Batches              1 ──< many  BatchReleases        via BatchID
+Employees            1 ──< many  BatchReleases        via ReleasedByEmployeeID
+Batches              1 ──< many  Recalls              via BatchID
+Customers            1 ──< many  SalesOrders          via CustomerID
+Warehouses           1 ──< many  SalesOrders          via WarehouseID
+SalesOrders          1 ──< many  SalesOrderLines      via SalesOrderID
+Batches              1 ──< many  SalesOrderLines      via BatchID
+Warehouses           1 ──< many  TemperatureLogs      via WarehouseID
+Batches              1 ──< many  BatchStatusHistory   via BatchID
 ```
 
-Read each line as "one parent row has many child rows". Every foreign key uses NO ACTION: a parent can't be deleted while children point to it.
+Read each line as "one parent row has many child rows" (`1 ──── 1`: exactly one, a detail table that shares the parent's key). Every foreign key uses NO ACTION: a parent can't be deleted while children point to it.
 
 ### The tables and their grain
 
@@ -90,15 +108,27 @@ Read each line as "one parent row has many child rows". Every foreign key uses N
 
 | Table | Kind | Grain (one row is…) | Keys | Rules (CHECK) |
 |---|---|---|---|---|
-| `Suppliers` | Master | one supplier | PK `SupplierID`; unique `SupplierCode` | — |
-| `Products` | Master | one product | PK `ProductID`; unique `ProductCode` | `StandardCost >= 0` |
-| `Warehouses` | Master | one warehouse (location) | PK `WarehouseID`; unique `WarehouseCode` | `Capacity > 0` |
-| `Batches` | Transaction | one manufactured batch of one product from one supplier | PK `BatchID`; unique `BatchCode` | `BatchType IN ('A','B','C')`<br>`Status IN ('Open','Closed','Pending')`<br>`BatchCost >= 0`<br>`PackCount > 0`<br>`ParentBatchID IS NULL OR ParentBatchID <> BatchID` |
-| `Inventory` | Transaction | one batch in one warehouse | PK `InventoryID`; unique `BatchID, WarehouseID` | `QuantityOnHand >= 0` |
+| `Suppliers` ★ | Master | one supplier | PK `SupplierID`; unique `SupplierCode` | — |
+| `Products` ★ | Master | one product | PK `ProductID`; unique `ProductCode` | `StandardCost >= 0` |
+| `Warehouses` ★ | Master | one warehouse (location) | PK `WarehouseID`; unique `WarehouseCode` | `Capacity > 0` |
+| `Batches` ★ | Transaction | one manufactured batch of one product from one supplier | PK `BatchID`; unique `BatchCode` | `BatchType IN ('A','B','C')`<br>`Status IN ('Open','Closed','Pending')`<br>`BatchCost >= 0`<br>`PackCount > 0`<br>`ParentBatchID IS NULL OR ParentBatchID <> BatchID` |
+| `Inventory` ★ | Transaction | one batch in one warehouse | PK `InventoryID`; unique `BatchID, WarehouseID` | `QuantityOnHand >= 0` |
+| `ActiveIngredients` | Master | Active pharmaceutical ingredients and their therapeutic class. | PK `IngredientID`; unique `IngredientName` | — |
+| `ProductFormulations` | Master | Recipe of each product: one active ingredient and its strength per tablet. | PK `FormulationID`; unique `ProductID, IngredientID` | `StrengthValue > 0` |
+| `ProductDetails` | Master | Packaging and storage details (1:1 with products). | PK `ProductID` | `TabletsPerPack > 0`<br>`ShelfLifeMonths > 0` |
+| `Employees` | Master | Staff. Each warehouse has one Site Director (manager_employee_id NULL) and the rest report to them. | PK `EmployeeID`; unique `Email` | `EmploymentStatus IN ('Active','OnLeave','Terminated')`<br>`TerminationDate IS NULL OR TerminationDate >= HireDate`<br>`ManagerEmployeeID IS NULL OR ManagerEmployeeID <> EmployeeID` |
+| `QualityTests` | Transaction | Quality-control results. Closed batches passed all four tests; Open batches are mid-testing (some with a failure under investigation); Pending batches have at most one test. | PK `QualityTestID`; unique `BatchID, TestType` | `TestResult IN ('Pass','Fail')`<br>`UpperLimit >= LowerLimit`<br>`(TestResult = 'Pass' AND ResultValue BETWEEN LowerLimit AND UpperLimit) OR (TestResult = 'Fail' AND (ResultValue < LowerLimit OR ResultValue > UpperLimit))` |
+| `BatchReleases` | Transaction | QA release of Closed batches, signed by a QA Manager after the last test. expiry_date = manufacture_date + the product shelf life. Only released batches hold inventory. | PK `ReleaseID`; unique `BatchID` | `ExpiryDate > ReleaseDate` |
+| `Recalls` | Transaction | Voluntary batch recalls. Stock of a recalled batch is quarantined and never sold. | PK `RecallID`; unique `BatchID` | `RecallClass IN ('I','II','III')`<br>`RecallStatus IN ('Ongoing','Completed')` |
+| `Customers` | Master | Licensed buyers of finished product. | PK `CustomerID`; unique `CustomerName`, `LicenseNumber` | `CustomerType IN ('Pharmacy','Hospital','Wholesaler','Clinic')` |
+| `SalesOrders` | Transaction | Customer orders placed after the 2025-01-10 inventory count, shipped from one warehouse. | PK `SalesOrderID`; unique `OrderReference` | `OrderStatus IN ('Shipped','Open','Cancelled')` |
+| `SalesOrderLines` | Transaction | Order lines pick a specific batch held at the order warehouse. Shipped and Open quantities per batch and warehouse never exceed the counted quantity_on_hand; recalled batches are never picked. | PK `SalesOrderLineID`; unique `SalesOrderID, BatchID` | `QuantityPacks > 0`<br>`UnitPrice > 0` |
+| `TemperatureLogs` | Transaction | Weekly warehouse readings for 2024. is_excursion is true when the temperature is outside 15-25 C. | PK `TemperatureLogID`; unique `WarehouseID, ReadingAt` | — |
+| `BatchStatusHistory` | Transaction | Workflow history of batches: Pending → Open → Closed. The latest row per batch matches its current status. Closed means released by QA. | PK `StatusHistoryID`; unique `BatchID, ToStatus` | `ToStatus IN ('Pending','Open','Closed')`<br>`FromStatus IS NULL OR FromStatus IN ('Pending','Open')` |
 
-- **Master tables** (`Suppliers`, `Products`, `Warehouses`) have no dates and change slowly. In a warehouse they become **dimensions**.
-- **Transaction tables** (`Batches`, `Inventory`) have dates and grow every day. In a warehouse they become **facts**. `Batches` is the main business event.
-- **Load order** is parents first: `Suppliers` → `Products` → `Warehouses` → `Batches` → `Inventory`. Deletes go the other way, children first. You will see this rule again in every flow below.
+- **Master tables** (`Suppliers`, `Products`, `Warehouses`, `ActiveIngredients`, `ProductFormulations`, `ProductDetails`, `Employees`, `Customers`) change slowly. Most have no dates; the ones that do are reference data whose dates describe the thing itself (a hire date, an opening date, a validity window) or one-to-one detail tables of a master row (`1 ──── 1` above). In a warehouse they become **dimensions**.
+- **Transaction tables** (`Batches`, `Inventory`, `QualityTests`, `BatchReleases`, `Recalls`, `SalesOrders`, `SalesOrderLines`, `TemperatureLogs`, `BatchStatusHistory`) have dates and grow every day. In a warehouse they become **facts**. `Batches` is the main business event.
+- **Load order** is parents first: `Suppliers` → `Products` → `Warehouses` → `Batches` → `Inventory` → `ActiveIngredients` → `ProductFormulations` → `ProductDetails` → `Employees` → `QualityTests` → `BatchReleases` → `Recalls` → `Customers` → `SalesOrders` → `SalesOrderLines` → `TemperatureLogs` → `BatchStatusHistory`. Deletes go the other way, children first. You will see this rule again in every flow below.
 - **Codes in the practice data:** `BatchType` A = scheduled run, B = contract run, C = small run. Costs and stock are in 30-tablet packs. `Inventory` is a snapshot (2025-01-10); batches on hold have no released stock.
 - **`Inventory` is a bridge** between batches and warehouses with a composite unique key `(BatchID, WarehouseID)`: one stock row per batch per location.
 - **Use LEFT JOIN to find gaps.** An inner join from batches to inventory silently drops batches that were never stocked, which is exactly what the warehouse team needs to see.
@@ -119,7 +149,7 @@ The source scripts are SQL Server. The AWS platform runs Postgres, so AWS Contro
 | `RecordedAt datetimeoffset(3)` | `recorded_at timestamptz(3)` |
 | `Status ... DEFAULT ('Open')` | `status ... DEFAULT 'Open'` |
 
-Download the generated script from the RDS card (**Download DDL script**) and compare it with `sql/schema_solution.sql`.
+Download the generated script from the RDS card (**Download DDL script**) and compare it with `sql/full/schema_solution.sql`.
 
 ---
 
@@ -134,7 +164,7 @@ Download the generated script from the RDS card (**Download DDL script**) and co
                        ┌─ Batch ───────────────────┐
  Source database       │ initial load + daily      │      ┌─ S3 data lake ───────────────────┐
  (OLTP, SQL Server),   │ delta batches as files    ├────► │ landing → raw → curated →        │ ───► Athena / Spark /
- 5 tables in schema    │ CSV · Parquet · JSON ·    │      │ analytics                        │      DuckDB SQL,
+ 17 tables in schema   │ CSV · Parquet · JSON ·    │      │ analytics                        │      DuckDB SQL,
   pharma               │ XML · zipped CSV          │      └──────┬───────────────────────────┘      dashboards
         │              └───────────────────────────┘             │ COPY (load from S3)
         │                                                        ▼
@@ -182,7 +212,7 @@ Each target is chosen for its **access pattern**:
 
 | Question | Best target |
 |---|---|
-| "Totals by month and region, joined across 5 tables" | RDS Postgres (SQL, joins) or the S3 analytics zone (Athena) |
+| "Totals by month and region, joined across 17 tables" | RDS Postgres (SQL, joins) or the S3 analytics zone (Athena) |
 | "Show batch 1042 to the app in 5 ms" | DynamoDB (key lookup) |
 | "Store the whole batch with its child rows nested inside, as one JSON document" | DocumentDB |
 
@@ -201,10 +231,22 @@ There are six flows. Learn them in this order.
                        ├── warehouses/part-00000.csv
                        ├── batches/part-00000.csv   (… part-00099 for Large)
                        ├── inventory/part-00000.csv
+                       ├── active_ingredients/part-00000.csv
+                       ├── product_formulations/part-00000.csv
+                       ├── product_details/part-00000.csv
+                       ├── employees/part-00000.csv
+                       ├── quality_tests/part-00000.csv
+                       ├── batch_releases/part-00000.csv
+                       ├── recalls/part-00000.csv
+                       ├── customers/part-00000.csv
+                       ├── sales_orders/part-00000.csv
+                       ├── sales_order_lines/part-00000.csv
+                       ├── temperature_logs/part-00000.csv
+                       ├── batch_status_history/part-00000.csv
                        └── _manifest.json   ← every file: table, row count, size
                                         │
                                         ▼  COPY, parent tables first
-                  RDS pharma_novacrest: suppliers → products → warehouses → batches → inventory
+                  RDS pharma_novacrest: suppliers → products → warehouses → batches → inventory → active_ingredients → product_formulations → product_details → employees → quality_tests → batch_releases → recalls → customers → sales_orders → sales_order_lines → temperature_logs → batch_status_history
 ```
 
 1. **Extract:** every row of every table is written to the landing zone as part files, in the format you choose (CSV, Parquet, JSON Lines, XML or zipped CSV). Path: `<format>/<size>/initial/<table>/part-NNNNN.<ext>`.
@@ -269,7 +311,7 @@ Where each event goes, and how order is kept **per row**:
 
 | Destination | Name | Ordering key | Notes |
 |---|---|---|---|
-| Kafka (MSK) | topic `pharma-novacrest.pharma.inventory` (one per table) | message key = primary key `{"inventory_id":2045}` → same partition | Master tables (`suppliers`, `products`, `warehouses`) are **compacted** topics (latest value per key); a delete is followed by a **tombstone** (null value). Transaction topics keep 7 days. |
+| Kafka (MSK) | topic `pharma-novacrest.pharma.inventory` (one per table) | message key = primary key `{"inventory_id":2045}` → same partition | Master tables (`suppliers`, `products`, `warehouses`, `active_ingredients`, `product_formulations`, `product_details`, `employees`, `customers`) are **compacted** topics (latest value per key); a delete is followed by a **tombstone** (null value). Transaction topics keep 7 days. |
 | SQS FIFO | `pharma-novacrest-changes.fifo` | `MessageGroupId = inventory:2045` | Each message processed by one worker, then deleted. 3 failures → dead-letter queue. |
 | SQS Standard | `pharma-novacrest-changes` | none (best effort) | At-least-once, may arrive out of order: sort by `seq`. |
 | Kinesis | `pharma-novacrest-changes` (one stream, 2 shards) | partition key `inventory:2045` → same shard | Plain log, no compaction. Consumers keep checkpoints (KCL: in DynamoDB). |
@@ -453,7 +495,7 @@ These are the points that separate a junior answer from a senior one.
 ### The 2-minute deep dive (whiteboard order)
 
 1. **Business:** what Novacrest does; the flow of the business; who reads the reports.
-2. **Model:** draw the 5 tables; say the grain of `Batches`; masters vs transactions.
+2. **Model:** draw the 17 tables; say the grain of `Batches`; masters vs transactions.
 3. **Batch flow:** source → S3 landing (initial + deltas, manifest) → RDS (COPY, parent-first, one transaction per batch).
 4. **Streaming flow:** CDC events → Kafka / SQS / Kinesis → archive to S3 (`date=`/`hour=`).
 5. **Lake zones:** landing → raw → curated (dedupe, apply deltas) → analytics (star schema).
@@ -478,7 +520,7 @@ One row per one manufactured batch of one product from one supplier. Inventory i
 Each delta file carries `change_type`, `change_ts` and `batch_id`. We apply a batch in one transaction: inserts parent-first, updates by primary key keeping the last one, deletes child-first. Batches are applied in order and recorded, so re-running is safe.
 
 **Q: Why load parents first and delete children first?**
-Because of foreign keys. `Inventory` needs its `Batches` row to exist, and `Batches` needs its master rows. Deleting in the other direction would leave orphans or be rejected.
+Because of foreign keys. `Inventory`, `QualityTests`, `BatchReleases`, `Recalls`, `SalesOrderLines`, `BatchStatusHistory` needs its `Batches` row to exist, and `Batches` needs its master rows. Deleting in the other direction would leave orphans or be rejected.
 
 **Q: What is CDC and why use it instead of daily files?**
 Change data capture publishes each insert, update and delete as an event, usually by reading the database log, so other systems get changes in seconds without querying the source. Files are still useful for history and reprocessing.
@@ -517,7 +559,7 @@ Add a schema registry (Avro/Protobuf) so producers can't break consumers; data-q
 
 | Fact | Value |
 |---|---|
-| Source tables | 5 (3 master, 2 transaction) |
+| Source tables | 17 (8 master, 9 transaction) |
 | Main event table | `Batches` (key `BatchID`) |
 | Load sizes (S3 / DocumentDB) | Small ≈ 200, Medium ≈ 100,000, Large ≈ 1,000,000 records |
 | Delta mix | ~70% inserts, ~20% updates, ~10% deletes |
@@ -532,7 +574,7 @@ Add a schema registry (Avro/Protobuf) so producers can't break consumers; data-q
 
 Do these once on the **AWS Control Tower** tab (Docker setup: [`enterprise-appliance-docker/README.md`](https://github.com/jaykumsi/enterprise-appliance/blob/main/enterprise-appliance-docker/README.md)). Then you can say *"I did this"* and describe what you saw.
 
-- [ ] **RDS:** Create data model; download the DDL and compare it with `sql/schema_solution.sql`.
+- [ ] **RDS:** Create data model; download the DDL and compare it with `sql/full/schema_solution.sql`.
 - [ ] **S3:** Create the landing-zone bucket; create a Small initial load in CSV and Parquet; open `_manifest.json`.
 - [ ] **S3:** Generate two delta batches; open a `batches` delta file and find an INSERT, an UPDATE and a DELETE.
 - [ ] **RDS:** Load initial data from S3, then apply the delta batches; check the RDS **Report** tab.

@@ -1,0 +1,7 @@
+{"payer_id":1,"payer_name":"Summit Health Plan","payer_type":"Commercial","op":"I","source_updated_at":"2026-01-01T00:00:00+00:00","source_system":"EHR","source_batch_id":"BATCH_20260101_001"}
+{"payer_id":2,"payer_name":"Blue Heron Health","payer_type":"Commercial","op":"I","source_updated_at":"2026-01-01T00:00:01+00:00","source_system":"EHR","source_batch_id":"BATCH_20260101_001"}
+{"payer_id":3,"payer_name":"Prairie Care Plan","payer_type":"Commercial","op":"I","source_updated_at":"2026-01-01T00:00:02+00:00","source_system":"EHR","source_batch_id":"BATCH_20260101_001"}
+{"payer_id":4,"payer_name":"Granite Mutual Health","payer_type":"Commercial","op":"I","source_updated_at":"2026-01-01T00:00:03+00:00","source_system":"EHR","source_batch_id":"BATCH_20260101_001"}
+{"payer_id":5,"payer_name":"Medicare","payer_type":"Government","op":"I","source_updated_at":"2026-01-01T00:00:04+00:00","source_system":"EHR","source_batch_id":"BATCH_20260101_001"}
+{"payer_id":6,"payer_name":"Medicaid","payer_type":"Government","op":"I","source_updated_at":"2026-01-01T00:00:05+00:00","source_system":"EHR","source_batch_id":"BATCH_20260101_001"}
+{"payer_id":7,"payer_name":"Lakeview Medicare Advantage","payer_type":"Commercial","op":"I","source_updated_at":"2026-01-01T00:00:06+00:00","source_system":"EHR","source_batch_id":"BATCH_20260101_001"}

@@ -1,0 +1,200 @@
+employee_id,warehouse_id,manager_employee_id,first_name,last_name,job_title,email,hire_date,termination_date,employment_status,op,source_updated_at,source_system,source_batch_id
+1,1,,Elijah,Garcia,Warehouse Manager,elijah.garcia.1@maplemain-sc.example.com,2013-10-21,,Active,I,2026-01-01T00:00:00+00:00,ERP,BATCH_20260101_001
+2,1,1,Joseph,Chen,Shift Supervisor,joseph.chen.2@maplemain-sc.example.com,2021-09-24,,Active,I,2026-01-01T00:00:01+00:00,ERP,BATCH_20260101_001
+3,1,1,Mason,Ahmed,Receiving Clerk,mason.ahmed.3@maplemain-sc.example.com,2019-09-28,,Active,I,2026-01-01T00:00:02+00:00,ERP,BATCH_20260101_001
+4,1,1,Leo,Martinez,Receiving Clerk,leo.martinez.4@maplemain-sc.example.com,2015-04-01,,Active,I,2026-01-01T00:00:03+00:00,ERP,BATCH_20260101_001
+5,1,1,Sofia,Reed,Picker,sofia.reed.5@maplemain-sc.example.com,2021-04-10,,Active,I,2026-01-01T00:00:04+00:00,ERP,BATCH_20260101_001
+6,2,,Liam,Singh,Warehouse Manager,liam.singh.6@maplemain-sc.example.com,2019-06-05,,Active,I,2026-01-01T00:00:05+00:00,ERP,BATCH_20260101_001
+7,2,6,Elijah,Carter,Inventory Clerk,elijah.carter.7@maplemain-sc.example.com,2020-10-01,,Active,I,2026-01-01T00:00:06+00:00,ERP,BATCH_20260101_001
+8,2,6,Ella,Reed,Receiving Clerk,ella.reed.8@maplemain-sc.example.com,2022-03-31,,Active,I,2026-01-01T00:00:07+00:00,ERP,BATCH_20260101_001
+9,3,,Mason,Singh,Warehouse Manager,mason.singh.9@maplemain-sc.example.com,2015-12-14,,Active,I,2026-01-01T00:00:08+00:00,ERP,BATCH_20260101_001
+10,3,9,Isabella,Shah,Forklift Operator,isabella.shah.10@maplemain-sc.example.com,2018-06-06,,Active,I,2026-01-01T00:00:09+00:00,ERP,BATCH_20260101_001
+11,3,9,Emma,Lewis,Inventory Clerk,emma.lewis.11@maplemain-sc.example.com,2016-09-20,,Active,I,2026-01-01T00:00:10+00:00,ERP,BATCH_20260101_001
+12,3,9,Isabella,Singh,Receiving Clerk,isabella.singh.12@maplemain-sc.example.com,2014-04-21,,Active,I,2026-01-01T00:00:11+00:00,ERP,BATCH_20260101_001
+13,4,,Harper,Foster,Warehouse Manager,harper.foster.13@maplemain-sc.example.com,2008-07-30,,Active,I,2026-01-01T00:00:12+00:00,ERP,BATCH_20260101_001
+14,4,13,Benjamin,Hughes,Receiving Clerk,benjamin.hughes.14@maplemain-sc.example.com,2023-08-15,,Active,I,2026-01-01T00:00:13+00:00,ERP,BATCH_20260101_001
+15,4,13,David,Carter,Receiving Clerk,david.carter.15@maplemain-sc.example.com,2019-03-25,,Active,I,2026-01-01T00:00:14+00:00,ERP,BATCH_20260101_001
+16,5,,Emma,Garcia,Warehouse Manager,emma.garcia.16@maplemain-sc.example.com,2014-01-23,,Active,I,2026-01-01T00:00:15+00:00,ERP,BATCH_20260101_001
+17,5,16,Avery,Singh,Inventory Clerk,avery.singh.17@maplemain-sc.example.com,2015-10-26,,Active,I,2026-01-01T00:00:16+00:00,ERP,BATCH_20260101_001
+18,5,16,Avery,Shah,Shift Supervisor,avery.shah.18@maplemain-sc.example.com,2020-08-12,,Active,I,2026-01-01T00:00:17+00:00,ERP,BATCH_20260101_001
+19,6,,Sofia,Brooks,Warehouse Manager,sofia.brooks.19@maplemain-sc.example.com,2015-12-30,,Active,I,2026-01-01T00:00:18+00:00,ERP,BATCH_20260101_001
+20,6,19,Evelyn,Chen,Picker,evelyn.chen.20@maplemain-sc.example.com,2014-07-21,,Active,I,2026-01-01T00:00:19+00:00,ERP,BATCH_20260101_001
+21,6,19,Amelia,Foster,Receiving Clerk,amelia.foster.21@maplemain-sc.example.com,2015-07-08,,Active,I,2026-01-01T00:00:20+00:00,ERP,BATCH_20260101_001
+22,6,19,Benjamin,Bennett,Picker,benjamin.bennett.22@maplemain-sc.example.com,2020-01-14,,Active,I,2026-01-01T00:00:21+00:00,ERP,BATCH_20260101_001
+23,6,19,Joseph,Nguyen,Picker,joseph.nguyen.23@maplemain-sc.example.com,2016-10-22,,OnLeave,I,2026-01-01T00:00:22+00:00,ERP,BATCH_20260101_001
+24,7,,Samuel,Nguyen,Warehouse Manager,samuel.nguyen.24@maplemain-sc.example.com,2017-09-12,,Active,I,2026-01-01T00:00:23+00:00,ERP,BATCH_20260101_001
+25,7,24,Chloe,Reed,Picker,chloe.reed.25@maplemain-sc.example.com,2014-01-30,,OnLeave,I,2026-01-01T00:00:24+00:00,ERP,BATCH_20260101_001
+26,7,24,Evelyn,Hughes,Picker,evelyn.hughes.26@maplemain-sc.example.com,2017-10-23,,Active,I,2026-01-01T00:00:25+00:00,ERP,BATCH_20260101_001
+27,8,,Noah,Lewis,Warehouse Manager,noah.lewis.27@maplemain-sc.example.com,2008-01-31,,Active,I,2026-01-01T00:00:26+00:00,ERP,BATCH_20260101_001
+28,8,27,Liam,Lewis,Receiving Clerk,liam.lewis.28@maplemain-sc.example.com,2016-11-01,,Active,I,2026-01-01T00:00:27+00:00,ERP,BATCH_20260101_001
+29,8,27,Ethan,Garcia,Shift Supervisor,ethan.garcia.29@maplemain-sc.example.com,2017-09-01,,Active,I,2026-01-01T00:00:28+00:00,ERP,BATCH_20260101_001
+30,9,,Liam,Bennett,Warehouse Manager,liam.bennett.30@maplemain-sc.example.com,2013-08-28,,Active,I,2026-01-01T00:00:29+00:00,ERP,BATCH_20260101_001
+31,9,30,Charlotte,Bennett,Shift Supervisor,charlotte.bennett.31@maplemain-sc.example.com,2020-03-21,,Active,I,2026-01-01T00:00:30+00:00,ERP,BATCH_20260101_001
+32,9,30,Mason,Turner,Forklift Operator,mason.turner.32@maplemain-sc.example.com,2022-12-07,,Active,I,2026-01-01T00:00:31+00:00,ERP,BATCH_20260101_001
+33,9,30,Leo,Brooks,Picker,leo.brooks.33@maplemain-sc.example.com,2023-01-16,,Active,I,2026-01-01T00:00:32+00:00,ERP,BATCH_20260101_001
+34,10,,Chloe,Parker,Warehouse Manager,chloe.parker.34@maplemain-sc.example.com,2011-10-03,,Active,I,2026-01-01T00:00:33+00:00,ERP,BATCH_20260101_001
+35,10,34,James,Reed,Picker,james.reed.35@maplemain-sc.example.com,2020-01-22,,Active,I,2026-01-01T00:00:34+00:00,ERP,BATCH_20260101_001
+36,10,34,Harper,Rivera,Shift Supervisor,harper.rivera.36@maplemain-sc.example.com,2020-02-24,,Active,I,2026-01-01T00:00:35+00:00,ERP,BATCH_20260101_001
+37,11,,Ella,Morgan,Warehouse Manager,ella.morgan.37@maplemain-sc.example.com,2014-07-11,,Active,I,2026-01-01T00:00:36+00:00,ERP,BATCH_20260101_001
+38,11,37,Ella,Clark,Forklift Operator,ella.clark.38@maplemain-sc.example.com,2016-01-31,,Active,I,2026-01-01T00:00:37+00:00,ERP,BATCH_20260101_001
+39,11,37,Grace,Shah,Inventory Clerk,grace.shah.39@maplemain-sc.example.com,2016-02-27,,Active,I,2026-01-01T00:00:38+00:00,ERP,BATCH_20260101_001
+40,11,37,Emma,Garcia,Shift Supervisor,emma.garcia.40@maplemain-sc.example.com,2021-10-12,,Active,I,2026-01-01T00:00:39+00:00,ERP,BATCH_20260101_001
+41,12,,Sofia,Bennett,Warehouse Manager,sofia.bennett.41@maplemain-sc.example.com,2018-01-10,,Active,I,2026-01-01T00:00:40+00:00,ERP,BATCH_20260101_001
+42,12,41,Henry,Turner,Receiving Clerk,henry.turner.42@maplemain-sc.example.com,2022-07-13,,Active,I,2026-01-01T00:00:41+00:00,ERP,BATCH_20260101_001
+43,12,41,Henry,Walker,Picker,henry.walker.43@maplemain-sc.example.com,2020-08-21,,Active,I,2026-01-01T00:00:42+00:00,ERP,BATCH_20260101_001
+44,12,41,Harper,Lewis,Inventory Clerk,harper.lewis.44@maplemain-sc.example.com,2016-12-23,,Active,I,2026-01-01T00:00:43+00:00,ERP,BATCH_20260101_001
+45,13,,Elijah,Robinson,Warehouse Manager,elijah.robinson.45@maplemain-sc.example.com,2012-10-03,,Active,I,2026-01-01T00:00:44+00:00,ERP,BATCH_20260101_001
+46,13,45,Chloe,Nguyen,Receiving Clerk,chloe.nguyen.46@maplemain-sc.example.com,2015-09-24,,Active,I,2026-01-01T00:00:45+00:00,ERP,BATCH_20260101_001
+47,13,45,Sophia,Hughes,Picker,sophia.hughes.47@maplemain-sc.example.com,2020-12-30,,Active,I,2026-01-01T00:00:46+00:00,ERP,BATCH_20260101_001
+48,13,45,Leo,Walker,Shift Supervisor,leo.walker.48@maplemain-sc.example.com,2016-12-30,,Active,I,2026-01-01T00:00:47+00:00,ERP,BATCH_20260101_001
+49,13,45,Benjamin,Patel,Picker,benjamin.patel.49@maplemain-sc.example.com,2015-11-16,,Active,I,2026-01-01T00:00:48+00:00,ERP,BATCH_20260101_001
+50,14,,Scarlett,Garcia,Warehouse Manager,scarlett.garcia.50@maplemain-sc.example.com,2014-10-20,,Active,I,2026-01-01T00:00:49+00:00,ERP,BATCH_20260101_001
+51,14,50,David,Lewis,Receiving Clerk,david.lewis.51@maplemain-sc.example.com,2019-01-15,2024-02-18,Terminated,I,2026-01-01T00:00:50+00:00,ERP,BATCH_20260101_001
+52,14,50,Elijah,Ahmed,Receiving Clerk,elijah.ahmed.52@maplemain-sc.example.com,2023-07-11,,Active,I,2026-01-01T00:00:51+00:00,ERP,BATCH_20260101_001
+53,14,50,Noah,Lewis,Forklift Operator,noah.lewis.53@maplemain-sc.example.com,2012-03-08,,Active,I,2026-01-01T00:00:52+00:00,ERP,BATCH_20260101_001
+54,14,50,Alexander,Brooks,Shift Supervisor,alexander.brooks.54@maplemain-sc.example.com,2020-03-16,,Active,I,2026-01-01T00:00:53+00:00,ERP,BATCH_20260101_001
+55,15,,Noah,Patel,Warehouse Manager,noah.patel.55@maplemain-sc.example.com,2009-01-09,,Active,I,2026-01-01T00:00:54+00:00,ERP,BATCH_20260101_001
+56,15,55,David,Reed,Picker,david.reed.56@maplemain-sc.example.com,2012-03-09,,Active,I,2026-01-01T00:00:55+00:00,ERP,BATCH_20260101_001
+57,15,55,Benjamin,Ahmed,Forklift Operator,benjamin.ahmed.57@maplemain-sc.example.com,2015-09-27,,Active,I,2026-01-01T00:00:56+00:00,ERP,BATCH_20260101_001
+58,16,,Joseph,Hughes,Warehouse Manager,joseph.hughes.58@maplemain-sc.example.com,2015-01-24,,Active,I,2026-01-01T00:00:57+00:00,ERP,BATCH_20260101_001
+59,16,58,Mia,Bennett,Receiving Clerk,mia.bennett.59@maplemain-sc.example.com,2018-09-29,,Active,I,2026-01-01T00:00:58+00:00,ERP,BATCH_20260101_001
+60,16,58,Daniel,Foster,Shift Supervisor,daniel.foster.60@maplemain-sc.example.com,2014-07-20,,Active,I,2026-01-01T00:00:59+00:00,ERP,BATCH_20260101_001
+61,16,58,Isabella,Chen,Picker,isabella.chen.61@maplemain-sc.example.com,2023-07-31,,Active,I,2026-01-01T00:01:00+00:00,ERP,BATCH_20260101_001
+62,17,,Joseph,Wilson,Warehouse Manager,joseph.wilson.62@maplemain-sc.example.com,2016-01-08,,Active,I,2026-01-01T00:01:01+00:00,ERP,BATCH_20260101_001
+63,17,62,Grace,Nguyen,Picker,grace.nguyen.63@maplemain-sc.example.com,2013-05-09,,Active,I,2026-01-01T00:01:02+00:00,ERP,BATCH_20260101_001
+64,17,62,Samuel,Morgan,Shift Supervisor,samuel.morgan.64@maplemain-sc.example.com,2017-01-06,,Active,I,2026-01-01T00:01:03+00:00,ERP,BATCH_20260101_001
+65,17,62,Emma,Wilson,Inventory Clerk,emma.wilson.65@maplemain-sc.example.com,2015-12-21,,Active,I,2026-01-01T00:01:04+00:00,ERP,BATCH_20260101_001
+66,17,62,Isabella,Patel,Forklift Operator,isabella.patel.66@maplemain-sc.example.com,2022-07-27,,Active,I,2026-01-01T00:01:05+00:00,ERP,BATCH_20260101_001
+67,18,,Scarlett,Chen,Warehouse Manager,scarlett.chen.67@maplemain-sc.example.com,2015-02-20,,Active,I,2026-01-01T00:01:06+00:00,ERP,BATCH_20260101_001
+68,18,67,Liam,Garcia,Shift Supervisor,liam.garcia.68@maplemain-sc.example.com,2016-03-01,,Active,I,2026-01-01T00:01:07+00:00,ERP,BATCH_20260101_001
+69,18,67,Mason,Patel,Inventory Clerk,mason.patel.69@maplemain-sc.example.com,2018-08-14,,Active,I,2026-01-01T00:01:08+00:00,ERP,BATCH_20260101_001
+70,19,,Samuel,Turner,Warehouse Manager,samuel.turner.70@maplemain-sc.example.com,2009-01-29,,Active,I,2026-01-01T00:01:09+00:00,ERP,BATCH_20260101_001
+71,19,70,Lucas,Wilson,Forklift Operator,lucas.wilson.71@maplemain-sc.example.com,2016-05-09,,Active,I,2026-01-01T00:01:10+00:00,ERP,BATCH_20260101_001
+72,19,70,Amelia,Lewis,Forklift Operator,amelia.lewis.72@maplemain-sc.example.com,2015-03-01,,Active,I,2026-01-01T00:01:11+00:00,ERP,BATCH_20260101_001
+73,19,70,Avery,Rivera,Receiving Clerk,avery.rivera.73@maplemain-sc.example.com,2014-05-25,,Active,I,2026-01-01T00:01:12+00:00,ERP,BATCH_20260101_001
+74,20,,Lucas,Brooks,Warehouse Manager,lucas.brooks.74@maplemain-sc.example.com,2019-03-18,,Active,I,2026-01-01T00:01:13+00:00,ERP,BATCH_20260101_001
+75,20,74,Noah,Martinez,Forklift Operator,noah.martinez.75@maplemain-sc.example.com,2021-12-23,,Active,I,2026-01-01T00:01:14+00:00,ERP,BATCH_20260101_001
+76,20,74,Scarlett,Lewis,Picker,scarlett.lewis.76@maplemain-sc.example.com,2023-02-14,,Active,I,2026-01-01T00:01:15+00:00,ERP,BATCH_20260101_001
+77,20,74,Henry,Hughes,Inventory Clerk,henry.hughes.77@maplemain-sc.example.com,2020-09-08,,Active,I,2026-01-01T00:01:16+00:00,ERP,BATCH_20260101_001
+78,21,,Leo,Wilson,Warehouse Manager,leo.wilson.78@maplemain-sc.example.com,2014-03-18,,Active,I,2026-01-01T00:01:17+00:00,ERP,BATCH_20260101_001
+79,21,78,Amelia,Walker,Forklift Operator,amelia.walker.79@maplemain-sc.example.com,2012-10-28,,Active,I,2026-01-01T00:01:18+00:00,ERP,BATCH_20260101_001
+80,21,78,Elijah,Reed,Picker,elijah.reed.80@maplemain-sc.example.com,2022-02-28,,Active,I,2026-01-01T00:01:19+00:00,ERP,BATCH_20260101_001
+81,21,78,Evelyn,Nguyen,Receiving Clerk,evelyn.nguyen.81@maplemain-sc.example.com,2017-05-02,,Active,I,2026-01-01T00:01:20+00:00,ERP,BATCH_20260101_001
+82,21,78,Leo,Turner,Receiving Clerk,leo.turner.82@maplemain-sc.example.com,2013-05-26,,Active,I,2026-01-01T00:01:21+00:00,ERP,BATCH_20260101_001
+83,22,,Charlotte,Lewis,Warehouse Manager,charlotte.lewis.83@maplemain-sc.example.com,2008-10-04,,Active,I,2026-01-01T00:01:22+00:00,ERP,BATCH_20260101_001
+84,22,83,Ethan,Chen,Forklift Operator,ethan.chen.84@maplemain-sc.example.com,2019-11-26,,OnLeave,I,2026-01-01T00:01:23+00:00,ERP,BATCH_20260101_001
+85,22,83,Alexander,Rivera,Inventory Clerk,alexander.rivera.85@maplemain-sc.example.com,2016-01-13,,Active,I,2026-01-01T00:01:24+00:00,ERP,BATCH_20260101_001
+86,22,83,Sophia,Morgan,Inventory Clerk,sophia.morgan.86@maplemain-sc.example.com,2022-08-11,2024-10-16,Terminated,I,2026-01-01T00:01:25+00:00,ERP,BATCH_20260101_001
+87,23,,David,Clark,Warehouse Manager,david.clark.87@maplemain-sc.example.com,2009-06-22,,Active,I,2026-01-01T00:01:26+00:00,ERP,BATCH_20260101_001
+88,23,87,Elijah,Turner,Receiving Clerk,elijah.turner.88@maplemain-sc.example.com,2016-05-02,,OnLeave,I,2026-01-01T00:01:27+00:00,ERP,BATCH_20260101_001
+89,23,87,Benjamin,Nguyen,Forklift Operator,benjamin.nguyen.89@maplemain-sc.example.com,2019-11-30,,Active,I,2026-01-01T00:01:28+00:00,ERP,BATCH_20260101_001
+90,24,,Alexander,Kim,Warehouse Manager,alexander.kim.90@maplemain-sc.example.com,2013-09-29,,Active,I,2026-01-01T00:01:29+00:00,ERP,BATCH_20260101_001
+91,24,90,Olivia,Bennett,Inventory Clerk,olivia.bennett.91@maplemain-sc.example.com,2015-06-23,,Active,I,2026-01-01T00:01:30+00:00,ERP,BATCH_20260101_001
+92,24,90,Joseph,Brooks,Receiving Clerk,joseph.brooks.92@maplemain-sc.example.com,2020-04-09,,Active,I,2026-01-01T00:01:31+00:00,ERP,BATCH_20260101_001
+93,25,,Lucas,Ahmed,Warehouse Manager,lucas.ahmed.93@maplemain-sc.example.com,2018-02-12,,Active,I,2026-01-01T00:01:32+00:00,ERP,BATCH_20260101_001
+94,25,93,Ella,Kim,Receiving Clerk,ella.kim.94@maplemain-sc.example.com,2012-10-10,,Active,I,2026-01-01T00:01:33+00:00,ERP,BATCH_20260101_001
+95,25,93,Ella,Garcia,Inventory Clerk,ella.garcia.95@maplemain-sc.example.com,2013-12-16,,Active,I,2026-01-01T00:01:34+00:00,ERP,BATCH_20260101_001
+96,25,93,Mason,Nguyen,Receiving Clerk,mason.nguyen.96@maplemain-sc.example.com,2012-03-29,,Active,I,2026-01-01T00:01:35+00:00,ERP,BATCH_20260101_001
+97,25,93,Elijah,Foster,Forklift Operator,elijah.foster.97@maplemain-sc.example.com,2021-03-23,,Active,I,2026-01-01T00:01:36+00:00,ERP,BATCH_20260101_001
+98,26,,Noah,Turner,Warehouse Manager,noah.turner.98@maplemain-sc.example.com,2010-10-01,,Active,I,2026-01-01T00:01:37+00:00,ERP,BATCH_20260101_001
+99,26,98,Evelyn,Hughes,Picker,evelyn.hughes.99@maplemain-sc.example.com,2018-09-15,,Active,I,2026-01-01T00:01:38+00:00,ERP,BATCH_20260101_001
+100,26,98,Amelia,Hughes,Shift Supervisor,amelia.hughes.100@maplemain-sc.example.com,2019-05-30,,Active,I,2026-01-01T00:01:39+00:00,ERP,BATCH_20260101_001
+101,26,98,Lucas,Shah,Receiving Clerk,lucas.shah.101@maplemain-sc.example.com,2018-12-11,,Active,I,2026-01-01T00:01:40+00:00,ERP,BATCH_20260101_001
+102,27,,Olivia,Turner,Warehouse Manager,olivia.turner.102@maplemain-sc.example.com,2018-05-09,,Active,I,2026-01-01T00:01:41+00:00,ERP,BATCH_20260101_001
+103,27,102,Leo,Lewis,Receiving Clerk,leo.lewis.103@maplemain-sc.example.com,2021-12-21,,Active,I,2026-01-01T00:01:42+00:00,ERP,BATCH_20260101_001
+104,27,102,Daniel,Ahmed,Shift Supervisor,daniel.ahmed.104@maplemain-sc.example.com,2015-11-17,,Active,I,2026-01-01T00:01:43+00:00,ERP,BATCH_20260101_001
+105,28,,Benjamin,Kim,Warehouse Manager,benjamin.kim.105@maplemain-sc.example.com,2013-08-12,,Active,I,2026-01-01T00:01:44+00:00,ERP,BATCH_20260101_001
+106,28,105,Amelia,Martinez,Forklift Operator,amelia.martinez.106@maplemain-sc.example.com,2015-12-23,,Active,I,2026-01-01T00:01:45+00:00,ERP,BATCH_20260101_001
+107,28,105,Scarlett,Parker,Shift Supervisor,scarlett.parker.107@maplemain-sc.example.com,2015-02-21,,Active,I,2026-01-01T00:01:46+00:00,ERP,BATCH_20260101_001
+108,29,,Noah,Wilson,Warehouse Manager,noah.wilson.108@maplemain-sc.example.com,2014-08-10,,Active,I,2026-01-01T00:01:47+00:00,ERP,BATCH_20260101_001
+109,29,108,Daniel,Shah,Forklift Operator,daniel.shah.109@maplemain-sc.example.com,2014-08-28,,Active,I,2026-01-01T00:01:48+00:00,ERP,BATCH_20260101_001
+110,29,108,Sophia,Martinez,Forklift Operator,sophia.martinez.110@maplemain-sc.example.com,2017-10-29,,Active,I,2026-01-01T00:01:49+00:00,ERP,BATCH_20260101_001
+111,29,108,Mason,Walker,Picker,mason.walker.111@maplemain-sc.example.com,2019-06-21,,Active,I,2026-01-01T00:01:50+00:00,ERP,BATCH_20260101_001
+112,29,108,Sophia,Brooks,Inventory Clerk,sophia.brooks.112@maplemain-sc.example.com,2018-12-12,,Active,I,2026-01-01T00:01:51+00:00,ERP,BATCH_20260101_001
+113,30,,Avery,Martinez,Warehouse Manager,avery.martinez.113@maplemain-sc.example.com,2019-12-01,,Active,I,2026-01-01T00:01:52+00:00,ERP,BATCH_20260101_001
+114,30,113,Lucas,Hughes,Receiving Clerk,lucas.hughes.114@maplemain-sc.example.com,2020-03-10,,Active,I,2026-01-01T00:01:53+00:00,ERP,BATCH_20260101_001
+115,30,113,James,Foster,Forklift Operator,james.foster.115@maplemain-sc.example.com,2022-06-18,,Active,I,2026-01-01T00:01:54+00:00,ERP,BATCH_20260101_001
+116,30,113,Mason,Shah,Inventory Clerk,mason.shah.116@maplemain-sc.example.com,2022-06-15,,Active,I,2026-01-01T00:01:55+00:00,ERP,BATCH_20260101_001
+117,30,113,Grace,Chen,Forklift Operator,grace.chen.117@maplemain-sc.example.com,2021-12-11,,Active,I,2026-01-01T00:01:56+00:00,ERP,BATCH_20260101_001
+118,31,,Lucas,Morgan,Warehouse Manager,lucas.morgan.118@maplemain-sc.example.com,2012-10-22,,Active,I,2026-01-01T00:01:57+00:00,ERP,BATCH_20260101_001
+119,31,118,Grace,Martinez,Forklift Operator,grace.martinez.119@maplemain-sc.example.com,2014-03-01,,Active,I,2026-01-01T00:01:58+00:00,ERP,BATCH_20260101_001
+120,31,118,Scarlett,Martinez,Forklift Operator,scarlett.martinez.120@maplemain-sc.example.com,2022-07-02,,Active,I,2026-01-01T00:01:59+00:00,ERP,BATCH_20260101_001
+121,32,,Daniel,Hughes,Warehouse Manager,daniel.hughes.121@maplemain-sc.example.com,2008-01-02,,Active,I,2026-01-01T00:02:00+00:00,ERP,BATCH_20260101_001
+122,32,121,Harper,Martinez,Shift Supervisor,harper.martinez.122@maplemain-sc.example.com,2012-07-27,,Active,I,2026-01-01T00:02:01+00:00,ERP,BATCH_20260101_001
+123,32,121,Scarlett,Davis,Forklift Operator,scarlett.davis.123@maplemain-sc.example.com,2015-07-11,,Active,I,2026-01-01T00:02:02+00:00,ERP,BATCH_20260101_001
+124,33,,Mia,Bennett,Warehouse Manager,mia.bennett.124@maplemain-sc.example.com,2016-02-28,,Active,I,2026-01-01T00:02:03+00:00,ERP,BATCH_20260101_001
+125,33,124,David,Clark,Picker,david.clark.125@maplemain-sc.example.com,2018-11-06,,Active,I,2026-01-01T00:02:04+00:00,ERP,BATCH_20260101_001
+126,33,124,Noah,Chen,Picker,noah.chen.126@maplemain-sc.example.com,2022-12-10,,Active,I,2026-01-01T00:02:05+00:00,ERP,BATCH_20260101_001
+127,33,124,Mason,Shah,Inventory Clerk,mason.shah.127@maplemain-sc.example.com,2015-09-30,,Active,I,2026-01-01T00:02:06+00:00,ERP,BATCH_20260101_001
+128,33,124,Emma,Nguyen,Picker,emma.nguyen.128@maplemain-sc.example.com,2023-03-25,,Active,I,2026-01-01T00:02:07+00:00,ERP,BATCH_20260101_001
+129,34,,Ethan,Turner,Warehouse Manager,ethan.turner.129@maplemain-sc.example.com,2008-07-11,,Active,I,2026-01-01T00:02:08+00:00,ERP,BATCH_20260101_001
+130,34,129,Samuel,Brooks,Picker,samuel.brooks.130@maplemain-sc.example.com,2019-11-01,,Active,I,2026-01-01T00:02:09+00:00,ERP,BATCH_20260101_001
+131,34,129,Isabella,Clark,Picker,isabella.clark.131@maplemain-sc.example.com,2019-06-19,,Active,I,2026-01-01T00:02:10+00:00,ERP,BATCH_20260101_001
+132,34,129,Noah,Chen,Inventory Clerk,noah.chen.132@maplemain-sc.example.com,2024-02-06,,Active,I,2026-01-01T00:02:11+00:00,ERP,BATCH_20260101_001
+133,34,129,James,Lewis,Picker,james.lewis.133@maplemain-sc.example.com,2016-06-15,,Active,I,2026-01-01T00:02:12+00:00,ERP,BATCH_20260101_001
+134,35,,Sophia,Chen,Warehouse Manager,sophia.chen.134@maplemain-sc.example.com,2010-11-04,,Active,I,2026-01-01T00:02:13+00:00,ERP,BATCH_20260101_001
+135,35,134,Samuel,Clark,Inventory Clerk,samuel.clark.135@maplemain-sc.example.com,2023-09-08,,Active,I,2026-01-01T00:02:14+00:00,ERP,BATCH_20260101_001
+136,35,134,Ella,Hughes,Inventory Clerk,ella.hughes.136@maplemain-sc.example.com,2021-08-11,,Active,I,2026-01-01T00:02:15+00:00,ERP,BATCH_20260101_001
+137,35,134,Daniel,Chen,Receiving Clerk,daniel.chen.137@maplemain-sc.example.com,2016-04-22,2024-05-15,Terminated,I,2026-01-01T00:02:16+00:00,ERP,BATCH_20260101_001
+138,35,134,Sophia,Ahmed,Inventory Clerk,sophia.ahmed.138@maplemain-sc.example.com,2014-03-08,,Active,I,2026-01-01T00:02:17+00:00,ERP,BATCH_20260101_001
+139,36,,James,Walker,Warehouse Manager,james.walker.139@maplemain-sc.example.com,2011-04-30,,Active,I,2026-01-01T00:02:18+00:00,ERP,BATCH_20260101_001
+140,36,139,Avery,Bennett,Picker,avery.bennett.140@maplemain-sc.example.com,2016-03-31,,Active,I,2026-01-01T00:02:19+00:00,ERP,BATCH_20260101_001
+141,36,139,Isabella,Rivera,Picker,isabella.rivera.141@maplemain-sc.example.com,2014-05-15,2024-05-05,Terminated,I,2026-01-01T00:02:20+00:00,ERP,BATCH_20260101_001
+142,36,139,Amelia,Hughes,Picker,amelia.hughes.142@maplemain-sc.example.com,2012-03-31,,Active,I,2026-01-01T00:02:21+00:00,ERP,BATCH_20260101_001
+143,36,139,Benjamin,Garcia,Forklift Operator,benjamin.garcia.143@maplemain-sc.example.com,2023-05-15,,Active,I,2026-01-01T00:02:22+00:00,ERP,BATCH_20260101_001
+144,37,,Leo,Chen,Warehouse Manager,leo.chen.144@maplemain-sc.example.com,2012-08-26,,Active,I,2026-01-01T00:02:23+00:00,ERP,BATCH_20260101_001
+145,37,144,Harper,Morgan,Receiving Clerk,harper.morgan.145@maplemain-sc.example.com,2021-09-04,,Active,I,2026-01-01T00:02:24+00:00,ERP,BATCH_20260101_001
+146,37,144,Scarlett,Parker,Shift Supervisor,scarlett.parker.146@maplemain-sc.example.com,2017-10-03,,OnLeave,I,2026-01-01T00:02:25+00:00,ERP,BATCH_20260101_001
+147,38,,Harper,Wilson,Warehouse Manager,harper.wilson.147@maplemain-sc.example.com,2017-02-20,,Active,I,2026-01-01T00:02:26+00:00,ERP,BATCH_20260101_001
+148,38,147,Chloe,Morgan,Picker,chloe.morgan.148@maplemain-sc.example.com,2021-11-03,,OnLeave,I,2026-01-01T00:02:27+00:00,ERP,BATCH_20260101_001
+149,38,147,Henry,Bennett,Picker,henry.bennett.149@maplemain-sc.example.com,2021-01-26,,Active,I,2026-01-01T00:02:28+00:00,ERP,BATCH_20260101_001
+150,38,147,Amelia,Rivera,Shift Supervisor,amelia.rivera.150@maplemain-sc.example.com,2014-12-12,,Active,I,2026-01-01T00:02:29+00:00,ERP,BATCH_20260101_001
+151,39,,Chloe,Reed,Warehouse Manager,chloe.reed.151@maplemain-sc.example.com,2018-09-02,,Active,I,2026-01-01T00:02:30+00:00,ERP,BATCH_20260101_001
+152,39,151,Joseph,Turner,Picker,joseph.turner.152@maplemain-sc.example.com,2024-03-29,2024-10-15,Terminated,I,2026-01-01T00:02:31+00:00,ERP,BATCH_20260101_001
+153,39,151,Leo,Garcia,Picker,leo.garcia.153@maplemain-sc.example.com,2017-05-31,,Active,I,2026-01-01T00:02:32+00:00,ERP,BATCH_20260101_001
+154,39,151,Amelia,Davis,Picker,amelia.davis.154@maplemain-sc.example.com,2015-09-30,,Active,I,2026-01-01T00:02:33+00:00,ERP,BATCH_20260101_001
+155,40,,Mia,Hughes,Warehouse Manager,mia.hughes.155@maplemain-sc.example.com,2018-06-10,,Active,I,2026-01-01T00:02:34+00:00,ERP,BATCH_20260101_001
+156,40,155,Grace,Robinson,Inventory Clerk,grace.robinson.156@maplemain-sc.example.com,2015-09-20,,Active,I,2026-01-01T00:02:35+00:00,ERP,BATCH_20260101_001
+157,40,155,David,Nguyen,Forklift Operator,david.nguyen.157@maplemain-sc.example.com,2013-03-20,,Active,I,2026-01-01T00:02:36+00:00,ERP,BATCH_20260101_001
+158,40,155,David,Carter,Forklift Operator,david.carter.158@maplemain-sc.example.com,2012-11-23,,Active,I,2026-01-01T00:02:37+00:00,ERP,BATCH_20260101_001
+159,41,,Isabella,Nguyen,Warehouse Manager,isabella.nguyen.159@maplemain-sc.example.com,2018-06-21,,Active,I,2026-01-01T00:02:38+00:00,ERP,BATCH_20260101_001
+160,41,159,Benjamin,Ahmed,Forklift Operator,benjamin.ahmed.160@maplemain-sc.example.com,2016-08-17,,Active,I,2026-01-01T00:02:39+00:00,ERP,BATCH_20260101_001
+161,41,159,Chloe,Carter,Receiving Clerk,chloe.carter.161@maplemain-sc.example.com,2012-03-03,,Active,I,2026-01-01T00:02:40+00:00,ERP,BATCH_20260101_001
+162,41,159,Avery,Wilson,Picker,avery.wilson.162@maplemain-sc.example.com,2019-01-20,,Active,I,2026-01-01T00:02:41+00:00,ERP,BATCH_20260101_001
+163,42,,Liam,Wilson,Warehouse Manager,liam.wilson.163@maplemain-sc.example.com,2008-04-02,,Active,I,2026-01-01T00:02:42+00:00,ERP,BATCH_20260101_001
+164,42,163,Lucas,Clark,Shift Supervisor,lucas.clark.164@maplemain-sc.example.com,2017-06-08,,OnLeave,I,2026-01-01T00:02:43+00:00,ERP,BATCH_20260101_001
+165,42,163,Chloe,Turner,Inventory Clerk,chloe.turner.165@maplemain-sc.example.com,2022-05-01,,Active,I,2026-01-01T00:02:44+00:00,ERP,BATCH_20260101_001
+166,42,163,Ethan,Ahmed,Picker,ethan.ahmed.166@maplemain-sc.example.com,2012-09-14,,Active,I,2026-01-01T00:02:45+00:00,ERP,BATCH_20260101_001
+167,42,163,Harper,Parker,Inventory Clerk,harper.parker.167@maplemain-sc.example.com,2013-05-28,,Active,I,2026-01-01T00:02:46+00:00,ERP,BATCH_20260101_001
+168,43,,Liam,Robinson,Warehouse Manager,liam.robinson.168@maplemain-sc.example.com,2013-05-09,,Active,I,2026-01-01T00:02:47+00:00,ERP,BATCH_20260101_001
+169,43,168,Ethan,Reed,Forklift Operator,ethan.reed.169@maplemain-sc.example.com,2016-05-03,,Active,I,2026-01-01T00:02:48+00:00,ERP,BATCH_20260101_001
+170,43,168,Ethan,Patel,Picker,ethan.patel.170@maplemain-sc.example.com,2017-06-13,,Active,I,2026-01-01T00:02:49+00:00,ERP,BATCH_20260101_001
+171,43,168,Elijah,Martinez,Picker,elijah.martinez.171@maplemain-sc.example.com,2022-07-05,,Active,I,2026-01-01T00:02:50+00:00,ERP,BATCH_20260101_001
+172,44,,Scarlett,Ahmed,Warehouse Manager,scarlett.ahmed.172@maplemain-sc.example.com,2013-10-15,,Active,I,2026-01-01T00:02:51+00:00,ERP,BATCH_20260101_001
+173,44,172,Avery,Garcia,Inventory Clerk,avery.garcia.173@maplemain-sc.example.com,2021-05-02,,Active,I,2026-01-01T00:02:52+00:00,ERP,BATCH_20260101_001
+174,44,172,David,Nguyen,Forklift Operator,david.nguyen.174@maplemain-sc.example.com,2023-12-16,,Active,I,2026-01-01T00:02:53+00:00,ERP,BATCH_20260101_001
+175,44,172,Sofia,Carter,Receiving Clerk,sofia.carter.175@maplemain-sc.example.com,2017-08-05,,Active,I,2026-01-01T00:02:54+00:00,ERP,BATCH_20260101_001
+176,44,172,David,Patel,Forklift Operator,david.patel.176@maplemain-sc.example.com,2020-01-09,,Active,I,2026-01-01T00:02:55+00:00,ERP,BATCH_20260101_001
+177,45,,Sophia,Turner,Warehouse Manager,sophia.turner.177@maplemain-sc.example.com,2010-08-16,,Active,I,2026-01-01T00:02:56+00:00,ERP,BATCH_20260101_001
+178,45,177,James,Reed,Forklift Operator,james.reed.178@maplemain-sc.example.com,2012-11-05,,Active,I,2026-01-01T00:02:57+00:00,ERP,BATCH_20260101_001
+179,45,177,David,Patel,Picker,david.patel.179@maplemain-sc.example.com,2017-02-01,,Active,I,2026-01-01T00:02:58+00:00,ERP,BATCH_20260101_001
+180,45,177,Daniel,Ahmed,Inventory Clerk,daniel.ahmed.180@maplemain-sc.example.com,2015-04-12,,Active,I,2026-01-01T00:02:59+00:00,ERP,BATCH_20260101_001
+181,46,,Avery,Rivera,Warehouse Manager,avery.rivera.181@maplemain-sc.example.com,2016-03-22,,Active,I,2026-01-01T00:03:00+00:00,ERP,BATCH_20260101_001
+182,46,181,Sophia,Turner,Receiving Clerk,sophia.turner.182@maplemain-sc.example.com,2014-07-30,,Active,I,2026-01-01T00:03:01+00:00,ERP,BATCH_20260101_001
+183,46,181,Evelyn,Ahmed,Inventory Clerk,evelyn.ahmed.183@maplemain-sc.example.com,2019-12-24,,Active,I,2026-01-01T00:03:02+00:00,ERP,BATCH_20260101_001
+184,47,,Daniel,Shah,Warehouse Manager,daniel.shah.184@maplemain-sc.example.com,2014-12-22,,Active,I,2026-01-01T00:03:03+00:00,ERP,BATCH_20260101_001
+185,47,184,Leo,Davis,Inventory Clerk,leo.davis.185@maplemain-sc.example.com,2015-12-04,,Active,I,2026-01-01T00:03:04+00:00,ERP,BATCH_20260101_001
+186,47,184,Elijah,Walker,Picker,elijah.walker.186@maplemain-sc.example.com,2020-09-04,,Active,I,2026-01-01T00:03:05+00:00,ERP,BATCH_20260101_001
+187,47,184,Charlotte,Robinson,Shift Supervisor,charlotte.robinson.187@maplemain-sc.example.com,2014-05-11,,Active,I,2026-01-01T00:03:06+00:00,ERP,BATCH_20260101_001
+188,48,,Harper,Patel,Warehouse Manager,harper.patel.188@maplemain-sc.example.com,2015-03-06,,Active,I,2026-01-01T00:03:07+00:00,ERP,BATCH_20260101_001
+189,48,188,Evelyn,Garcia,Forklift Operator,evelyn.garcia.189@maplemain-sc.example.com,2020-11-01,,Active,I,2026-01-01T00:03:08+00:00,ERP,BATCH_20260101_001
+190,48,188,Liam,Bennett,Forklift Operator,liam.bennett.190@maplemain-sc.example.com,2021-04-08,2024-11-25,Terminated,I,2026-01-01T00:03:09+00:00,ERP,BATCH_20260101_001
+191,49,,Evelyn,Bennett,Warehouse Manager,evelyn.bennett.191@maplemain-sc.example.com,2008-03-24,,Active,I,2026-01-01T00:03:10+00:00,ERP,BATCH_20260101_001
+192,49,191,Harper,Chen,Inventory Clerk,harper.chen.192@maplemain-sc.example.com,2024-09-27,,Active,I,2026-01-01T00:03:11+00:00,ERP,BATCH_20260101_001
+193,49,191,Chloe,Morgan,Inventory Clerk,chloe.morgan.193@maplemain-sc.example.com,2013-07-21,,Active,I,2026-01-01T00:03:12+00:00,ERP,BATCH_20260101_001
+194,49,191,Emma,Walker,Forklift Operator,emma.walker.194@maplemain-sc.example.com,2014-10-17,,Active,I,2026-01-01T00:03:13+00:00,ERP,BATCH_20260101_001
+195,49,191,Noah,Hughes,Picker,noah.hughes.195@maplemain-sc.example.com,2020-05-29,2024-12-31,Terminated,I,2026-01-01T00:03:14+00:00,ERP,BATCH_20260101_001
+196,50,,Lucas,Foster,Warehouse Manager,lucas.foster.196@maplemain-sc.example.com,2016-09-22,,Active,I,2026-01-01T00:03:15+00:00,ERP,BATCH_20260101_001
+197,50,196,Ethan,Lewis,Forklift Operator,ethan.lewis.197@maplemain-sc.example.com,2021-10-09,,Active,I,2026-01-01T00:03:16+00:00,ERP,BATCH_20260101_001
+198,50,196,Charlotte,Singh,Picker,charlotte.singh.198@maplemain-sc.example.com,2013-12-21,,Active,I,2026-01-01T00:03:17+00:00,ERP,BATCH_20260101_001
+199,50,196,Grace,Davis,Inventory Clerk,grace.davis.199@maplemain-sc.example.com,2021-07-05,,Active,I,2026-01-01T00:03:18+00:00,ERP,BATCH_20260101_001

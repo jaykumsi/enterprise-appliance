@@ -36,6 +36,14 @@ from company_paths import FOLDERS             # noqa: E402
 import domain_guides                          # noqa: E402  (writes domains/<company>/domain-and-architecture.md)
 
 LINKS = json.loads((WB / 'pages' / 'links.json').read_text(encoding='utf-8'))
+
+
+def full_tables(slug):
+    """[(table name, from the SQL course?)] of the company's full source system (sql/full/model.json)."""
+    f = DOMAINS / FOLDERS[slug] / 'sql' / 'full' / 'model.json'
+    if not f.is_file():
+        return [(t['name'], True) for t in MODELS[slug]['tables']]
+    return [(t['name'], not t['extension']) for t in json.loads(f.read_text(encoding='utf-8'))['tables']]
 e = html.escape
 
 GRADS = ['#8b7bff,#5b46f5', '#4fd1ff,#0891b2', '#ff6fb5,#db2777', '#a78bfa,#7c3aed', '#34d399,#059669', '#fbbf24,#f97316']
@@ -308,8 +316,12 @@ def domain_section(guide, industry=''):
 
 def root_card(slug):
     c = cfg(slug)
-    tables = [t['name'] for t in MODELS[slug]['tables']]
-    chips = ''.join(f'<span class="chip">{t}</span>' for t in tables)
+    full = full_tables(slug)
+    tables = [t for t, _ in full]
+    course = [t for t, core in full if core]
+    chips = ''.join(f'<span class="chip">{t}</span>' for t in course)
+    if len(tables) > len(course):
+        chips += f'<span class="chip" title="{e(", ".join(t for t in tables if t not in course))}">+{len(tables) - len(course)} more</span>'
     label = 'Maple &amp; Main group' if slug.startswith('retail') else e(c['industry'])
     search = ' '.join([c['company'], c['industry'], slug, FOLDERS[slug], c['tagline']] + tables).lower()
     home = f'domains/{FOLDERS[slug]}/'
@@ -343,7 +355,7 @@ def build_root():
       <p>Every company has its own home page, Assignments and Control Tower, all built on the same realistic tables. Pick a company to start.</p>
       <div class="stats">
         <div class="stat"><strong>9</strong><span>companies</span></div>
-        <div class="stat"><strong>{sum(len(MODELS[s]["tables"]) for s in hub.ORDER)}</strong><span>tables in total</span></div>
+        <div class="stat"><strong>{sum(len(full_tables(s)) for s in hub.ORDER)}</strong><span>tables in total</span></div>
         <div class="stat"><strong>5,940</strong><span>levelled SQL questions per company</span></div>
         <div class="stat"><strong>490</strong><span>online workbook questions per company</span></div>
       </div>
@@ -406,7 +418,7 @@ def company_pages(slug):
     d = DOMAINS / folder
     q = d / 'sql' / 'questions'
     m = MODELS[slug]
-    tables = [t['name'] for t in m['tables']]
+    tables = [t for t, _ in full_tables(slug)]
     style = f' style="--dc:{c["color"]};--dl:{c["light"]}"'
     sub_brand = f'<a class="sub-brand" href="index.html">{e(c["short"])}<sup>{e(c["industry"].lower())}</sup></a>'
     py = python_topics(slug)
@@ -469,7 +481,12 @@ def company_pages(slug):
               if py else ""}
           {item("control-tower.html", "i-bars", GRADS[2], "Control Tower", "Operational overview (coming soon)")}
           {item(f"../../docs.html?f=domains/{folder}/sql/questions/DOMAIN_GUIDE.md", "i-db", GRADS[1], "Table definitions", "Columns, keys and sample rows")}
-          {item(f"../../docs.html?f=domains/{folder}/sql/questions/PRACTICE_DATA.md", "i-layers", GRADS[4], "Large practice dataset", "Realistic volumes for practice")}
+          {item(f"../../docs.html?f=domains/{folder}/sql/questions/PRACTICE_DATA.md", "i-layers", GRADS[4], "Large practice dataset", "Realistic volumes for practice")}{
+              chr(10) + "          " + item(f"../../docs.html?f=domains/{folder}/lakehouse/README.md", "i-db", GRADS[3], "Full source system",
+                                          f"All {len(tables)} tables: data dictionary, CSV, JSON, Parquet and SQL scripts")
+              + chr(10) + "          " + item(f"../../docs.html?f=domains/{folder}/lakehouse/PROJECT.md", "i-layers", GRADS[0], "Lakehouse project",
+                                               "Bronze, silver and gold on Databricks SQL")
+              if (d / "lakehouse" / "README.md").is_file() else ""}
         </ul>
       </div>
     </div>

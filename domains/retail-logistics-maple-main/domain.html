@@ -73,7 +73,7 @@
   </section>
   <script type="text/markdown" id="dg-md"># Maple & Main Distribution: domain, architecture and data flow
 
-[Maple & Main Distribution home](index.html) · [Table definitions](sql/questions/DOMAIN_GUIDE.md) · [AWS Control Tower](control-tower.html)
+[Maple & Main Distribution home](index.html) · [Table definitions](sql/questions/DOMAIN_GUIDE.md) · [Full data dictionary](lakehouse/README.md) · [Lakehouse project](lakehouse/PROJECT.md) · [AWS Control Tower](control-tower.html)
 
 This guide is the story behind the Maple & Main Distribution data. Read it once from top to bottom, then do the hands-on checklist at the end. After that you should be able to answer the interview request *"Walk me through a project you worked on"* with confidence: the business, the data model, the architecture, how data moves from source to target, and how the reports are produced.
 
@@ -145,17 +145,32 @@ Interviewers in this industry use these words. Our tables use some of them direc
 
 ## 3. The data model
 
-The source is a normalised **OLTP** (transaction processing) database: 5 tables in the `retail_logistics` schema of SQL Server.
+The source is a normalised **OLTP** (transaction processing) database: 16 tables in the `retail_logistics` schema of SQL Server, 4,226 rows in the sample data. This is the whole source system, the way a real retail logistics company has it. The SQL course questions use 5 of these tables (marked ★ below: `Customers`, `Carriers`, `Shipments`, `ShipmentPackages`, `TrackingEvents`); the other 11 are the systems around them (people, reference data, details, history). Every target (S3, RDS, DynamoDB, DocumentDB, the streams) gets all 16.
+
+The scripts: [`sql/full/schema_solution.sql`](sql/full/schema_solution.sql) creates every table and [`sql/full/data_setup.sql`](sql/full/data_setup.sql) loads the rows, in SQL Server. The same data as CSV, JSON and Parquet, with a column dictionary and a Databricks project, is in the [lakehouse folder](lakehouse/README.md).
 
 ```text
-Customers         1 ──< many  Shipments         via CustomerID
-Shipments         1 ──< many  Shipments         via ParentShipmentID   (self-reference: links to an earlier row)
-Carriers          1 ──< many  Shipments         via CarrierID
-Shipments         1 ──< many  ShipmentPackages  via ShipmentID
-ShipmentPackages  1 ──< many  TrackingEvents    via PackageID
+Customers              1 ──< many  Shipments              via CustomerID
+Shipments              1 ──< many  Shipments              via ParentShipmentID   (self-reference: links to an earlier row)
+Carriers               1 ──< many  Shipments              via CarrierID
+Shipments              1 ──< many  ShipmentPackages       via ShipmentID
+ShipmentPackages       1 ──< many  TrackingEvents         via PackageID
+Customers              1 ──< many  CustomerAddresses      via CustomerID
+Shipments              1 ──── 1    ShipmentDestinations   via ShipmentID
+Hubs                   1 ──< many  ShipmentDestinations   via OriginHubID
+CustomerAddresses      1 ──< many  ShipmentDestinations   via DeliveryAddressID
+Carriers               1 ──< many  Vehicles               via CarrierID
+Carriers               1 ──< many  Drivers                via CarrierID
+ShipmentPackages       1 ──< many  DeliveryAttempts       via PackageID
+Drivers                1 ──< many  DeliveryAttempts       via DriverID
+Carriers               1 ──< many  CarrierRates           via CarrierID
+Carriers               1 ──< many  CarrierInvoices        via CarrierID
+ShipmentPackages       1 ──< many  PackageClaims          via PackageID
+Shipments              1 ──< many  DeliveryRatings        via ShipmentID
+Shipments              1 ──< many  ShipmentStatusHistory  via ShipmentID
 ```
 
-Read each line as "one parent row has many child rows". Every foreign key uses NO ACTION: a parent can't be deleted while children point to it.
+Read each line as "one parent row has many child rows" (`1 ──── 1`: exactly one, a detail table that shares the parent's key). Every foreign key uses NO ACTION: a parent can't be deleted while children point to it.
 
 ### The tables and their grain
 
@@ -163,15 +178,26 @@ Read each line as "one parent row has many child rows". Every foreign key uses N
 
 | Table | Kind | Grain (one row is…) | Keys | Rules (CHECK) |
 |---|---|---|---|---|
-| `Customers` | Master | one customer | PK `CustomerID`; unique `CustomerCode` | — |
-| `Carriers` | Master | one carrier service | PK `CarrierID`; unique `CarrierCode` | — |
-| `Shipments` | Transaction | one shipment for one customer with one carrier | PK `ShipmentID`; unique `ShipmentReference` | `ShipmentCategory IN ('A','B','C')`<br>`Status IN ('Open','Closed','Pending')`<br>`FreightCharge >= 0`<br>`DeclaredPackages > 0`<br>`ParentShipmentID IS NULL OR ParentShipmentID <> ShipmentID` |
-| `ShipmentPackages` | Transaction | one physical package | PK `PackageID`; unique `TrackingNumber` | `WeightKg > 0` |
-| `TrackingEvents` | Transaction | one scan of one package | PK `TrackingEventID`; unique `ScanReference` | `EventStatus IN ('PickedUp','InTransit','Delivered')` |
+| `Customers` ★ | Master | one customer | PK `CustomerID`; unique `CustomerCode` | — |
+| `Carriers` ★ | Master | one carrier service | PK `CarrierID`; unique `CarrierCode` | — |
+| `Shipments` ★ | Transaction | one shipment for one customer with one carrier | PK `ShipmentID`; unique `ShipmentReference` | `ShipmentCategory IN ('A','B','C')`<br>`Status IN ('Open','Closed','Pending')`<br>`FreightCharge >= 0`<br>`DeclaredPackages > 0`<br>`ParentShipmentID IS NULL OR ParentShipmentID <> ShipmentID` |
+| `ShipmentPackages` ★ | Transaction | one physical package | PK `PackageID`; unique `TrackingNumber` | `WeightKg > 0` |
+| `TrackingEvents` ★ | Transaction | one scan of one package | PK `TrackingEventID`; unique `ScanReference` | `EventStatus IN ('PickedUp','InTransit','Delivered')` |
+| `Hubs` | Master | Pickup stations and sorting hubs. hub_name matches tracking_events.location_name (except "Recipient address"), so scans join to hubs by name. | PK `HubID`; unique `HubName`, `HubCode` | `HubType IN ('Pickup','Sort')` |
+| `CustomerAddresses` | Master | Postal addresses. Each customer has exactly one primary address (Delivery); about 30% also have a Billing address. | PK `AddressID`; unique `CustomerID, AddressType` | — |
+| `ShipmentDestinations` | Transaction | Route of each shipment (1:1): origin = the pickup station of its first scan; destination = the customer's Delivery address. | PK `ShipmentID` | — |
+| `Vehicles` | Master | Carrier vehicles: a van, a box truck and a tractor-trailer per carrier. | PK `VehicleID`; unique `FleetNumber` | `CapacityKg > 0` |
+| `Drivers` | Master | Carrier drivers. | PK `DriverID` | — |
+| `DeliveryAttempts` | Transaction | Doorstep attempts for delivered packages, by a driver of the shipment's carrier. The Delivered attempt time equals the first Delivered scan; about 12% had a failed attempt the day before. | PK `AttemptID`; unique `PackageID, AttemptAt` | `AttemptOutcome IN ('Delivered','CustomerAbsent','NoAccess')` |
+| `CarrierRates` | Transaction | Carrier rate card for 2024 by weight band (from inclusive, to exclusive). Rated cost of a package = base_charge + per_kg_charge × weight_kg. | PK `RateID`; unique `CarrierID, WeightFromKg` | `WeightToKg > WeightFromKg`<br>`BaseCharge >= 0`<br>`PerKgCharge >= 0` |
+| `CarrierInvoices` | Transaction | Monthly carrier bills. shipment_count and invoice_amount = count and sum of freight_charge of the carrier's Closed shipments by ship_date month. | PK `CarrierInvoiceID`; unique `CarrierID, InvoiceMonth`, `InvoiceNumber` | `ShipmentCount > 0`<br>`InvoiceAmount >= 0` |
+| `PackageClaims` | Transaction | Customer claims. Lost claims are only on packages with no Delivered scan; Late claims only on packages delivered after promised_date. | PK `ClaimID`; unique `PackageID` | `ClaimType IN ('Late','Damaged','Lost')`<br>`ClaimStatus IN ('Approved','Rejected','Open')`<br>`ClaimAmount > 0` |
+| `DeliveryRatings` | Transaction | Customer ratings left after delivery (about a third of delivered shipments). | PK `RatingID`; unique `ShipmentID` | `Rating BETWEEN 1 AND 5` |
+| `ShipmentStatusHistory` | Transaction | Workflow history of shipments: Pending → Open → Closed. The latest row per shipment matches its current status. Open starts at the first InTransit scan; Closed at the last Delivered scan. | PK `StatusHistoryID`; unique `ShipmentID, ToStatus` | `ToStatus IN ('Pending','Open','Closed')`<br>`FromStatus IS NULL OR FromStatus IN ('Pending','Open')` |
 
-- **Master tables** (`Customers`, `Carriers`) have no dates and change slowly. In a warehouse they become **dimensions**.
-- **Transaction tables** (`Shipments`, `ShipmentPackages`, `TrackingEvents`) have dates and grow every day. In a warehouse they become **facts**. `Shipments` is the main business event.
-- **Load order** is parents first: `Customers` → `Carriers` → `Shipments` → `ShipmentPackages` → `TrackingEvents`. Deletes go the other way, children first. You will see this rule again in every flow below.
+- **Master tables** (`Customers`, `Carriers`, `Hubs`, `CustomerAddresses`, `Vehicles`, `Drivers`) change slowly. Most have no dates; the ones that do are reference data whose dates describe the thing itself (a hire date, an opening date, a validity window) or one-to-one detail tables of a master row (`1 ──── 1` above). In a warehouse they become **dimensions**.
+- **Transaction tables** (`Shipments`, `ShipmentPackages`, `TrackingEvents`, `ShipmentDestinations`, `DeliveryAttempts`, `CarrierRates`, `CarrierInvoices`, `PackageClaims`, `DeliveryRatings`, `ShipmentStatusHistory`) have dates and grow every day. In a warehouse they become **facts**. `Shipments` is the main business event.
+- **Load order** is parents first: `Customers` → `Carriers` → `Shipments` → `ShipmentPackages` → `TrackingEvents` → `Hubs` → `CustomerAddresses` → `ShipmentDestinations` → `Vehicles` → `Drivers` → `DeliveryAttempts` → `CarrierRates` → `CarrierInvoices` → `PackageClaims` → `DeliveryRatings` → `ShipmentStatusHistory`. Deletes go the other way, children first. You will see this rule again in every flow below.
 - **Codes in the practice data:** `ShipmentCategory` A = standard, B = express, C = freight. Closed = delivered, Open = in transit, Pending = picked up, awaiting linehaul. Declared packages match the package rows.
 - **Three levels:** shipment → packages → scans. Freight is on the shipment; weight is on the package; status is on the scan. Each measure must be summed at its own grain.
 - **`TrackingEvents` is append-only history.** The current status is the **latest** scan per package (`ROW_NUMBER()`), not a count of scans. Counting scans as packages is a classic mistake.
@@ -192,7 +218,7 @@ The source scripts are SQL Server. The AWS platform runs Postgres, so AWS Contro
 | `RecordedAt datetimeoffset(3)` | `recorded_at timestamptz(3)` |
 | `Status ... DEFAULT ('Open')` | `status ... DEFAULT 'Open'` |
 
-Download the generated script from the RDS card (**Download DDL script**) and compare it with `sql/schema_solution.sql`.
+Download the generated script from the RDS card (**Download DDL script**) and compare it with `sql/full/schema_solution.sql`.
 
 ---
 
@@ -207,7 +233,7 @@ Download the generated script from the RDS card (**Download DDL script**) and co
                        ┌─ Batch ───────────────────┐
  Source database       │ initial load + daily      │      ┌─ S3 data lake ───────────────────┐
  (OLTP, SQL Server),   │ delta batches as files    ├────► │ landing → raw → curated →        │ ───► Athena / Spark /
- 5 tables in schema    │ CSV · Parquet · JSON ·    │      │ analytics                        │      DuckDB SQL,
+ 16 tables in schema   │ CSV · Parquet · JSON ·    │      │ analytics                        │      DuckDB SQL,
   retail_logistics     │ XML · zipped CSV          │      └──────┬───────────────────────────┘      dashboards
         │              └───────────────────────────┘             │ COPY (load from S3)
         │                                                        ▼
@@ -255,7 +281,7 @@ Each target is chosen for its **access pattern**:
 
 | Question | Best target |
 |---|---|
-| "Totals by month and region, joined across 5 tables" | RDS Postgres (SQL, joins) or the S3 analytics zone (Athena) |
+| "Totals by month and region, joined across 16 tables" | RDS Postgres (SQL, joins) or the S3 analytics zone (Athena) |
 | "Show shipment 1042 to the app in 5 ms" | DynamoDB (key lookup) |
 | "Store the whole shipment with its child rows nested inside, as one JSON document" | DocumentDB |
 
@@ -274,10 +300,21 @@ There are six flows. Learn them in this order.
                        ├── shipments/part-00000.csv   (… part-00099 for Large)
                        ├── shipment_packages/part-00000.csv
                        ├── tracking_events/part-00000.csv
+                       ├── hubs/part-00000.csv
+                       ├── customer_addresses/part-00000.csv
+                       ├── shipment_destinations/part-00000.csv
+                       ├── vehicles/part-00000.csv
+                       ├── drivers/part-00000.csv
+                       ├── delivery_attempts/part-00000.csv
+                       ├── carrier_rates/part-00000.csv
+                       ├── carrier_invoices/part-00000.csv
+                       ├── package_claims/part-00000.csv
+                       ├── delivery_ratings/part-00000.csv
+                       ├── shipment_status_history/part-00000.csv
                        └── _manifest.json   ← every file: table, row count, size
                                         │
                                         ▼  COPY, parent tables first
-                  RDS retail_logistics_maple_main: customers → carriers → shipments → shipment_packages → tracking_events
+                  RDS retail_logistics_maple_main: customers → carriers → shipments → shipment_packages → tracking_events → hubs → customer_addresses → shipment_destinations → vehicles → drivers → delivery_attempts → carrier_rates → carrier_invoices → package_claims → delivery_ratings → shipment_status_history
 ```
 
 1. **Extract:** every row of every table is written to the landing zone as part files, in the format you choose (CSV, Parquet, JSON Lines, XML or zipped CSV). Path: `<format>/<size>/initial/<table>/part-NNNNN.<ext>`.
@@ -343,7 +380,7 @@ Where each event goes, and how order is kept **per row**:
 
 | Destination | Name | Ordering key | Notes |
 |---|---|---|---|
-| Kafka (MSK) | topic `retail-logistics-maple-main.retail_logistics.tracking_events` (one per table) | message key = primary key `{"tracking_event_id":40877}` → same partition | Master tables (`customers`, `carriers`) are **compacted** topics (latest value per key); a delete is followed by a **tombstone** (null value). Transaction topics keep 7 days. |
+| Kafka (MSK) | topic `retail-logistics-maple-main.retail_logistics.tracking_events` (one per table) | message key = primary key `{"tracking_event_id":40877}` → same partition | Master tables (`customers`, `carriers`, `hubs`, `customer_addresses`, `vehicles`, `drivers`) are **compacted** topics (latest value per key); a delete is followed by a **tombstone** (null value). Transaction topics keep 7 days. |
 | SQS FIFO | `retail-logistics-maple-main-changes.fifo` | `MessageGroupId = tracking_events:40877` | Each message processed by one worker, then deleted. 3 failures → dead-letter queue. |
 | SQS Standard | `retail-logistics-maple-main-changes` | none (best effort) | At-least-once, may arrive out of order: sort by `seq`. |
 | Kinesis | `retail-logistics-maple-main-changes` (one stream, 2 shards) | partition key `tracking_events:40877` → same shard | Plain log, no compaction. Consumers keep checkpoints (KCL: in DynamoDB). |
@@ -543,7 +580,7 @@ These are the points that separate a junior answer from a senior one.
 ### The 2-minute deep dive (whiteboard order)
 
 1. **Business:** what Maple & Main Distribution does; the flow of the business; who reads the reports.
-2. **Model:** draw the 5 tables; say the grain of `Shipments`; masters vs transactions.
+2. **Model:** draw the 16 tables; say the grain of `Shipments`; masters vs transactions.
 3. **Batch flow:** source → S3 landing (initial + deltas, manifest) → RDS (COPY, parent-first, one transaction per batch).
 4. **Streaming flow:** CDC events → Kafka / SQS / Kinesis → archive to S3 (`date=`/`hour=`).
 5. **Lake zones:** landing → raw → curated (dedupe, apply deltas) → analytics (star schema).
@@ -568,7 +605,7 @@ One row per one shipment for one customer with one carrier. ShipmentPackages is 
 Each delta file carries `change_type`, `change_ts` and `batch_id`. We apply a batch in one transaction: inserts parent-first, updates by primary key keeping the last one, deletes child-first. Batches are applied in order and recorded, so re-running is safe.
 
 **Q: Why load parents first and delete children first?**
-Because of foreign keys. `ShipmentPackages` needs its `Shipments` row to exist, and `Shipments` needs its master rows. Deleting in the other direction would leave orphans or be rejected.
+Because of foreign keys. `ShipmentPackages`, `ShipmentDestinations`, `DeliveryRatings`, `ShipmentStatusHistory` needs its `Shipments` row to exist, and `Shipments` needs its master rows. Deleting in the other direction would leave orphans or be rejected.
 
 **Q: What is CDC and why use it instead of daily files?**
 Change data capture publishes each insert, update and delete as an event, usually by reading the database log, so other systems get changes in seconds without querying the source. Files are still useful for history and reprocessing.
@@ -607,7 +644,7 @@ Add a schema registry (Avro/Protobuf) so producers can't break consumers; data-q
 
 | Fact | Value |
 |---|---|
-| Source tables | 5 (2 master, 3 transaction) |
+| Source tables | 16 (6 master, 10 transaction) |
 | Main event table | `Shipments` (key `ShipmentID`) |
 | Load sizes (S3 / DocumentDB) | Small ≈ 200, Medium ≈ 100,000, Large ≈ 1,000,000 records |
 | Delta mix | ~70% inserts, ~20% updates, ~10% deletes |
@@ -622,7 +659,7 @@ Add a schema registry (Avro/Protobuf) so producers can't break consumers; data-q
 
 Do these once on the **AWS Control Tower** tab (Docker setup: [`enterprise-appliance-docker/README.md`](https://github.com/jaykumsi/enterprise-appliance/blob/main/enterprise-appliance-docker/README.md)). Then you can say *"I did this"* and describe what you saw.
 
-- [ ] **RDS:** Create data model; download the DDL and compare it with `sql/schema_solution.sql`.
+- [ ] **RDS:** Create data model; download the DDL and compare it with `sql/full/schema_solution.sql`.
 - [ ] **S3:** Create the landing-zone bucket; create a Small initial load in CSV and Parquet; open `_manifest.json`.
 - [ ] **S3:** Generate two delta batches; open a `shipments` delta file and find an INSERT, an UPDATE and a DELETE.
 - [ ] **RDS:** Load initial data from S3, then apply the delta batches; check the RDS **Report** tab.

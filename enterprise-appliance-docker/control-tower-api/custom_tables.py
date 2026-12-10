@@ -13,6 +13,7 @@ import random
 import re
 from decimal import Decimal
 
+import datasets
 from tsql import Column, ForeignKey, Table, snake
 
 # page type -> (T-SQL type, args, label)
@@ -100,12 +101,7 @@ def validate(defn, company_tables, existing):
 
 
 def _transactional(tables):
-    tx = set()
-    for t in tables:
-        if any(c.type in ("date", "datetime", "datetime2", "smalldatetime", "datetimeoffset") for c in t.columns) \
-                or any(p in tx for p in t.parents()):
-            tx.add(t.name)
-    return tx
+    return datasets.transactional(tables)   # the generator's own rule
 
 
 def kind(defn, company_tables):

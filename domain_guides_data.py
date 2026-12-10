@@ -129,7 +129,7 @@ GUIDES['banking'] = dict(
               ('PCI DSS / GLBA / SOX', 'Card-data security standard / US financial privacy law / financial-reporting controls.', 'Drives security and audit')],
     grain={'Branches': 'one branch', 'Customers': 'one customer', 'Accounts': 'one account of one customer at one branch',
            'Transactions': 'one money movement on one account', 'Loans': 'one loan of one customer'},
-    notes=['**Loans are a master table here.** They have no date column, so AWS Control Tower treats them like customers and branches: a compacted Kafka topic, and few new rows per batch. Transactions are the only table that grows quickly.',
+    notes=['**Loans are a master table here.** They have no date column, so AWS Control Tower treats them like customers and branches: a compacted Kafka topic, and few new rows per batch. Their payments, collateral and history (`LoanPayments`, `LoanCollateral`) are the transaction tables; `LoanTerms` holds the dates of each loan, one row per loan.',
            '**Two paths from customer to money:** customer → accounts → transactions, and customer → loans. Joining both in one query multiplies loan principal by the number of transactions (the classic fan-out). Aggregate each path separately, then join.',
            '**Reversals:** `ParentTransactionID` links a correction to the original transaction. A CHECK stops a transaction being its own parent.',
            '**`Reference` is messy on purpose** (spaces, mixed case): trim and standardise before matching.'],

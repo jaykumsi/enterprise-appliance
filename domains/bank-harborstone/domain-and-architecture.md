@@ -1,6 +1,6 @@
 # Harborstone Bank: domain, architecture and data flow
 
-[Harborstone home](index.html) · [Table definitions](sql/questions/DOMAIN_GUIDE.md) · [AWS Control Tower](control-tower.html)
+[Harborstone home](index.html) · [Table definitions](sql/questions/DOMAIN_GUIDE.md) · [Full data dictionary](lakehouse/README.md) · [Lakehouse project](lakehouse/PROJECT.md) · [AWS Control Tower](control-tower.html)
 
 This guide is the story behind the Harborstone data. Read it once from top to bottom, then do the hands-on checklist at the end. After that you should be able to answer the interview request *"Walk me through a project you worked on"* with confidence: the business, the data model, the architecture, how data moves from source to target, and how the reports are produced.
 
@@ -72,18 +72,38 @@ Interviewers in this industry use these words. Our tables use some of them direc
 
 ## 3. The data model
 
-The source is a normalised **OLTP** (transaction processing) database: 5 tables in the `banking` schema of SQL Server.
+The source is a normalised **OLTP** (transaction processing) database: 19 tables in the `banking` schema of SQL Server, 5,100 rows in the sample data. This is the whole source system, the way a real banking company has it. The SQL course questions use 5 of these tables (marked ★ below: `Branches`, `Customers`, `Accounts`, `Transactions`, `Loans`); the other 14 are the systems around them (people, reference data, details, history). Every target (S3, RDS, DynamoDB, DocumentDB, the streams) gets all 19.
+
+The scripts: [`sql/full/schema_solution.sql`](sql/full/schema_solution.sql) creates every table and [`sql/full/data_setup.sql`](sql/full/data_setup.sql) loads the rows, in SQL Server. The same data as CSV, JSON and Parquet, with a column dictionary and a Databricks project, is in the [lakehouse folder](lakehouse/README.md).
 
 ```text
-Customers     1 ──< many  Accounts      via CustomerID
-Branches      1 ──< many  Accounts      via BranchID
-Accounts      1 ──< many  Transactions  via AccountID
-Transactions  1 ──< many  Transactions  via ParentTransactionID   (self-reference: links to an earlier row)
-Customers     1 ──< many  Loans         via CustomerID
-Accounts      1 ──< many  Loans         via AccountID
+Customers                 1 ──< many  Accounts                  via CustomerID
+Branches                  1 ──< many  Accounts                  via BranchID
+Accounts                  1 ──< many  Transactions              via AccountID
+Transactions              1 ──< many  Transactions              via ParentTransactionID   (self-reference: links to an earlier row)
+Customers                 1 ──< many  Loans                     via CustomerID
+Accounts                  1 ──< many  Loans                     via AccountID
+Branches                  1 ──< many  Employees                 via BranchID
+Employees                 1 ──< many  Employees                 via ManagerEmployeeID   (self-reference: links to an earlier row)
+Customers                 1 ──── 1    CustomerProfiles          via CustomerID
+Customers                 1 ──< many  CustomerAddresses         via CustomerID
+Customers                 1 ──< many  CreditScores              via CustomerID
+Accounts                  1 ──── 1    AccountProfiles           via AccountID
+Products                  1 ──< many  AccountProfiles           via ProductID
+Accounts                  1 ──< many  AccountHolders            via AccountID
+Customers                 1 ──< many  AccountHolders            via CustomerID
+Accounts                  1 ──< many  Cards                     via AccountID
+Customers                 1 ──< many  Cards                     via CustomerID
+Cards                     1 ──< many  CardTransactions          via CardID
+Merchants                 1 ──< many  CardTransactions          via MerchantID
+Loans                     1 ──── 1    LoanTerms                 via LoanID
+Products                  1 ──< many  LoanTerms                 via ProductID
+Loans                     1 ──< many  LoanPayments              via LoanID
+Loans                     1 ──< many  LoanCollateral            via LoanID
+Transactions              1 ──< many  TransactionStatusHistory  via TransactionID
 ```
 
-Read each line as "one parent row has many child rows". Every foreign key uses NO ACTION: a parent can't be deleted while children point to it.
+Read each line as "one parent row has many child rows" (`1 ──── 1`: exactly one, a detail table that shares the parent's key). Every foreign key uses NO ACTION: a parent can't be deleted while children point to it.
 
 ### The tables and their grain
 
@@ -91,17 +111,31 @@ Read each line as "one parent row has many child rows". Every foreign key uses N
 
 | Table | Kind | Grain (one row is…) | Keys | Rules (CHECK) |
 |---|---|---|---|---|
-| `Branches` | Master | one branch | PK `BranchID`; unique `BranchCode` | — |
-| `Customers` | Master | one customer | PK `CustomerID`; unique `Email` | — |
-| `Accounts` | Master | one account of one customer at one branch | PK `AccountID`; unique `AccountNumber` | — |
-| `Transactions` | Transaction | one money movement on one account | PK `TransactionID`; unique `Reference` | `TransactionType IN ('A','B','C')`<br>`Status IN ('Open','Closed','Pending')`<br>`Amount >= 0`<br>`UnitCount > 0`<br>`ParentTransactionID IS NULL OR ParentTransactionID <> TransactionID` |
-| `Loans` | Master | one loan of one customer | PK `LoanID`; unique `LoanReference` | `Principal > 0`<br>`AnnualRate BETWEEN 0 AND 100` |
+| `Branches` ★ | Master | one branch | PK `BranchID`; unique `BranchCode` | — |
+| `Customers` ★ | Master | one customer | PK `CustomerID`; unique `Email` | — |
+| `Accounts` ★ | Master | one account of one customer at one branch | PK `AccountID`; unique `AccountNumber` | — |
+| `Transactions` ★ | Transaction | one money movement on one account | PK `TransactionID`; unique `Reference` | `TransactionType IN ('A','B','C')`<br>`Status IN ('Open','Closed','Pending')`<br>`Amount >= 0`<br>`UnitCount > 0`<br>`ParentTransactionID IS NULL OR ParentTransactionID <> TransactionID` |
+| `Loans` ★ | Master | one loan of one customer | PK `LoanID`; unique `LoanReference` | `Principal > 0`<br>`AnnualRate BETWEEN 0 AND 100` |
+| `Employees` | Master | Staff. Each branch has one Branch Manager (manager_employee_id NULL) and the rest report to them. | PK `EmployeeID`; unique `Email` | `EmploymentStatus IN ('Active','OnLeave','Terminated')`<br>`TerminationDate IS NULL OR TerminationDate >= HireDate`<br>`ManagerEmployeeID IS NULL OR ManagerEmployeeID <> EmployeeID` |
+| `CustomerProfiles` | Master | Know-your-customer details, one row per customer (1:1). customer_since = the earliest account opened_date. | PK `CustomerID` | `KycStatus IN ('Verified','Pending','Review')`<br>`RiskRating IN ('Low','Medium','High')` |
+| `CustomerAddresses` | Master | Postal addresses. Each customer has exactly one primary address (Home); about 30% also have a Mailing address. | PK `AddressID`; unique `CustomerID, AddressType` | — |
+| `CreditScores` | Transaction | Quarterly credit-bureau scores for 2024. Use the latest score_date per customer for current credit. | PK `CreditScoreID`; unique `CustomerID, ScoreDate` | `Score BETWEEN 300 AND 850` |
+| `Products` | Master | Bank product catalog for accounts, loans and cards. | PK `ProductID`; unique `ProductCode` | `ProductCategory IN ('Deposit','Loan','Card')`<br>`BaseRatePercent BETWEEN 0 AND 100` |
+| `AccountProfiles` | Master | Account details (1:1 with accounts). opening_balance is the balance on 2024-01-01; current_balance = opening_balance + Closed credits (type A) − Closed debits (B) − Closed fees (C). Open and Pending transactions are not yet posted. | PK `AccountID` | `OpeningBalance >= 0`<br>`CurrentBalance >= 0`<br>`OverdraftLimit >= 0` |
+| `AccountHolders` | Master | Who holds each account. The Primary holder is the accounts.customer_id; about a quarter of checking accounts add a Joint holder. Ownership per account sums to 100. | PK `AccountHolderID`; unique `AccountID, CustomerID` | `HolderRole IN ('Primary','Joint')`<br>`OwnershipPercent > 0 AND OwnershipPercent <= 100` |
+| `Cards` | Transaction | Debit cards for every checking account holder, plus credit cards for about 40% of checking customers. The card holder is always a holder of the linked account. | PK `CardID` | `CardType IN ('Debit','Credit')`<br>`CardStatus IN ('Active','Blocked')`<br>`ExpiryDate > IssuedDate`<br>`(CardType = 'Credit' AND CreditLimit > 0) OR (CardType = 'Debit' AND CreditLimit IS NULL)` |
+| `Merchants` | Master | Card merchants with a four-digit merchant category code. | PK `MerchantID`; unique `MerchantName` | — |
+| `CardTransactions` | Transaction | Card authorisations in 2024 on Active cards. Only Approved rows are spend; fraud flags appear on approved rows only. | PK `CardTransactionID` | `Amount > 0`<br>`AuthorizationStatus IN ('Approved','Declined')` |
+| `LoanTerms` | Master | Loan terms (1:1 with loans). Product by principal: under 30,000 personal, under 90,000 auto, else mortgage. monthly_payment is the standard amortised payment. | PK `LoanID` | `TermMonths > 0`<br>`MonthlyPayment > 0`<br>`MaturityDate > OriginationDate` |
+| `LoanPayments` | Transaction | Monthly 2024 instalments. Late = paid more than a few days after due_date; Missed = not paid. | PK `LoanPaymentID`; unique `LoanID, DueDate` | `PaymentStatus IN ('OnTime','Late','Missed')`<br>`AmountDue > 0`<br>`AmountPaid >= 0`<br>`(PaymentStatus = 'Missed' AND PaidDate IS NULL) OR (PaymentStatus <> 'Missed' AND PaidDate IS NOT NULL)` |
+| `LoanCollateral` | Transaction | Collateral for secured loans (auto and mortgage). Personal loans have none. Loan-to-value = principal / appraised_value. | PK `CollateralID`; unique `LoanID` | `CollateralType IN ('Vehicle','Property')`<br>`AppraisedValue > 0` |
+| `TransactionStatusHistory` | Transaction | Workflow history of transactions: Pending → Open → Closed. The latest row per transaction matches its current status. Closed means posted to the balance. | PK `StatusHistoryID`; unique `TransactionID, ToStatus` | `ToStatus IN ('Pending','Open','Closed')`<br>`FromStatus IS NULL OR FromStatus IN ('Pending','Open')` |
 
-- **Master tables** (`Branches`, `Customers`, `Accounts`, `Loans`) have no dates and change slowly. In a warehouse they become **dimensions**.
-- **Transaction tables** (`Transactions`) have dates and grow every day. In a warehouse they become **facts**. `Transactions` is the main business event.
-- **Load order** is parents first: `Branches` → `Customers` → `Accounts` → `Transactions` → `Loans`. Deletes go the other way, children first. You will see this rule again in every flow below.
+- **Master tables** (`Branches`, `Customers`, `Accounts`, `Loans`, `Employees`, `CustomerProfiles`, `CustomerAddresses`, `Products`, `AccountProfiles`, `AccountHolders`, `Merchants`, `LoanTerms`) change slowly. Most have no dates; the ones that do are reference data whose dates describe the thing itself (a hire date, an opening date, a validity window) or one-to-one detail tables of a master row (`1 ──── 1` above). In a warehouse they become **dimensions**.
+- **Transaction tables** (`Transactions`, `CreditScores`, `Cards`, `CardTransactions`, `LoanPayments`, `LoanCollateral`, `TransactionStatusHistory`) have dates and grow every day. In a warehouse they become **facts**. `Transactions` is the main business event.
+- **Load order** is parents first: `Branches` → `Customers` → `Accounts` → `Transactions` → `Loans` → `Employees` → `CustomerProfiles` → `CustomerAddresses` → `CreditScores` → `Products` → `AccountProfiles` → `AccountHolders` → `Cards` → `Merchants` → `CardTransactions` → `LoanTerms` → `LoanPayments` → `LoanCollateral` → `TransactionStatusHistory`. Deletes go the other way, children first. You will see this rule again in every flow below.
 - **Codes in the practice data:** `TransactionType` A = credit, B = debit, C = fee. Amounts are unsigned: net movement = credits − debits − fees. `UnitCount` is one posting.
-- **Loans are a master table here.** They have no date column, so AWS Control Tower treats them like customers and branches: a compacted Kafka topic, and few new rows per batch. Transactions are the only table that grows quickly.
+- **Loans are a master table here.** They have no date column, so AWS Control Tower treats them like customers and branches: a compacted Kafka topic, and few new rows per batch. Their payments, collateral and history (`LoanPayments`, `LoanCollateral`) are the transaction tables; `LoanTerms` holds the dates of each loan, one row per loan.
 - **Two paths from customer to money:** customer → accounts → transactions, and customer → loans. Joining both in one query multiplies loan principal by the number of transactions (the classic fan-out). Aggregate each path separately, then join.
 - **Reversals:** `ParentTransactionID` links a correction to the original transaction. A CHECK stops a transaction being its own parent.
 - **`Reference` is messy on purpose** (spaces, mixed case): trim and standardise before matching.
@@ -120,7 +154,7 @@ The source scripts are SQL Server. The AWS platform runs Postgres, so AWS Contro
 | `RecordedAt datetimeoffset(3)` | `recorded_at timestamptz(3)` |
 | `Status ... DEFAULT ('Open')` | `status ... DEFAULT 'Open'` |
 
-Download the generated script from the RDS card (**Download DDL script**) and compare it with `sql/schema_solution.sql`.
+Download the generated script from the RDS card (**Download DDL script**) and compare it with `sql/full/schema_solution.sql`.
 
 ---
 
@@ -135,7 +169,7 @@ Download the generated script from the RDS card (**Download DDL script**) and co
                        ┌─ Batch ───────────────────┐
  Source database       │ initial load + daily      │      ┌─ S3 data lake ───────────────────┐
  (OLTP, SQL Server),   │ delta batches as files    ├────► │ landing → raw → curated →        │ ───► Athena / Spark /
- 5 tables in schema    │ CSV · Parquet · JSON ·    │      │ analytics                        │      DuckDB SQL,
+ 19 tables in schema   │ CSV · Parquet · JSON ·    │      │ analytics                        │      DuckDB SQL,
   banking              │ XML · zipped CSV          │      └──────┬───────────────────────────┘      dashboards
         │              └───────────────────────────┘             │ COPY (load from S3)
         │                                                        ▼
@@ -183,7 +217,7 @@ Each target is chosen for its **access pattern**:
 
 | Question | Best target |
 |---|---|
-| "Totals by month and region, joined across 5 tables" | RDS Postgres (SQL, joins) or the S3 analytics zone (Athena) |
+| "Totals by month and region, joined across 19 tables" | RDS Postgres (SQL, joins) or the S3 analytics zone (Athena) |
 | "Show transaction 5120 to the app in 5 ms" | DynamoDB (key lookup) |
 | "Store the whole transaction with its child rows nested inside, as one JSON document" | DocumentDB |
 
@@ -202,10 +236,24 @@ There are six flows. Learn them in this order.
                        ├── accounts/part-00000.csv
                        ├── transactions/part-00000.csv   (… part-00099 for Large)
                        ├── loans/part-00000.csv
+                       ├── employees/part-00000.csv
+                       ├── customer_profiles/part-00000.csv
+                       ├── customer_addresses/part-00000.csv
+                       ├── credit_scores/part-00000.csv
+                       ├── products/part-00000.csv
+                       ├── account_profiles/part-00000.csv
+                       ├── account_holders/part-00000.csv
+                       ├── cards/part-00000.csv
+                       ├── merchants/part-00000.csv
+                       ├── card_transactions/part-00000.csv
+                       ├── loan_terms/part-00000.csv
+                       ├── loan_payments/part-00000.csv
+                       ├── loan_collateral/part-00000.csv
+                       ├── transaction_status_history/part-00000.csv
                        └── _manifest.json   ← every file: table, row count, size
                                         │
                                         ▼  COPY, parent tables first
-                  RDS bank_harborstone: branches → customers → accounts → transactions → loans
+                  RDS bank_harborstone: branches → customers → accounts → transactions → loans → employees → customer_profiles → customer_addresses → credit_scores → products → account_profiles → account_holders → cards → merchants → card_transactions → loan_terms → loan_payments → loan_collateral → transaction_status_history
 ```
 
 1. **Extract:** every row of every table is written to the landing zone as part files, in the format you choose (CSV, Parquet, JSON Lines, XML or zipped CSV). Path: `<format>/<size>/initial/<table>/part-NNNNN.<ext>`.
@@ -274,7 +322,7 @@ Where each event goes, and how order is kept **per row**:
 
 | Destination | Name | Ordering key | Notes |
 |---|---|---|---|
-| Kafka (MSK) | topic `bank-harborstone.banking.transactions` (one per table) | message key = primary key `{"transaction_id":5120}` → same partition | Master tables (`branches`, `customers`, `accounts`, `loans`) are **compacted** topics (latest value per key); a delete is followed by a **tombstone** (null value). Transaction topics keep 7 days. |
+| Kafka (MSK) | topic `bank-harborstone.banking.transactions` (one per table) | message key = primary key `{"transaction_id":5120}` → same partition | Master tables (`branches`, `customers`, `accounts`, `loans`, `employees`, `customer_profiles`, `customer_addresses`, `products`, `account_profiles`, `account_holders`, `merchants`, `loan_terms`) are **compacted** topics (latest value per key); a delete is followed by a **tombstone** (null value). Transaction topics keep 7 days. |
 | SQS FIFO | `bank-harborstone-changes.fifo` | `MessageGroupId = transactions:5120` | Each message processed by one worker, then deleted. 3 failures → dead-letter queue. |
 | SQS Standard | `bank-harborstone-changes` | none (best effort) | At-least-once, may arrive out of order: sort by `seq`. |
 | Kinesis | `bank-harborstone-changes` (one stream, 2 shards) | partition key `transactions:5120` → same shard | Plain log, no compaction. Consumers keep checkpoints (KCL: in DynamoDB). |
@@ -465,7 +513,7 @@ These are the points that separate a junior answer from a senior one.
 ### The 2-minute deep dive (whiteboard order)
 
 1. **Business:** what Harborstone does; the flow of the business; who reads the reports.
-2. **Model:** draw the 5 tables; say the grain of `Transactions`; masters vs transactions.
+2. **Model:** draw the 19 tables; say the grain of `Transactions`; masters vs transactions.
 3. **Batch flow:** source → S3 landing (initial + deltas, manifest) → RDS (COPY, parent-first, one transaction per batch).
 4. **Streaming flow:** CDC events → Kafka / SQS / Kinesis → archive to S3 (`date=`/`hour=`).
 5. **Lake zones:** landing → raw → curated (dedupe, apply deltas) → analytics (star schema).
@@ -490,7 +538,7 @@ One row per one money movement on one account.
 Each delta file carries `change_type`, `change_ts` and `batch_id`. We apply a batch in one transaction: inserts parent-first, updates by primary key keeping the last one, deletes child-first. Batches are applied in order and recorded, so re-running is safe.
 
 **Q: Why load parents first and delete children first?**
-Because of foreign keys. A child row needs its `Transactions` row to exist, and `Transactions` needs its master rows. Deleting in the other direction would leave orphans or be rejected.
+Because of foreign keys. `TransactionStatusHistory` needs its `Transactions` row to exist, and `Transactions` needs its master rows. Deleting in the other direction would leave orphans or be rejected.
 
 **Q: What is CDC and why use it instead of daily files?**
 Change data capture publishes each insert, update and delete as an event, usually by reading the database log, so other systems get changes in seconds without querying the source. Files are still useful for history and reprocessing.
@@ -529,7 +577,7 @@ Add a schema registry (Avro/Protobuf) so producers can't break consumers; data-q
 
 | Fact | Value |
 |---|---|
-| Source tables | 5 (4 master, 1 transaction) |
+| Source tables | 19 (12 master, 7 transaction) |
 | Main event table | `Transactions` (key `TransactionID`) |
 | Load sizes (S3 / DocumentDB) | Small ≈ 200, Medium ≈ 100,000, Large ≈ 1,000,000 records |
 | Delta mix | ~70% inserts, ~20% updates, ~10% deletes |
@@ -544,7 +592,7 @@ Add a schema registry (Avro/Protobuf) so producers can't break consumers; data-q
 
 Do these once on the **AWS Control Tower** tab (Docker setup: [`enterprise-appliance-docker/README.md`](https://github.com/jaykumsi/enterprise-appliance/blob/main/enterprise-appliance-docker/README.md)). Then you can say *"I did this"* and describe what you saw.
 
-- [ ] **RDS:** Create data model; download the DDL and compare it with `sql/schema_solution.sql`.
+- [ ] **RDS:** Create data model; download the DDL and compare it with `sql/full/schema_solution.sql`.
 - [ ] **S3:** Create the landing-zone bucket; create a Small initial load in CSV and Parquet; open `_manifest.json`.
 - [ ] **S3:** Generate two delta batches; open a `transactions` delta file and find an INSERT, an UPDATE and a DELETE.
 - [ ] **RDS:** Load initial data from S3, then apply the delta batches; check the RDS **Report** tab.

@@ -1,0 +1,890 @@
+{
+ "slug": "retail_logistics",
+ "title": "Retail Logistics",
+ "business": "Follow customer shipments through carriers, parcels and tracking events. Find missing scans and late deliveries without multiplying freight charges.",
+ "fixture_notes": "`shipment_category` A=standard, B=express, C=freight. Declared packages match package rows. Closed shipments are delivered, Open in transit, Pending picked up awaiting linehaul.",
+ "tables": [
+  {
+   "name": "Customers",
+   "key": "CustomerID",
+   "columns": [
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "CustomerName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "CustomerCode",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Region",
+     "type": "varchar(10)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "CustomerCode"
+   ],
+   "checks": [
+    "LEN(LTRIM(RTRIM(CustomerName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "Customers request retail deliveries; one customer may have many shipments.",
+   "row_count": 100,
+   "extension": false
+  },
+  {
+   "name": "Carriers",
+   "key": "CarrierID",
+   "columns": [
+    {
+     "name": "CarrierID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "CarrierName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "CarrierCode",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ServiceLevel",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "CarrierCode"
+   ],
+   "checks": [
+    "LEN(LTRIM(RTRIM(CarrierName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "Delivery partners; each shipment is assigned to one carrier.",
+   "row_count": 50,
+   "extension": false
+  },
+  {
+   "name": "Shipments",
+   "key": "ShipmentID",
+   "columns": [
+    {
+     "name": "ShipmentID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ShipmentReference",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ShipmentCategory",
+     "type": "varchar(10)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Status",
+     "type": "varchar(10)",
+     "rule": "NOT NULL DEFAULT ('Open')",
+     "sample": null
+    },
+    {
+     "name": "FreightCharge",
+     "type": "decimal(12,2)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "DeclaredPackages",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ShipDate",
+     "type": "date",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "DispatchedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "RecordedAt",
+     "type": "datetimeoffset(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Note",
+     "type": "nvarchar(100)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "BackupNote",
+     "type": "nvarchar(100)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "ParentShipmentID",
+     "type": "int",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "CarrierID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "ShipmentReference"
+   ],
+   "checks": [
+    "ShipmentCategory IN ('A','B','C')",
+    "Status IN ('Open','Closed','Pending')",
+    "FreightCharge >= 0",
+    "DeclaredPackages > 0",
+    "ParentShipmentID IS NULL OR ParentShipmentID <> ShipmentID",
+    "LEN(LTRIM(RTRIM(ShipmentReference))) > 0"
+   ],
+   "fks": [
+    {
+     "column": "CustomerID",
+     "parent": "Customers",
+     "key": "CustomerID"
+    },
+    {
+     "column": "ParentShipmentID",
+     "parent": "Shipments",
+     "key": "ShipmentID"
+    },
+    {
+     "column": "CarrierID",
+     "parent": "Carriers",
+     "key": "CarrierID"
+    }
+   ],
+   "purpose": "The main business event. The optional parent ID links an event to a related earlier event.",
+   "row_count": 240,
+   "extension": false
+  },
+  {
+   "name": "ShipmentPackages",
+   "key": "PackageID",
+   "columns": [
+    {
+     "name": "PackageID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ShipmentID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "TrackingNumber",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "WeightKg",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "PromisedDate",
+     "type": "date",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "TrackingNumber"
+   ],
+   "checks": [
+    "WeightKg > 0",
+    "LEN(LTRIM(RTRIM(TrackingNumber))) > 0"
+   ],
+   "fks": [
+    {
+     "column": "ShipmentID",
+     "parent": "Shipments",
+     "key": "ShipmentID"
+    }
+   ],
+   "purpose": "Physical parcels with individual tracking numbers and promised delivery dates.",
+   "row_count": 427,
+   "extension": false
+  },
+  {
+   "name": "TrackingEvents",
+   "key": "TrackingEventID",
+   "columns": [
+    {
+     "name": "TrackingEventID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "PackageID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ScanReference",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "EventStatus",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ScanTime",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "LocationName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "ScanReference"
+   ],
+   "checks": [
+    "EventStatus IN ('PickedUp','InTransit','Delivered')",
+    "LEN(LTRIM(RTRIM(ScanReference))) > 0"
+   ],
+   "fks": [
+    {
+     "column": "PackageID",
+     "parent": "ShipmentPackages",
+     "key": "PackageID"
+    }
+   ],
+   "purpose": "Append-only package scan history; select the latest scan rather than counting it as another package.",
+   "row_count": 1194,
+   "extension": false
+  },
+  {
+   "name": "Hubs",
+   "key": "HubID",
+   "columns": [
+    {
+     "name": "HubID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "HubName",
+     "type": "nvarchar(60)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "HubCode",
+     "type": "varchar(8)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "City",
+     "type": "nvarchar(50)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "State",
+     "type": "varchar(2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Region",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "HubType",
+     "type": "varchar(8)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [],
+   "unique": [
+    "HubName",
+    "HubCode"
+   ],
+   "checks": [
+    "HubType IN ('Pickup','Sort')"
+   ],
+   "purpose": "Pickup stations and sorting hubs. hub_name matches tracking_events.location_name (except \"Recipient address\"), so scans join to hubs by name.",
+   "extension": true,
+   "row_count": 50
+  },
+  {
+   "name": "CustomerAddresses",
+   "key": "AddressID",
+   "columns": [
+    {
+     "name": "AddressID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AddressType",
+     "type": "varchar(20)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Line1",
+     "type": "nvarchar(100)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Line2",
+     "type": "nvarchar(50)",
+     "rule": "NULL"
+    },
+    {
+     "name": "City",
+     "type": "nvarchar(50)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "State",
+     "type": "varchar(2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PostalCode",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CountryCode",
+     "type": "varchar(2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "IsPrimary",
+     "type": "bit",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "CustomerID",
+     "parent": "Customers",
+     "key": "CustomerID"
+    }
+   ],
+   "unique": [
+    "CustomerID, AddressType"
+   ],
+   "checks": [],
+   "purpose": "Postal addresses. Each customer has exactly one primary address (Delivery); about 30% also have a Billing address.",
+   "extension": true,
+   "row_count": 128
+  },
+  {
+   "name": "ShipmentDestinations",
+   "key": "ShipmentID",
+   "columns": [
+    {
+     "name": "ShipmentID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OriginHubID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "DeliveryAddressID",
+     "type": "int",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "ShipmentID",
+     "parent": "Shipments",
+     "key": "ShipmentID"
+    },
+    {
+     "column": "OriginHubID",
+     "parent": "Hubs",
+     "key": "HubID"
+    },
+    {
+     "column": "DeliveryAddressID",
+     "parent": "CustomerAddresses",
+     "key": "AddressID"
+    }
+   ],
+   "unique": [],
+   "checks": [],
+   "purpose": "Route of each shipment (1:1): origin = the pickup station of its first scan; destination = the customer's Delivery address.",
+   "extension": true,
+   "row_count": 240
+  },
+  {
+   "name": "Vehicles",
+   "key": "VehicleID",
+   "columns": [
+    {
+     "name": "VehicleID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CarrierID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "FleetNumber",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "VehicleType",
+     "type": "varchar(16)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CapacityKg",
+     "type": "decimal(10,2)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "CarrierID",
+     "parent": "Carriers",
+     "key": "CarrierID"
+    }
+   ],
+   "unique": [
+    "FleetNumber"
+   ],
+   "checks": [
+    "CapacityKg > 0"
+   ],
+   "purpose": "Carrier vehicles: a van, a box truck and a tractor-trailer per carrier.",
+   "extension": true,
+   "row_count": 150
+  },
+  {
+   "name": "Drivers",
+   "key": "DriverID",
+   "columns": [
+    {
+     "name": "DriverID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CarrierID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "FirstName",
+     "type": "nvarchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "LastName",
+     "type": "nvarchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "HireDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "CarrierID",
+     "parent": "Carriers",
+     "key": "CarrierID"
+    }
+   ],
+   "unique": [],
+   "checks": [],
+   "purpose": "Carrier drivers.",
+   "extension": true,
+   "row_count": 150
+  },
+  {
+   "name": "DeliveryAttempts",
+   "key": "AttemptID",
+   "columns": [
+    {
+     "name": "AttemptID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PackageID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "DriverID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AttemptAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AttemptOutcome",
+     "type": "varchar(16)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "PackageID",
+     "parent": "ShipmentPackages",
+     "key": "PackageID"
+    },
+    {
+     "column": "DriverID",
+     "parent": "Drivers",
+     "key": "DriverID"
+    }
+   ],
+   "unique": [
+    "PackageID, AttemptAt"
+   ],
+   "checks": [
+    "AttemptOutcome IN ('Delivered','CustomerAbsent','NoAccess')"
+   ],
+   "purpose": "Doorstep attempts for delivered packages, by a driver of the shipment's carrier. The Delivered attempt time equals the first Delivered scan; about 12% had a failed attempt the day before.",
+   "extension": true,
+   "row_count": 403
+  },
+  {
+   "name": "CarrierRates",
+   "key": "RateID",
+   "columns": [
+    {
+     "name": "RateID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CarrierID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "WeightFromKg",
+     "type": "decimal(8,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "WeightToKg",
+     "type": "decimal(8,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "BaseCharge",
+     "type": "decimal(10,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PerKgCharge",
+     "type": "decimal(10,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "EffectiveDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "CarrierID",
+     "parent": "Carriers",
+     "key": "CarrierID"
+    }
+   ],
+   "unique": [
+    "CarrierID, WeightFromKg"
+   ],
+   "checks": [
+    "WeightToKg > WeightFromKg",
+    "BaseCharge >= 0",
+    "PerKgCharge >= 0"
+   ],
+   "purpose": "Carrier rate card for 2024 by weight band (from inclusive, to exclusive). Rated cost of a package = base_charge + per_kg_charge × weight_kg.",
+   "extension": true,
+   "row_count": 150
+  },
+  {
+   "name": "CarrierInvoices",
+   "key": "CarrierInvoiceID",
+   "columns": [
+    {
+     "name": "CarrierInvoiceID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CarrierID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "InvoiceMonth",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "InvoiceNumber",
+     "type": "varchar(16)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ShipmentCount",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "InvoiceAmount",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "CarrierID",
+     "parent": "Carriers",
+     "key": "CarrierID"
+    }
+   ],
+   "unique": [
+    "CarrierID, InvoiceMonth",
+    "InvoiceNumber"
+   ],
+   "checks": [
+    "ShipmentCount > 0",
+    "InvoiceAmount >= 0"
+   ],
+   "purpose": "Monthly carrier bills. shipment_count and invoice_amount = count and sum of freight_charge of the carrier's Closed shipments by ship_date month.",
+   "extension": true,
+   "row_count": 173
+  },
+  {
+   "name": "PackageClaims",
+   "key": "ClaimID",
+   "columns": [
+    {
+     "name": "ClaimID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PackageID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ClaimDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ClaimType",
+     "type": "varchar(8)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ClaimAmount",
+     "type": "decimal(10,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ClaimStatus",
+     "type": "varchar(8)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "PackageID",
+     "parent": "ShipmentPackages",
+     "key": "PackageID"
+    }
+   ],
+   "unique": [
+    "PackageID"
+   ],
+   "checks": [
+    "ClaimType IN ('Late','Damaged','Lost')",
+    "ClaimStatus IN ('Approved','Rejected','Open')",
+    "ClaimAmount > 0"
+   ],
+   "purpose": "Customer claims. Lost claims are only on packages with no Delivered scan; Late claims only on packages delivered after promised_date.",
+   "extension": true,
+   "row_count": 30
+  },
+  {
+   "name": "DeliveryRatings",
+   "key": "RatingID",
+   "columns": [
+    {
+     "name": "RatingID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ShipmentID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Rating",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "RatingComment",
+     "type": "nvarchar(60)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "RatedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "ShipmentID",
+     "parent": "Shipments",
+     "key": "ShipmentID"
+    }
+   ],
+   "unique": [
+    "ShipmentID"
+   ],
+   "checks": [
+    "Rating BETWEEN 1 AND 5"
+   ],
+   "purpose": "Customer ratings left after delivery (about a third of delivered shipments).",
+   "extension": true,
+   "row_count": 69
+  },
+  {
+   "name": "ShipmentStatusHistory",
+   "key": "StatusHistoryID",
+   "columns": [
+    {
+     "name": "StatusHistoryID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ShipmentID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "FromStatus",
+     "type": "varchar(10)",
+     "rule": "NULL"
+    },
+    {
+     "name": "ToStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ChangedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "ShipmentID",
+     "parent": "Shipments",
+     "key": "ShipmentID"
+    }
+   ],
+   "unique": [
+    "ShipmentID, ToStatus"
+   ],
+   "checks": [
+    "ToStatus IN ('Pending','Open','Closed')",
+    "FromStatus IS NULL OR FromStatus IN ('Pending','Open')"
+   ],
+   "purpose": "Workflow history of shipments: Pending → Open → Closed. The latest row per shipment matches its current status. Open starts at the first InTransit scan; Closed at the last Delivered scan.",
+   "extension": true,
+   "row_count": 672
+  }
+ ]
+}

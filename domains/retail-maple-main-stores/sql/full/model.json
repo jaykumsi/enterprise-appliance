@@ -1,0 +1,1051 @@
+{
+ "slug": "retail",
+ "title": "Retail",
+ "business": "Track customers, products, orders, line items and payments. Reconcile line totals and payments without double-counting.",
+ "fixture_notes": "`sales_channel` A=web, B=store, C=phone. Totals equal line values before tax/shipping; Closed orders are fully paid, Open partially paid, Pending unpaid.",
+ "tables": [
+  {
+   "name": "Customers",
+   "key": "CustomerID",
+   "columns": [
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "CustomerName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "CustomerCode",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Region",
+     "type": "varchar(10)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "CustomerCode"
+   ],
+   "checks": [
+    "LEN(LTRIM(RTRIM(CustomerName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "One customer can place many orders.",
+   "row_count": 100,
+   "extension": false
+  },
+  {
+   "name": "Products",
+   "key": "ProductID",
+   "columns": [
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ProductName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "SKU",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "UnitPrice",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "StockQuantity",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "SKU"
+   ],
+   "checks": [
+    "UnitPrice >= 0",
+    "StockQuantity >= 0",
+    "LEN(LTRIM(RTRIM(ProductName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "Product catalog and current selling price; order lines retain their historical price.",
+   "row_count": 100,
+   "extension": false
+  },
+  {
+   "name": "Orders",
+   "key": "OrderID",
+   "columns": [
+    {
+     "name": "OrderID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "OrderReference",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "SalesChannel",
+     "type": "varchar(10)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "OrderStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL DEFAULT ('Open')",
+     "sample": null
+    },
+    {
+     "name": "OrderTotal",
+     "type": "decimal(12,2)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "PackageCount",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "OrderDate",
+     "type": "date",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "PlacedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "RecordedAt",
+     "type": "datetimeoffset(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Note",
+     "type": "nvarchar(100)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "BackupNote",
+     "type": "nvarchar(100)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "ParentOrderID",
+     "type": "int",
+     "rule": "NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "OrderReference"
+   ],
+   "checks": [
+    "SalesChannel IN ('A','B','C')",
+    "OrderStatus IN ('Open','Closed','Pending')",
+    "OrderTotal >= 0",
+    "PackageCount > 0",
+    "ParentOrderID IS NULL OR ParentOrderID <> OrderID",
+    "LEN(LTRIM(RTRIM(OrderReference))) > 0"
+   ],
+   "fks": [
+    {
+     "column": "CustomerID",
+     "parent": "Customers",
+     "key": "CustomerID"
+    },
+    {
+     "column": "ParentOrderID",
+     "parent": "Orders",
+     "key": "OrderID"
+    }
+   ],
+   "purpose": "The main business event. The optional parent ID links an event to a related earlier event.",
+   "row_count": 240,
+   "extension": false
+  },
+  {
+   "name": "OrderItems",
+   "key": "OrderItemID",
+   "columns": [
+    {
+     "name": "OrderItemID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "OrderID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Quantity",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "UnitPrice",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "OrderID, ProductID"
+   ],
+   "checks": [
+    "Quantity > 0",
+    "UnitPrice >= 0"
+   ],
+   "fks": [
+    {
+     "column": "OrderID",
+     "parent": "Orders",
+     "key": "OrderID"
+    },
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    }
+   ],
+   "purpose": "Bridge between orders and products; an order can have multiple lines.",
+   "row_count": 524,
+   "extension": false
+  },
+  {
+   "name": "Payments",
+   "key": "PaymentID",
+   "columns": [
+    {
+     "name": "PaymentID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "OrderID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "PaymentReference",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "PaidAmount",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "PaymentDate",
+     "type": "date",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "PaymentReference"
+   ],
+   "checks": [
+    "PaidAmount > 0",
+    "LEN(LTRIM(RTRIM(PaymentReference))) > 0"
+   ],
+   "fks": [
+    {
+     "column": "OrderID",
+     "parent": "Orders",
+     "key": "OrderID"
+    }
+   ],
+   "purpose": "One order can have several payments, or none.",
+   "row_count": 260,
+   "extension": false
+  },
+  {
+   "name": "Stores",
+   "key": "StoreID",
+   "columns": [
+    {
+     "name": "StoreID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "StoreName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "StoreCode",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "City",
+     "type": "nvarchar(50)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "State",
+     "type": "varchar(2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Region",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "StoreFormat",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OpenedDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [],
+   "unique": [
+    "StoreCode"
+   ],
+   "checks": [
+    "StoreFormat IN ('Flagship','Standard','Outlet')"
+   ],
+   "purpose": "Physical stores, one per city. In-store orders are fulfilled by a store in the customer region.",
+   "extension": true,
+   "row_count": 25
+  },
+  {
+   "name": "Employees",
+   "key": "EmployeeID",
+   "columns": [
+    {
+     "name": "EmployeeID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "StoreID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ManagerEmployeeID",
+     "type": "int",
+     "rule": "NULL"
+    },
+    {
+     "name": "FirstName",
+     "type": "nvarchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "LastName",
+     "type": "nvarchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "JobTitle",
+     "type": "varchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Email",
+     "type": "varchar(100)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "HireDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TerminationDate",
+     "type": "date",
+     "rule": "NULL"
+    },
+    {
+     "name": "EmploymentStatus",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "StoreID",
+     "parent": "Stores",
+     "key": "StoreID"
+    },
+    {
+     "column": "ManagerEmployeeID",
+     "parent": "Employees",
+     "key": "EmployeeID"
+    }
+   ],
+   "unique": [
+    "Email"
+   ],
+   "checks": [
+    "EmploymentStatus IN ('Active','OnLeave','Terminated')",
+    "TerminationDate IS NULL OR TerminationDate >= HireDate",
+    "ManagerEmployeeID IS NULL OR ManagerEmployeeID <> EmployeeID"
+   ],
+   "purpose": "Staff. Each store has one Store Manager (manager_employee_id NULL) and the rest report to them.",
+   "extension": true,
+   "row_count": 125
+  },
+  {
+   "name": "ProductCategories",
+   "key": "CategoryID",
+   "columns": [
+    {
+     "name": "CategoryID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CategoryName",
+     "type": "nvarchar(50)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ParentCategoryID",
+     "type": "int",
+     "rule": "NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "ParentCategoryID",
+     "parent": "ProductCategories",
+     "key": "CategoryID"
+    }
+   ],
+   "unique": [
+    "CategoryName"
+   ],
+   "checks": [],
+   "purpose": "Two-level category tree: three departments (parent NULL) and their categories.",
+   "extension": true,
+   "row_count": 12
+  },
+  {
+   "name": "ProductAttributes",
+   "key": "ProductID",
+   "columns": [
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CategoryID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Brand",
+     "type": "nvarchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Color",
+     "type": "varchar(20)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "LaunchDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "IsActive",
+     "type": "bit",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    },
+    {
+     "column": "CategoryID",
+     "parent": "ProductCategories",
+     "key": "CategoryID"
+    }
+   ],
+   "unique": [],
+   "checks": [],
+   "purpose": "One row per product (1:1 with products): category, brand, color and launch date.",
+   "extension": true,
+   "row_count": 100
+  },
+  {
+   "name": "CustomerAddresses",
+   "key": "AddressID",
+   "columns": [
+    {
+     "name": "AddressID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AddressType",
+     "type": "varchar(20)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Line1",
+     "type": "nvarchar(100)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Line2",
+     "type": "nvarchar(50)",
+     "rule": "NULL"
+    },
+    {
+     "name": "City",
+     "type": "nvarchar(50)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "State",
+     "type": "varchar(2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PostalCode",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CountryCode",
+     "type": "varchar(2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "IsPrimary",
+     "type": "bit",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "CustomerID",
+     "parent": "Customers",
+     "key": "CustomerID"
+    }
+   ],
+   "unique": [
+    "CustomerID, AddressType"
+   ],
+   "checks": [],
+   "purpose": "Postal addresses. Each customer has exactly one primary address (Shipping); about 30% also have a Billing address.",
+   "extension": true,
+   "row_count": 130
+  },
+  {
+   "name": "LoyaltyMembers",
+   "key": "LoyaltyID",
+   "columns": [
+    {
+     "name": "LoyaltyID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "LoyaltyNumber",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Tier",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PointsBalance",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "EnrolledDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "CustomerID",
+     "parent": "Customers",
+     "key": "CustomerID"
+    }
+   ],
+   "unique": [
+    "CustomerID",
+    "LoyaltyNumber"
+   ],
+   "checks": [
+    "Tier IN ('Bronze','Silver','Gold')",
+    "PointsBalance >= 0"
+   ],
+   "purpose": "Loyalty programme. points_balance = whole dollars of the member's Closed 2024 order totals; tier Gold ≥ 1000, Silver ≥ 400, else Bronze.",
+   "extension": true,
+   "row_count": 63
+  },
+  {
+   "name": "OrderFulfillments",
+   "key": "FulfillmentID",
+   "columns": [
+    {
+     "name": "FulfillmentID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OrderID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "StoreID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "FulfillmentType",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CarrierName",
+     "type": "varchar(30)",
+     "rule": "NULL"
+    },
+    {
+     "name": "TrackingNumber",
+     "type": "varchar(20)",
+     "rule": "NULL"
+    },
+    {
+     "name": "ShippedDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "DeliveredDate",
+     "type": "date",
+     "rule": "NULL"
+    },
+    {
+     "name": "FulfillmentStatus",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "OrderID",
+     "parent": "Orders",
+     "key": "OrderID"
+    },
+    {
+     "column": "StoreID",
+     "parent": "Stores",
+     "key": "StoreID"
+    }
+   ],
+   "unique": [
+    "OrderID"
+   ],
+   "checks": [
+    "FulfillmentType IN ('InStore','Ship')",
+    "FulfillmentStatus IN ('Completed','Delivered','InTransit')",
+    "DeliveredDate IS NULL OR DeliveredDate >= ShippedDate"
+   ],
+   "purpose": "How each non-Pending order was fulfilled. Store orders (channel B) are completed in store; web and phone orders ship from a store. Closed shipped orders are delivered, Open ones in transit.",
+   "extension": true,
+   "row_count": 228
+  },
+  {
+   "name": "Returns",
+   "key": "ReturnID",
+   "columns": [
+    {
+     "name": "ReturnID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OrderItemID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ReturnDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ReturnQuantity",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ReturnReason",
+     "type": "varchar(30)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "RefundAmount",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "OrderItemID",
+     "parent": "OrderItems",
+     "key": "OrderItemID"
+    }
+   ],
+   "unique": [
+    "OrderItemID"
+   ],
+   "checks": [
+    "ReturnQuantity > 0",
+    "RefundAmount >= 0"
+   ],
+   "purpose": "Returned order lines (Closed orders only). refund_amount = return_quantity × the line unit_price; return_quantity never exceeds the line quantity.",
+   "extension": true,
+   "row_count": 22
+  },
+  {
+   "name": "ProductReviews",
+   "key": "ReviewID",
+   "columns": [
+    {
+     "name": "ReviewID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OrderItemID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Rating",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ReviewTitle",
+     "type": "nvarchar(60)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ReviewDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "OrderItemID",
+     "parent": "OrderItems",
+     "key": "OrderItemID"
+    },
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    },
+    {
+     "column": "CustomerID",
+     "parent": "Customers",
+     "key": "CustomerID"
+    }
+   ],
+   "unique": [
+    "OrderItemID"
+   ],
+   "checks": [
+    "Rating BETWEEN 1 AND 5"
+   ],
+   "purpose": "Verified-purchase reviews: product_id and customer_id always match the reviewed order line.",
+   "extension": true,
+   "row_count": 68
+  },
+  {
+   "name": "Promotions",
+   "key": "PromotionID",
+   "columns": [
+    {
+     "name": "PromotionID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PromotionCode",
+     "type": "varchar(20)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PromotionName",
+     "type": "nvarchar(60)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "DiscountPercent",
+     "type": "decimal(5,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "StartDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "EndDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [],
+   "unique": [
+    "PromotionCode"
+   ],
+   "checks": [
+    "DiscountPercent BETWEEN 0 AND 100",
+    "EndDate >= StartDate"
+   ],
+   "purpose": "Marketing promotions. Order prices already include the discount.",
+   "extension": true,
+   "row_count": 12
+  },
+  {
+   "name": "OrderPromotions",
+   "key": "OrderPromotionID",
+   "columns": [
+    {
+     "name": "OrderPromotionID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OrderID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PromotionID",
+     "type": "int",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "OrderID",
+     "parent": "Orders",
+     "key": "OrderID"
+    },
+    {
+     "column": "PromotionID",
+     "parent": "Promotions",
+     "key": "PromotionID"
+    }
+   ],
+   "unique": [
+    "OrderID"
+   ],
+   "checks": [],
+   "purpose": "Promotion applied to an order (at most one). The order date always falls inside the promotion window.",
+   "extension": true,
+   "row_count": 95
+  },
+  {
+   "name": "StoreInventory",
+   "key": "InventoryID",
+   "columns": [
+    {
+     "name": "InventoryID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "StoreID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "QuantityOnHand",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ReorderLevel",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "SnapshotDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "StoreID",
+     "parent": "Stores",
+     "key": "StoreID"
+    },
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    }
+   ],
+   "unique": [
+    "StoreID, ProductID"
+   ],
+   "checks": [
+    "QuantityOnHand >= 0",
+    "ReorderLevel >= 0"
+   ],
+   "purpose": "Store shelf stock on 2025-01-01. Each store ranges 20 of the 100 products.",
+   "extension": true,
+   "row_count": 500
+  },
+  {
+   "name": "OrderStatusHistory",
+   "key": "StatusHistoryID",
+   "columns": [
+    {
+     "name": "StatusHistoryID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OrderID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "FromStatus",
+     "type": "varchar(10)",
+     "rule": "NULL"
+    },
+    {
+     "name": "ToStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ChangedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "OrderID",
+     "parent": "Orders",
+     "key": "OrderID"
+    }
+   ],
+   "unique": [
+    "OrderID, ToStatus"
+   ],
+   "checks": [
+    "ToStatus IN ('Pending','Open','Closed')",
+    "FromStatus IS NULL OR FromStatus IN ('Pending','Open')"
+   ],
+   "purpose": "Workflow history of orders: Pending → Open → Closed. The latest row per order matches its current status.",
+   "extension": true,
+   "row_count": 672
+  }
+ ]
+}

@@ -26,10 +26,32 @@ Open [the site index](../index.html) to browse them.
   assignments.html     Assignments tab
   control-tower.html   Control Tower tab (placeholder)
   sql/
-    schema_solution.sql, seed.sql   small sample fixture
-    data_setup.sql                  large practice dataset
+    schema_solution.sql, seed.sql   small sample fixture (the SQL course's tables)
+    data_setup.sql                  large practice dataset (the SQL course's tables)
+    full/                           the full source system: every table, the course's and the ones around them
+      schema_solution.sql             SQL Server DDL for all 16-19 tables
+      data_setup.sql                  every row (the course rows are identical to data_setup.sql above)
+      model.json                      table definitions and row counts, used by the site
     questions/                      student assignments (shareable)
     solutions/                      instructor answers (keep private)
+  lakehouse/           the full source system as CSV, JSON and Parquet, with a data dictionary (README.md),
+                       a Databricks bronze/silver/gold project (PROJECT.md) and its SQL
+  lakehouse.zip        the lakehouse folder as one download
+```
+
+AWS Control Tower (`enterprise-appliance-docker`) loads the full source system (`sql/full/`) into every target,
+so students work with all the tables of a real system. The SQL course questions use the course tables, which are
+the same in both.
+
+## The full source system
+
+[full_model/](full_model/) builds `sql/full/`, `lakehouse/`, `lakehouse.zip` and [LAKEHOUSE.md](LAKEHOUSE.md)
+(the catalog of all nine datasets) from the course tables plus the tables in `full_model/extensions.py`:
+
+```bash
+python domains/full_model/build_domains.py
+python domains/full_model/test_domains.py   # checks every stated business rule (needs duckdb)
+python build_site.py
 ```
 
 ## Shared SQL curriculum

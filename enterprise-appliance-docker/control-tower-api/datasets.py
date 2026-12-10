@@ -4,14 +4,23 @@ Tables are split into two kinds:
 - Master tables (customers, products, branches, accounts): no date columns. They stay small.
 - Transaction tables (orders, payments, transactions, encounters): tables with dates, plus the tables that belong to
   them (order items belong to orders). These grow to reach the target.
-Each company has one "event" table (orders, transactions, shipments). The others hang off it.
+- Reference tables whose dates describe the thing itself, not an event (an employee's hire date, a store's opening
+  date, a coupon's validity window): REFERENCE_TABLES. They are master tables.
+- A one-to-one table whose primary key is also the key of a master row (a customer's profile, a product's specs)
+  describes that master row, so it is a master table too, dates or not. In a delta batch its new rows belong to
+  master rows the same batch inserts (a new customer and their profile).
+"Event" tables are the transaction tables with no transaction parent (orders, shipments, but also dated reference
+tables such as price history). The others hang off them, through their first link to a transaction table. A child
+row whose link is empty (a stock movement with no production order) is an event of its own. Event tables grow in
+proportion to their size, so orders grow fast and price history slowly.
 
 Initial load of T records, counted across all tables:
 - T at or below the fixture size: the first k event rows plus their child rows, and only the master rows those rows
   use. k is chosen so the total is as close to T as possible.
 - T above the fixture size: the whole fixture, plus clones of event rows (each with its own child rows) until the
-  total reaches T. Clones get new IDs, unique codes rebuilt from the ID, and dates moved back one, two or three years,
-  so the history covers several years. Master tables are not cloned.
+  total reaches T, each event table in proportion to its fixture size. Clones get new IDs, unique codes rebuilt from
+  the ID, and dates moved back one, two or three years, so the history covers several years. Master tables are not
+  cloned.
 
 Delta batch of N records, so students can see all of CRUD. Every table gets at least one INSERT, one UPDATE and
 one DELETE in every batch (tiny batches grow a little to make room for that):
@@ -25,7 +34,7 @@ one DELETE in every batch (tiny batches grow a little to make room for that):
     Batch 1 has none yet, so it inserts one such row and deletes it at the end of the batch.
   A deleted row is never updated or deleted again.
 - the rest INSERTs: clones of event rows with their child rows, dated on the batch date, plus about 1% new master rows
-  (at least one per master table).
+  (at least two per master table).
 Every row carries change_type (INSERT, UPDATE or DELETE), change_ts and batch_id. A DELETE row carries the row as it
 was before it was deleted.
 
@@ -55,6 +64,31 @@ _DATE_TYPES = ("date", "datetime", "datetime2", "smalldatetime", "datetimeoffset
 
 # ---------- company model ----------
 
+def extension_of(t):
+    """The table whose row t describes one-to-one (its primary key is also a foreign key to that table), or None."""
+    if len(t.primary_key) != 1:
+        return None
+    return next((f.ref_table for f in t.foreign_keys if f.columns == t.primary_key and f.ref_table != t.name), None)
+
+
+# Reference data with dates that describe the thing itself, not an event. These stay master tables.
+REFERENCE_TABLES = {"Employees", "Stores", "Clinics", "Drivers", "Advisors", "Coupons", "Promotions",
+                    "PatientCoverages", "LoyaltyMembers"}
+
+
+def transactional(tables):
+    """Names of the transaction tables (tables in parent-first order): a date column or a transaction parent, except
+    reference tables and one-to-one tables of master rows."""
+    tx = set()
+    for t in tables:
+        if any(p in tx for p in t.parents()):
+            tx.add(t.name)
+        elif (any(c.type in _DATE_TYPES for c in t.columns) and extension_of(t) is None
+              and t.name not in REFERENCE_TABLES):
+            tx.add(t.name)
+    return tx
+
+
 class Model:
     """Everything about one company's fixture that generation needs, computed once."""
 
@@ -62,24 +96,27 @@ class Model:
         self.tables, self.data = tables, data
         self.custom = set(custom)   # tables added on the S3 card (custom_tables.py)
         self.by_name = {t.name: t for t in tables}
-        tx = set()
-        for t in tables:
-            if any(c.type in _DATE_TYPES for c in t.columns) or any(p in tx for p in t.parents()):
-                tx.add(t.name)
+        tx = transactional(tables)
         self.transactional = tx
+        # master one-to-one tables: {table: master table it describes}
+        self.extensions = {t.name: extension_of(t) for t in tables if t.name not in tx and extension_of(t)}
         self.masters = [t.name for t in tables if t.name not in tx]
-        self.events = [t.name for t in tables if t.name in tx and not any(p in tx for p in t.parents())]
+        roots = [t.name for t in tables if t.name in tx and not any(p in tx for p in t.parents())]
         # child table -> (parent table, fk column) for transactional children
         self.children = defaultdict(list)
         self.child_index = {}
+        self.event_rows = {e: data[e] for e in roots}   # rows cloned as events of their own
         for t in tables:
-            if t.name in tx and t.name not in self.events:
+            if t.name in tx and t.name not in roots:
                 fk = next(f for f in t.foreign_keys if f.ref_table in tx and f.ref_table != t.name)
                 self.children[fk.ref_table].append((t.name, fk.columns[0]))
                 idx = defaultdict(list)
                 for r in data[t.name]:
                     idx[r[fk.columns[0]]].append(r)
                 self.child_index[t.name] = idx
+                if idx.get(None):     # rows with no parent: events of their own
+                    self.event_rows[t.name] = idx[None]
+        self.events = [t.name for t in tables if t.name in self.event_rows]
         self.counts = {t.name: len(data[t.name]) for t in tables}
         self.total = sum(self.counts.values())
         self.first_ids = {t.name: max((r[t.primary_key[0]] for r in data[t.name]), default=0) + 1 for t in tables}
@@ -97,7 +134,7 @@ class Model:
         self.sources = defaultdict(list)
         for e in self.events:
             pk = self.by_name[e].primary_key[0]
-            for r in data[e]:
+            for r in self.event_rows[e]:
                 for name in self._subtree_tables(e, r[pk]):
                     if len(self.sources[name]) < 50:
                         self.sources[name].append((e, r))
@@ -154,31 +191,57 @@ class Model:
     def _select(self, k):
         """The first k rows of each event table, their children, and only the master rows they need."""
         kept = {}
-        for name in self.events:
-            t = self.by_name[name]
-            rows = self.data[name][:k]
-            kept[name] = _filter_self(t, rows)
+        tx = self.transactional
         for t in self.tables:
-            if t.name in self.transactional and t.name not in self.events:
-                fk = next(f for f in t.foreign_keys if f.ref_table in self.transactional and f.ref_table != t.name)
-                parent = self.by_name[fk.ref_table]
-                keys = {r[parent.primary_key[0]] for r in kept[fk.ref_table]}
-                kept[t.name] = _filter_self(t, [r for r in self.data[t.name] if r[fk.columns[0]] in keys])
+            if t.name not in tx:
+                continue
+            link = self.parent_of.get(t.name)
+            first = self.event_rows.get(t.name, [])[:k]
+            if link:
+                parent = self.by_name[link[0]]
+                keys = {r[parent.primary_key[0]] for r in kept[link[0]]}
+                ids = {id(r) for r in first}
+                rows = [r for r in self.data[t.name] if r[link[1]] in keys or id(r) in ids]
+            else:
+                rows = first
+            # A second link to a transaction table (an order line's batch) must point at a kept row: empty it, or
+            # drop the row when it can't be empty.
+            for f in t.foreign_keys:
+                col = f.columns[0]
+                if f.ref_table in tx and f.ref_table != t.name and (not link or col != link[1]):
+                    ref = self.by_name[f.ref_table]
+                    have = {r[ref.primary_key[0]] for r in kept.get(f.ref_table, ())}
+                    if t.column(col).nullable:
+                        rows = [r if r[col] is None or r[col] in have else {**r, col: None} for r in rows]
+                    else:
+                        rows = [r for r in rows if r[col] in have]
+            kept[t.name] = _filter_self(t, rows)
         needed = defaultdict(set)
 
         def need(t, rows):
             for fk in t.foreign_keys:
-                if fk.ref_table in self.transactional or fk.ref_table == t.name:
+                if fk.ref_table in tx or fk.ref_table == t.name:
                     continue
                 col = fk.columns[0]
                 needed[fk.ref_table].update(r[col] for r in rows if r[col] is not None)
 
-        for name in self.transactional:
+        for name in tx:
             need(self.by_name[name], kept[name])
         for t in reversed(self.tables):
             if t.name in self.masters and t.name not in self.leaf_masters:
                 pk = t.primary_key[0]
-                kept[t.name] = [r for r in self.data[t.name] if r[pk] in needed[t.name]]
+                ids = set(needed[t.name])
+                by_pk = {r[pk]: r for r in self.data[t.name]}
+                for f in t.foreign_keys:     # a self reference (a manager, a parent category): keep that row too
+                    if f.ref_table == t.name:
+                        todo = list(ids)
+                        while todo:
+                            r = by_pk.get(todo.pop())
+                            v = r and r[f.columns[0]]
+                            if v is not None and v not in ids:
+                                ids.add(v)
+                                todo.append(v)
+                kept[t.name] = [r for r in self.data[t.name] if r[pk] in ids]
                 need(t, kept[t.name])
         for name in self.leaf_masters:
             t = self.by_name[name]
@@ -187,7 +250,7 @@ class Model:
                 if all(r[f.columns[0]] is None or r[f.columns[0]] in needed[f.ref_table]
                        for f in t.foreign_keys if f.ref_table != name):
                     ok.append(r)
-            kept[name] = ok
+            kept[name] = _filter_self(t, ok)
         return kept
 
     def selection(self, target):
@@ -197,7 +260,7 @@ class Model:
         if target >= self.total:
             result = ({t.name: self.data[t.name] for t in self.tables}, target > self.total)
         else:
-            n = max(len(self.data[e]) for e in self.events)
+            n = max(len(self.event_rows[e]) for e in self.events)
             lo, hi = 1, n
             best = None
             while lo <= hi:
@@ -224,8 +287,8 @@ def _filter_self(t, rows):
         return list(rows)
     pk = t.primary_key[0]
     keys = {r[pk] for r in rows}
-    return [r if all(r[c] is None or r[c] in keys for c in self_fks) else {**r, **{c: None for c in self_fks}}
-            for r in rows]
+    return [r if all(r[c] is None or r[c] in keys for c in self_fks)
+            else {**r, **{c: None for c in self_fks if r[c] not in keys}} for r in rows]
 
 
 # ---------- cloning ----------
@@ -268,14 +331,23 @@ def _unique_text(value, new_id, old_day, new_day, max_len):
 class Cloner:
     """Clones fixture rows with new IDs, keeping unique values unique across everything generated."""
 
-    def __init__(self, model, next_ids, base_masters=None, rng=None):
+    def __init__(self, model, next_ids, base_masters=None, rng=None, fresh=False, sideways=None):
+        """fresh: a delta batch. Rows of earlier batches and of a generated initial load aren't known here, so a
+        unique combination of master links (a warehouse and product) is made unique with a master row new in this
+        batch. sideways: {transaction table: ids} rows a second link may point at when the base is a subset (rows
+        other rows already point at sideways, which are never deleted)."""
         self.m = model
+        self.fresh = fresh
+        self.sideways = sideways
         self.next_ids = dict(next_ids)
         self.rng = rng or random.Random(0)
         self.base_masters = base_masters      # {master table: [pk values]} when the base is a subset
         self.base_master_sets = {k: set(v) for k, v in (base_masters or {}).items()}
         self.new_masters = defaultdict(list)
         self.used_new = defaultdict(set)
+        self._value_cache = {}
+        self.extended = defaultdict(set)      # {one-to-one master table: master ids that got a row in this run}
+        self.last_id = None
         self.taken = {}
         for t in model.tables:
             for _, cols in t.uniques:
@@ -289,7 +361,11 @@ class Cloner:
             return value
         if self.base_masters is not None and value not in self.base_master_sets.get(table, ()):
             choices = self.base_masters.get(table)
-            return self.rng.choice(choices) if choices else value
+            if choices:
+                return self.rng.choice(choices)
+            if self.new_masters[table]:   # the subset has no row of this table: use one this batch inserted
+                value = self.rng.choice(self.new_masters[table])
+                self.used_new[table].add(value)
         return value
 
     def clone(self, t, r, days, emit, parent=None, allow_new_masters=False):
@@ -309,6 +385,20 @@ class Cloner:
                 row[col] = parent[1]
             elif fk.ref_table in self.m.masters:
                 row[col] = self._master_value(fk.ref_table, old, allow_new_masters)
+            elif self.sideways is not None and old not in self.sideways.get(fk.ref_table, ()):
+                ok = sorted(self.sideways.get(fk.ref_table, ()))
+                if t.column(col).nullable:
+                    row[col] = None
+                elif ok:
+                    row[col] = self.rng.choice(ok)
+                else:
+                    return 0
+        ext = self.m.extensions.get(t.name)
+        if ext:   # one-to-one row of a master row: give it a master row new in this batch that has none yet
+            free = next((v for v in self.new_masters[ext] if v not in self.extended[t.name]), None)
+            if free is None:
+                return 0
+            row[pk] = free
         anchor = _anchor_date(t, r)
         if days:
             for c in t.columns:
@@ -325,10 +415,18 @@ class Cloner:
                 while hash((value,)) in taken:
                     value = _unique_text(value + "x", new_id, None, None, max_len)
                 row[cols[0]] = value
+            elif self.fresh and self._needs_fresh(t, cols, parent):
+                if not self._fresh_combo(t, row, cols, taken):
+                    return 0
             elif hash(tuple(row[c] for c in cols)) in taken and not self._fix_combo(t, row, cols, taken):
                 return 0
             taken.add(hash(tuple(row[c] for c in cols)))
-        self.next_ids[t.name] = new_id + 1
+        if ext:
+            self.extended[t.name].add(row[pk])
+            self.used_new[ext].add(row[pk])    # the master row is now in use, so it is never deleted
+        else:
+            self.next_ids[t.name] = new_id + 1
+        self.last_id = row[pk]
         emit(t.name, row)
         count = 1
         for child, col in self.m.children.get(t.name, ()):
@@ -337,12 +435,47 @@ class Cloner:
         return count
 
     def new_master(self, t, r, emit):
-        pk = t.primary_key[0]
-        before = self.next_ids[t.name]
         if self.clone(t, r, 0, emit):
-            self.new_masters[t.name].append(before)
+            self.new_masters[t.name].append(self.last_id)
             return 1
         return 0
+
+    def _needs_fresh(self, t, cols, parent):
+        """A unique key of master links and plain values only: no date, no new key of this clone."""
+        if any(c in t.primary_key or t.column(c).type in _DATE_TYPES for c in cols):
+            return False
+        for f in t.foreign_keys:
+            if f.columns[0] in cols and (f.ref_table in self.m.transactional or f.ref_table == t.name):
+                return False
+        return any(f.columns[0] in cols and f.ref_table in self.m.masters for f in t.foreign_keys)
+
+    def _fresh_combo(self, t, row, cols, taken):
+        """Point one master link of the key at a master row new in this batch, so the combination is unused."""
+        for col in reversed(cols):
+            fk = next((f for f in t.foreign_keys if f.columns == [col] and f.ref_table in self.m.masters
+                       and f.ref_table != t.name), None)
+            if not fk or not self.new_masters[fk.ref_table]:
+                continue
+            # other values a key column may take (an address type), when every new master row has this one
+            others = [[(c, v) for v in self._values(t, c) if v != row[c]] for c in cols if c != col]
+            for cand in self.new_masters[fk.ref_table]:
+                for change in [()] + [(cv,) for group in others for cv in group]:
+                    trial = {**row, col: cand, **dict(change)}
+                    if hash(tuple(trial[c] for c in cols)) not in taken and t.valid(trial):
+                        row.update(trial)
+                        self.used_new[fk.ref_table].add(cand)
+                        return True
+        return False
+
+    def _values(self, t, col):
+        """The values a column takes: its CHECK list, else its distinct fixture values when there are a few."""
+        allowed = t.allowed_values(col)
+        if allowed:
+            return allowed
+        if (t.name, col) not in self._value_cache:
+            seen = sorted({r[col] for r in self.m.data[t.name] if r[col] is not None}, key=str)
+            self._value_cache[(t.name, col)] = seen if len(seen) <= 12 else []
+        return self._value_cache[(t.name, col)]
 
     def _fix_combo(self, t, row, cols, taken):
         """Repoint one foreign-key column of a composite unique key until the combination is unused."""
@@ -353,6 +486,8 @@ class Cloner:
             parent = self.m.by_name[fk.ref_table]
             if self.base_masters is not None and fk.ref_table in self.base_masters:
                 candidates = list(self.base_masters[fk.ref_table])
+            elif self.sideways is not None and fk.ref_table in self.m.transactional:
+                candidates = sorted(self.sideways.get(fk.ref_table, ()))
             else:
                 candidates = [x[parent.primary_key[0]] for x in self.m.data[fk.ref_table]]
             self.rng.shuffle(candidates)
@@ -393,11 +528,11 @@ def initial(model, target, emit, progress=None):
     if not generated:
         return dict(model.first_ids)
     cloner = Cloner(model, model.first_ids)
-    events = [(model.by_name[e], model.data[e]) for e in model.events]
-    # Added event tables grow in proportion to their size next to the company's biggest event table, instead of one
-    # clone per round each. Without added tables nothing changes, so earlier loads replay the same.
-    ref = max((len(model.data[e]) for e in model.events if e not in model.custom), default=0)
-    share = {e: min(1.0, len(model.data[e]) / ref) if ref else 1.0 for e in model.custom}
+    events = [(model.by_name[e], model.event_rows[e]) for e in model.events]
+    # Event tables grow in proportion to their size next to the company's biggest event table: one order clone per
+    # round, a store clone only now and then.
+    ref = max((len(model.event_rows[e]) for e in model.events if e not in model.custom), default=0)
+    share = {e: min(1.0, len(model.event_rows[e]) / ref) if ref else 1.0 for e in model.events}
     i = 0
     while produced < target:
         for t, rows in events:
@@ -422,8 +557,16 @@ _TEXT_TYPES = ("varchar", "nvarchar", "char", "nchar")
 
 def _changed(t, row, batch, rows=None):
     """A copy of row with one business column changed (varies by batch), or None if nothing sensible to change.
-    Tries, in order: a status-like column with allowed values, an amount, a count, a yes/no flag, then a text value
-    (region, city, ...) taken from another row of `rows`."""
+    Tries, in order: a status-like column with allowed values, an amount, a count, a yes/no flag, a text value
+    (region, city, ...) taken from another row of `rows`, then a date moved a few days later. The first change that
+    passes every CHECK constraint of the table wins (a refund amount only with status Refunded, and so on)."""
+    for u in _candidates(t, row, batch, rows):
+        if t.valid(u):
+            return u
+    return None
+
+
+def _candidates(t, row, batch, rows):
     fk_cols = {c for fk in t.foreign_keys for c in fk.columns}
     unique_cols = {c for _, cols in t.uniques for c in cols}
     fixed = set(t.primary_key) | fk_cols | unique_cols
@@ -433,25 +576,30 @@ def _changed(t, row, batch, rows=None):
         if allowed and len(allowed) > 1 and row[col.name] in allowed:
             i = allowed.index(row[col.name])
             step = batch % len(allowed) or 1
-            return {**row, col.name: allowed[(i + step) % len(allowed)]}
+            for k in range(len(allowed) - 1):
+                yield {**row, col.name: allowed[(i + step + k) % len(allowed)]}
     for col in free:
         if col.type in ("decimal", "numeric", "money") and not t.allowed_values(col.name):
             scale = col.args[1] if len(col.args) == 2 else 2
-            factor = Decimal(1) + Decimal(batch % 9 + 1) / 100
-            return {**row, col.name: (row[col.name] * factor).quantize(Decimal(1).scaleb(-scale), ROUND_HALF_UP)}
+            for pct in (batch % 9 + 1, -(batch % 9 + 1)):
+                factor = Decimal(1) + Decimal(pct) / 100
+                yield {**row, col.name: (row[col.name] * factor).quantize(Decimal(1).scaleb(-scale), ROUND_HALF_UP)}
     for col in free:
         if col.type in _INT_TYPES and not t.allowed_values(col.name):
-            return {**row, col.name: row[col.name] + batch % 5 + 1}
+            yield {**row, col.name: row[col.name] + batch % 5 + 1}
+            yield {**row, col.name: row[col.name] - 1}
     for col in free:
         if col.type == "bit":
             v = row[col.name]
-            return {**row, col.name: (not v) if isinstance(v, bool) else 1 - int(v)}
+            yield {**row, col.name: (not v) if isinstance(v, bool) else 1 - int(v)}
     for col in sorted(free, key=lambda c: c.name.lower().endswith("name")):
         if col.type in _TEXT_TYPES and rows and not t.allowed_values(col.name):
             values = sorted({r[col.name] for r in rows[:500] if r.get(col.name) and r[col.name] != row[col.name]})
             if values:
-                return {**row, col.name: values[batch % len(values)]}
-    return None
+                yield {**row, col.name: values[batch % len(values)]}
+    for col in reversed(free):   # last resort: the latest date (an end, due or delivery date) a few days later
+        if col.type in _DATE_TYPES:
+            yield {**row, col.name: _shift(col, row[col.name], batch % 5 + 1)}
 
 
 class _Found(Exception):
@@ -619,10 +767,12 @@ def delta(model, base_target, batch, records, next_ids, seed, emit, progress=Non
         found, subtrees = _replay(model, base_target, dict(wanted), roots)
     else:
         found, subtrees = {}, defaultdict(dict)
+        kept_by = {n: {r[pk_of[n]]: r for r in rows} for n, rows in kept.items()}
         for n, ids in roots.items():
             for r in kept[n]:
-                if r[pk_of[n]] in ids:
-                    subtrees[n][r[pk_of[n]]] = model.subtree(n, r)
+                if r[pk_of[n]] in ids:   # the subtree as the initial load has it (a subset drops some rows)
+                    subtrees[n][r[pk_of[n]]] = [(c, kept_by[c][x[pk_of[c]]]) for c, x in model.subtree(n, r)
+                                                if x[pk_of[c]] in kept_by[c]]
 
     # Delete subtrees whose rows are all deletable; skip rows an earlier batch already deleted.
     to_delete = defaultdict(dict)
@@ -730,7 +880,8 @@ def delta(model, base_target, batch, records, next_ids, seed, emit, progress=Non
     # ----- inserts -----
     base_masters = None if generated or base_target >= model.total else {
         m: [r[pk_of[m]] for r in kept[m]] for m in model.masters}
-    cloner = Cloner(model, next_ids, base_masters, rng)
+    cloner = Cloner(model, next_ids, base_masters, rng, fresh=True,
+                    sideways=None if generated or base_target >= model.total else protected)
     inserts = 0
     inserted = defaultdict(int)
     new_master_rows = defaultdict(list)
@@ -756,11 +907,15 @@ def delta(model, base_target, batch, records, next_ids, seed, emit, progress=Non
                 c, r = p, tree_rows[parent]
         emit(name, {**row, "change_type": "INSERT", **extra})
 
-    # Master rows: at least one per table (master tables stay small: at most about 2% new rows per batch).
+    # Master rows: at least two per table, so a table whose unique key needs a new master row (an address per customer
+    # and type) still finds one for the row deleted at the end of the batch. Master tables stay small: at most about
+    # 2% new rows per batch.
     for n in model.masters:
         t = model.by_name[n]
-        k = max(1, min(round(want_inserts * NEW_MASTER_SHARE / max(1, len(model.masters))),
-                       max(1, round(model.counts[n] * 0.02))))
+        k = max(2, min(round(want_inserts * NEW_MASTER_SHARE / max(1, len(model.masters))),
+                       round(model.counts[n] * 0.02)))
+        if n in model.extensions and n in need_same_batch:   # keep one new master row free for the row below
+            k = min(k, len(cloner.new_masters[model.extensions[n]]) - 1)
         source = kept[n] or model.data[n]
         for _ in range(k * 3):
             if inserted[n] >= k:
@@ -778,18 +933,20 @@ def delta(model, base_target, batch, records, next_ids, seed, emit, progress=Non
                 same_batch.append((n, new_master_rows[n][before]))
                 break
 
-    event_sources = [(model.by_name[e], kept[e] or model.data[e]) for e in model.events]
+    def event_rows(e):   # the event rows of the initial load (rows with no parent, for a child table)
+        link = model.parent_of.get(e)
+        rows = [r for r in kept[e] if not link or r[link[1]] is None]
+        return rows or model.event_rows[e]
+
+    event_sources = [(model.by_name[e], event_rows(e)) for e in model.events]
 
     def clone_event(t, r):
         anchor = _anchor_date(t, r)
         return cloner.clone(t, r, (day - anchor).days if anchor else 0, emit_insert, allow_new_masters=True)
 
-    weights = [len(model.data[t.name]) for t, _ in event_sources]
-    while inserts < want_inserts:
-        if model.custom:   # added tables get their share of the inserts, by size
-            t, rows = rng.choices(event_sources, weights)[0]
-        else:
-            t, rows = event_sources[rng.randrange(len(event_sources))]
+    weights = [len(model.event_rows[t.name]) for t, _ in event_sources]
+    while inserts < want_inserts:   # each event table gets its share of the inserts, by size
+        t, rows = rng.choices(event_sources, weights)[0]
         inserts += clone_event(t, rows[rng.randrange(len(rows))])
         if progress and inserts % 2000 < 5:
             progress(updates + deletes + inserts)

@@ -1,0 +1,12 @@
+{"category_id":1,"category_name":"Home","parent_category_id":null,"op":"I","source_updated_at":"2026-01-01T00:00:00+00:00","source_system":"STORE_POS","source_batch_id":"BATCH_20260101_001"}
+{"category_id":2,"category_name":"Kitchen","parent_category_id":null,"op":"I","source_updated_at":"2026-01-01T00:00:01+00:00","source_system":"STORE_POS","source_batch_id":"BATCH_20260101_001"}
+{"category_id":3,"category_name":"Lifestyle","parent_category_id":null,"op":"I","source_updated_at":"2026-01-01T00:00:02+00:00","source_system":"STORE_POS","source_batch_id":"BATCH_20260101_001"}
+{"category_id":4,"category_name":"Bath & Towels","parent_category_id":1,"op":"I","source_updated_at":"2026-01-01T00:00:03+00:00","source_system":"STORE_POS","source_batch_id":"BATCH_20260101_001"}
+{"category_id":5,"category_name":"Home Decor","parent_category_id":1,"op":"I","source_updated_at":"2026-01-01T00:00:04+00:00","source_system":"STORE_POS","source_batch_id":"BATCH_20260101_001"}
+{"category_id":6,"category_name":"Cleaning","parent_category_id":1,"op":"I","source_updated_at":"2026-01-01T00:00:05+00:00","source_system":"STORE_POS","source_batch_id":"BATCH_20260101_001"}
+{"category_id":7,"category_name":"Kitchen & Dining","parent_category_id":2,"op":"I","source_updated_at":"2026-01-01T00:00:06+00:00","source_system":"STORE_POS","source_batch_id":"BATCH_20260101_001"}
+{"category_id":8,"category_name":"Bags & Travel","parent_category_id":3,"op":"I","source_updated_at":"2026-01-01T00:00:07+00:00","source_system":"STORE_POS","source_batch_id":"BATCH_20260101_001"}
+{"category_id":9,"category_name":"Office & Lighting","parent_category_id":3,"op":"I","source_updated_at":"2026-01-01T00:00:08+00:00","source_system":"STORE_POS","source_batch_id":"BATCH_20260101_001"}
+{"category_id":10,"category_name":"Fitness","parent_category_id":3,"op":"I","source_updated_at":"2026-01-01T00:00:09+00:00","source_system":"STORE_POS","source_batch_id":"BATCH_20260101_001"}
+{"category_id":11,"category_name":"Garden","parent_category_id":3,"op":"I","source_updated_at":"2026-01-01T00:00:10+00:00","source_system":"STORE_POS","source_batch_id":"BATCH_20260101_001"}
+{"category_id":12,"category_name":"Pet","parent_category_id":3,"op":"I","source_updated_at":"2026-01-01T00:00:11+00:00","source_system":"STORE_POS","source_batch_id":"BATCH_20260101_001"}

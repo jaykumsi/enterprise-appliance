@@ -79,12 +79,12 @@ def _check_slug(slug):
 
 @lru_cache(maxsize=16)
 def schema(slug):
-    return tsql.parse_schema(_fetch(slug, "schema_solution.sql"))
+    return tsql.parse_schema(_fetch(slug, "full/schema_solution.sql"))
 
 
 @lru_cache(maxsize=3)
 def company_data(slug):
-    return tsql.parse_data(_fetch(slug, "data_setup.sql"), schema(slug))
+    return tsql.parse_data(_fetch(slug, "full/data_setup.sql"), schema(slug))
 
 
 def _names(slug):

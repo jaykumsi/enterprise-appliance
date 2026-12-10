@@ -1,0 +1,1035 @@
+{
+ "slug": "brokerage",
+ "title": "Brokerage",
+ "business": "Trace clients and accounts through securities, trade orders and partial executions. Reconcile filled quantities and weighted average execution prices.",
+ "fixture_notes": "`routing_category` A=market, B=limit, C=scheduled. All orders are Buy per the schema. Securities and prices are fictional; Closed orders fully fill, Open partially fill, Pending have no executions.",
+ "tables": [
+  {
+   "name": "Clients",
+   "key": "ClientID",
+   "columns": [
+    {
+     "name": "ClientID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ClientName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ClientReference",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Email",
+     "type": "varchar(100)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "ClientReference",
+    "Email"
+   ],
+   "checks": [
+    "LEN(LTRIM(RTRIM(ClientName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "Synthetic individual brokerage clients; each can hold multiple accounts.",
+   "row_count": 100,
+   "extension": false
+  },
+  {
+   "name": "Securities",
+   "key": "SecurityID",
+   "columns": [
+    {
+     "name": "SecurityID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "SecurityName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Symbol",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "AssetClass",
+     "type": "varchar(10)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "Symbol"
+   ],
+   "checks": [
+    "AssetClass IN ('Stock','ETF')",
+    "LEN(LTRIM(RTRIM(SecurityName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "Fictitious stock and ETF instruments with unique symbols.",
+   "row_count": 50,
+   "extension": false
+  },
+  {
+   "name": "BrokerageAccounts",
+   "key": "AccountID",
+   "columns": [
+    {
+     "name": "AccountID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "AccountName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "AccountNumber",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Region",
+     "type": "varchar(10)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ClientID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "AccountNumber"
+   ],
+   "checks": [
+    "LEN(LTRIM(RTRIM(AccountName))) > 0"
+   ],
+   "fks": [
+    {
+     "column": "ClientID",
+     "parent": "Clients",
+     "key": "ClientID"
+    }
+   ],
+   "purpose": "Each brokerage account belongs to one client; Region is the servicing region.",
+   "row_count": 100,
+   "extension": false
+  },
+  {
+   "name": "TradeOrders",
+   "key": "OrderID",
+   "columns": [
+    {
+     "name": "OrderID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "AccountID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "OrderReference",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "RoutingCategory",
+     "type": "varchar(10)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "WorkflowStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL DEFAULT ('Open')",
+     "sample": null
+    },
+    {
+     "name": "EstimatedValue",
+     "type": "decimal(12,2)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "RequestedQuantity",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "OrderDate",
+     "type": "date",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "SubmittedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "RecordedAt",
+     "type": "datetimeoffset(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Note",
+     "type": "nvarchar(100)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "BackupNote",
+     "type": "nvarchar(100)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "ParentOrderID",
+     "type": "int",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "SecurityID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Side",
+     "type": "varchar(3)",
+     "rule": "NOT NULL DEFAULT ('Buy')",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "OrderReference"
+   ],
+   "checks": [
+    "RoutingCategory IN ('A','B','C')",
+    "WorkflowStatus IN ('Open','Closed','Pending')",
+    "EstimatedValue >= 0",
+    "RequestedQuantity > 0",
+    "ParentOrderID IS NULL OR ParentOrderID <> OrderID",
+    "Side = 'Buy'",
+    "LEN(LTRIM(RTRIM(OrderReference))) > 0"
+   ],
+   "fks": [
+    {
+     "column": "AccountID",
+     "parent": "BrokerageAccounts",
+     "key": "AccountID"
+    },
+    {
+     "column": "ParentOrderID",
+     "parent": "TradeOrders",
+     "key": "OrderID"
+    },
+    {
+     "column": "SecurityID",
+     "parent": "Securities",
+     "key": "SecurityID"
+    }
+   ],
+   "purpose": "The main business event. The optional parent ID links an event to a related earlier event.",
+   "row_count": 240,
+   "extension": false
+  },
+  {
+   "name": "Executions",
+   "key": "ExecutionID",
+   "columns": [
+    {
+     "name": "ExecutionID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "OrderID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ExecutionReference",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ExecutedQuantity",
+     "type": "decimal(12,4)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ExecutionPrice",
+     "type": "decimal(12,4)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ExecutedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "ExecutionReference"
+   ],
+   "checks": [
+    "ExecutedQuantity > 0",
+    "ExecutionPrice > 0",
+    "LEN(LTRIM(RTRIM(ExecutionReference))) > 0"
+   ],
+   "fks": [
+    {
+     "column": "OrderID",
+     "parent": "TradeOrders",
+     "key": "OrderID"
+    }
+   ],
+   "purpose": "Individual partial fills. Total fills must not exceed the requested order quantity; this cross-row rule is validated by reconciliation.",
+   "row_count": 304,
+   "extension": false
+  },
+  {
+   "name": "ClientProfiles",
+   "key": "ClientID",
+   "columns": [
+    {
+     "name": "ClientID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "DateOfBirth",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Phone",
+     "type": "varchar(20)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TaxIdMasked",
+     "type": "varchar(11)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "KycStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "RiskTolerance",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "InvestmentObjective",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AnnualIncomeBand",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ClientSince",
+     "type": "date",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "ClientID",
+     "parent": "Clients",
+     "key": "ClientID"
+    }
+   ],
+   "unique": [],
+   "checks": [
+    "RiskTolerance IN ('Conservative','Moderate','Aggressive')"
+   ],
+   "purpose": "Suitability profile (1:1 with clients). client_since = the earliest account opened_date.",
+   "extension": true,
+   "row_count": 100
+  },
+  {
+   "name": "ClientAddresses",
+   "key": "AddressID",
+   "columns": [
+    {
+     "name": "AddressID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ClientID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AddressType",
+     "type": "varchar(20)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Line1",
+     "type": "nvarchar(100)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Line2",
+     "type": "nvarchar(50)",
+     "rule": "NULL"
+    },
+    {
+     "name": "City",
+     "type": "nvarchar(50)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "State",
+     "type": "varchar(2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PostalCode",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CountryCode",
+     "type": "varchar(2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "IsPrimary",
+     "type": "bit",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "ClientID",
+     "parent": "Clients",
+     "key": "ClientID"
+    }
+   ],
+   "unique": [
+    "ClientID, AddressType"
+   ],
+   "checks": [],
+   "purpose": "Postal addresses. Each client has exactly one primary address (Home); about 30% also have a Mailing address.",
+   "extension": true,
+   "row_count": 134
+  },
+  {
+   "name": "Advisors",
+   "key": "AdvisorID",
+   "columns": [
+    {
+     "name": "AdvisorID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "FirstName",
+     "type": "nvarchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "LastName",
+     "type": "nvarchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Region",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "LicenseNumber",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "HireDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [],
+   "unique": [
+    "LicenseNumber"
+   ],
+   "checks": [],
+   "purpose": "Financial advisors, five per region.",
+   "extension": true,
+   "row_count": 20
+  },
+  {
+   "name": "AccountAdvisors",
+   "key": "AccountAdvisorID",
+   "columns": [
+    {
+     "name": "AccountAdvisorID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AccountID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AdvisorID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "StartDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "EndDate",
+     "type": "date",
+     "rule": "NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "AccountID",
+     "parent": "BrokerageAccounts",
+     "key": "AccountID"
+    },
+    {
+     "column": "AdvisorID",
+     "parent": "Advisors",
+     "key": "AdvisorID"
+    }
+   ],
+   "unique": [
+    "AccountID, StartDate"
+   ],
+   "checks": [
+    "EndDate IS NULL OR EndDate >= StartDate"
+   ],
+   "purpose": "Advisor assignment history (type-2 style). The current advisor has end_date NULL; about 15% of accounts changed advisor on 2024-07-01. Advisors serve their own region.",
+   "extension": true,
+   "row_count": 117
+  },
+  {
+   "name": "AccountDetails",
+   "key": "AccountID",
+   "columns": [
+    {
+     "name": "AccountID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AccountType",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OpenedDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AccountStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "MarginEnabled",
+     "type": "bit",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TaxTreatment",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "AccountID",
+     "parent": "BrokerageAccounts",
+     "key": "AccountID"
+    }
+   ],
+   "unique": [],
+   "checks": [
+    "AccountType IN ('Individual','Retirement')",
+    "TaxTreatment IN ('Taxable','TaxDeferred')"
+   ],
+   "purpose": "Account details (1:1). Retirement accounts are tax-deferred and never margin-enabled.",
+   "extension": true,
+   "row_count": 100
+  },
+  {
+   "name": "SecurityDetails",
+   "key": "SecurityID",
+   "columns": [
+    {
+     "name": "SecurityID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Sector",
+     "type": "varchar(16)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ExchangeCode",
+     "type": "varchar(5)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CurrencyCode",
+     "type": "varchar(3)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ListingDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ExpenseRatioPercent",
+     "type": "decimal(5,2)",
+     "rule": "NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "SecurityID",
+     "parent": "Securities",
+     "key": "SecurityID"
+    }
+   ],
+   "unique": [],
+   "checks": [],
+   "purpose": "Sector and listing details (1:1 with securities). Only ETFs have an expense ratio. RDX is a fictional exchange.",
+   "extension": true,
+   "row_count": 50
+  },
+  {
+   "name": "DailyPrices",
+   "key": "PriceID",
+   "columns": [
+    {
+     "name": "PriceID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "SecurityID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PriceDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OpenPrice",
+     "type": "decimal(12,4)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "HighPrice",
+     "type": "decimal(12,4)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "LowPrice",
+     "type": "decimal(12,4)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ClosePrice",
+     "type": "decimal(12,4)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Volume",
+     "type": "int",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "SecurityID",
+     "parent": "Securities",
+     "key": "SecurityID"
+    }
+   ],
+   "unique": [
+    "SecurityID, PriceDate"
+   ],
+   "checks": [
+    "LowPrice > 0",
+    "HighPrice >= LowPrice",
+    "OpenPrice BETWEEN LowPrice AND HighPrice",
+    "ClosePrice BETWEEN LowPrice AND HighPrice",
+    "Volume >= 0"
+   ],
+   "purpose": "Daily OHLC prices for every calendar day of 2024 (this fictional market trades daily). Every execution price lies between that day's low_price and high_price.",
+   "extension": true,
+   "row_count": 18300
+  },
+  {
+   "name": "Commissions",
+   "key": "CommissionID",
+   "columns": [
+    {
+     "name": "CommissionID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ExecutionID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CommissionAmount",
+     "type": "decimal(10,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "RegulatoryFee",
+     "type": "decimal(10,2)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "ExecutionID",
+     "parent": "Executions",
+     "key": "ExecutionID"
+    }
+   ],
+   "unique": [
+    "ExecutionID"
+   ],
+   "checks": [
+    "CommissionAmount >= 0",
+    "RegulatoryFee >= 0"
+   ],
+   "purpose": "Charges per execution: ETFs trade commission-free; stocks pay 0.05% of notional with a 1.00 minimum. Execution prices exclude these charges.",
+   "extension": true,
+   "row_count": 304
+  },
+  {
+   "name": "Positions",
+   "key": "PositionID",
+   "columns": [
+    {
+     "name": "PositionID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AccountID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "SecurityID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AsOfDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Quantity",
+     "type": "decimal(14,4)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AverageCost",
+     "type": "decimal(12,4)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "MarketValue",
+     "type": "decimal(14,2)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "AccountID",
+     "parent": "BrokerageAccounts",
+     "key": "AccountID"
+    },
+    {
+     "column": "SecurityID",
+     "parent": "Securities",
+     "key": "SecurityID"
+    }
+   ],
+   "unique": [
+    "AccountID, SecurityID, AsOfDate"
+   ],
+   "checks": [
+    "Quantity > 0",
+    "AverageCost > 0"
+   ],
+   "purpose": "Holdings on 2024-12-31. quantity = sum of executed quantity per account and security (all orders are buys); average_cost = the quantity-weighted execution price; market_value = quantity × the 2024-12-31 close.",
+   "extension": true,
+   "row_count": 225
+  },
+  {
+   "name": "Dividends",
+   "key": "DividendID",
+   "columns": [
+    {
+     "name": "DividendID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "SecurityID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ExDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PayDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AmountPerShare",
+     "type": "decimal(10,4)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "SecurityID",
+     "parent": "Securities",
+     "key": "SecurityID"
+    }
+   ],
+   "unique": [
+    "SecurityID, ExDate"
+   ],
+   "checks": [
+    "AmountPerShare > 0",
+    "PayDate > ExDate"
+   ],
+   "purpose": "Quarterly cash dividends declared by dividend-paying stocks.",
+   "extension": true,
+   "row_count": 48
+  },
+  {
+   "name": "CashTransactions",
+   "key": "CashTransactionID",
+   "columns": [
+    {
+     "name": "CashTransactionID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AccountID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TransactionDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TransactionType",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Amount",
+     "type": "decimal(14,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Description",
+     "type": "nvarchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "SecurityID",
+     "type": "int",
+     "rule": "NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "AccountID",
+     "parent": "BrokerageAccounts",
+     "key": "AccountID"
+    },
+    {
+     "column": "SecurityID",
+     "parent": "Securities",
+     "key": "SecurityID"
+    }
+   ],
+   "unique": [],
+   "checks": [
+    "TransactionType IN ('Deposit','AdvisoryFee','Dividend')",
+    "Amount > 0",
+    "(TransactionType = 'Dividend' AND SecurityID IS NOT NULL) OR (TransactionType <> 'Dividend' AND SecurityID IS NULL)"
+   ],
+   "purpose": "Cash movements. Accounts are funded before their first trade. Dividend amount = shares held before the ex_date × amount_per_share, paid on pay_date. Amounts are unsigned: deposits and dividends add cash, fees remove it.",
+   "extension": true,
+   "row_count": 1004
+  },
+  {
+   "name": "AccountBeneficiaries",
+   "key": "BeneficiaryID",
+   "columns": [
+    {
+     "name": "BeneficiaryID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AccountID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "FullName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Relationship",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "SharePercent",
+     "type": "decimal(5,2)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "AccountID",
+     "parent": "BrokerageAccounts",
+     "key": "AccountID"
+    }
+   ],
+   "unique": [],
+   "checks": [
+    "SharePercent > 0 AND SharePercent <= 100"
+   ],
+   "purpose": "Beneficiaries of retirement accounts. Shares per account sum to 100.",
+   "extension": true,
+   "row_count": 46
+  },
+  {
+   "name": "TradeOrderStatusHistory",
+   "key": "StatusHistoryID",
+   "columns": [
+    {
+     "name": "StatusHistoryID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OrderID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "FromStatus",
+     "type": "varchar(10)",
+     "rule": "NULL"
+    },
+    {
+     "name": "ToStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ChangedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "OrderID",
+     "parent": "TradeOrders",
+     "key": "OrderID"
+    }
+   ],
+   "unique": [
+    "OrderID, ToStatus"
+   ],
+   "checks": [
+    "ToStatus IN ('Pending','Open','Closed')",
+    "FromStatus IS NULL OR FromStatus IN ('Pending','Open')"
+   ],
+   "purpose": "Workflow history of trade orders: Pending → Open → Closed. The latest row per trade order matches its current status. This is the administrative workflow; derive fill status from executed quantities.",
+   "extension": true,
+   "row_count": 672
+  }
+ ]
+}

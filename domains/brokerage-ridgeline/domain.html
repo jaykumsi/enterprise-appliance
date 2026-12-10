@@ -73,7 +73,7 @@
   </section>
   <script type="text/markdown" id="dg-md"># Ridgeline Securities: domain, architecture and data flow
 
-[Ridgeline home](index.html) · [Table definitions](sql/questions/DOMAIN_GUIDE.md) · [AWS Control Tower](control-tower.html)
+[Ridgeline home](index.html) · [Table definitions](sql/questions/DOMAIN_GUIDE.md) · [Full data dictionary](lakehouse/README.md) · [Lakehouse project](lakehouse/PROJECT.md) · [AWS Control Tower](control-tower.html)
 
 This guide is the story behind the Ridgeline data. Read it once from top to bottom, then do the hands-on checklist at the end. After that you should be able to answer the interview request *"Walk me through a project you worked on"* with confidence: the business, the data model, the architecture, how data moves from source to target, and how the reports are produced.
 
@@ -148,17 +148,34 @@ Interviewers in this industry use these words. Our tables use some of them direc
 
 ## 3. The data model
 
-The source is a normalised **OLTP** (transaction processing) database: 5 tables in the `brokerage` schema of SQL Server.
+The source is a normalised **OLTP** (transaction processing) database: 18 tables in the `brokerage` schema of SQL Server, 21,914 rows in the sample data. This is the whole source system, the way a real brokerage company has it. The SQL course questions use 5 of these tables (marked ★ below: `Clients`, `Securities`, `BrokerageAccounts`, `TradeOrders`, `Executions`); the other 13 are the systems around them (people, reference data, details, history). Every target (S3, RDS, DynamoDB, DocumentDB, the streams) gets all 18.
+
+The scripts: [`sql/full/schema_solution.sql`](sql/full/schema_solution.sql) creates every table and [`sql/full/data_setup.sql`](sql/full/data_setup.sql) loads the rows, in SQL Server. The same data as CSV, JSON and Parquet, with a column dictionary and a Databricks project, is in the [lakehouse folder](lakehouse/README.md).
 
 ```text
-Clients            1 ──< many  BrokerageAccounts  via ClientID
-BrokerageAccounts  1 ──< many  TradeOrders        via AccountID
-TradeOrders        1 ──< many  TradeOrders        via ParentOrderID   (self-reference: links to an earlier row)
-Securities         1 ──< many  TradeOrders        via SecurityID
-TradeOrders        1 ──< many  Executions         via OrderID
+Clients                  1 ──< many  BrokerageAccounts        via ClientID
+BrokerageAccounts        1 ──< many  TradeOrders              via AccountID
+TradeOrders              1 ──< many  TradeOrders              via ParentOrderID   (self-reference: links to an earlier row)
+Securities               1 ──< many  TradeOrders              via SecurityID
+TradeOrders              1 ──< many  Executions               via OrderID
+Clients                  1 ──── 1    ClientProfiles           via ClientID
+Clients                  1 ──< many  ClientAddresses          via ClientID
+BrokerageAccounts        1 ──< many  AccountAdvisors          via AccountID
+Advisors                 1 ──< many  AccountAdvisors          via AdvisorID
+BrokerageAccounts        1 ──── 1    AccountDetails           via AccountID
+Securities               1 ──── 1    SecurityDetails          via SecurityID
+Securities               1 ──< many  DailyPrices              via SecurityID
+Executions               1 ──< many  Commissions              via ExecutionID
+BrokerageAccounts        1 ──< many  Positions                via AccountID
+Securities               1 ──< many  Positions                via SecurityID
+Securities               1 ──< many  Dividends                via SecurityID
+BrokerageAccounts        1 ──< many  CashTransactions         via AccountID
+Securities               1 ──< many  CashTransactions         via SecurityID
+BrokerageAccounts        1 ──< many  AccountBeneficiaries     via AccountID
+TradeOrders              1 ──< many  TradeOrderStatusHistory  via OrderID
 ```
 
-Read each line as "one parent row has many child rows". Every foreign key uses NO ACTION: a parent can't be deleted while children point to it.
+Read each line as "one parent row has many child rows" (`1 ──── 1`: exactly one, a detail table that shares the parent's key). Every foreign key uses NO ACTION: a parent can't be deleted while children point to it.
 
 ### The tables and their grain
 
@@ -166,15 +183,28 @@ Read each line as "one parent row has many child rows". Every foreign key uses N
 
 | Table | Kind | Grain (one row is…) | Keys | Rules (CHECK) |
 |---|---|---|---|---|
-| `Clients` | Master | one client | PK `ClientID`; unique `ClientReference`, `Email` | — |
-| `Securities` | Master | one security (instrument) | PK `SecurityID`; unique `Symbol` | `AssetClass IN ('Stock','ETF')` |
-| `BrokerageAccounts` | Master | one account of one client | PK `AccountID`; unique `AccountNumber` | — |
-| `TradeOrders` | Transaction | one order for one security in one account | PK `OrderID`; unique `OrderReference` | `RoutingCategory IN ('A','B','C')`<br>`WorkflowStatus IN ('Open','Closed','Pending')`<br>`EstimatedValue >= 0`<br>`RequestedQuantity > 0`<br>`ParentOrderID IS NULL OR ParentOrderID <> OrderID`<br>`Side = 'Buy'` |
-| `Executions` | Transaction | one partial fill of one order | PK `ExecutionID`; unique `ExecutionReference` | `ExecutedQuantity > 0`<br>`ExecutionPrice > 0` |
+| `Clients` ★ | Master | one client | PK `ClientID`; unique `ClientReference`, `Email` | — |
+| `Securities` ★ | Master | one security (instrument) | PK `SecurityID`; unique `Symbol` | `AssetClass IN ('Stock','ETF')` |
+| `BrokerageAccounts` ★ | Master | one account of one client | PK `AccountID`; unique `AccountNumber` | — |
+| `TradeOrders` ★ | Transaction | one order for one security in one account | PK `OrderID`; unique `OrderReference` | `RoutingCategory IN ('A','B','C')`<br>`WorkflowStatus IN ('Open','Closed','Pending')`<br>`EstimatedValue >= 0`<br>`RequestedQuantity > 0`<br>`ParentOrderID IS NULL OR ParentOrderID <> OrderID`<br>`Side = 'Buy'` |
+| `Executions` ★ | Transaction | one partial fill of one order | PK `ExecutionID`; unique `ExecutionReference` | `ExecutedQuantity > 0`<br>`ExecutionPrice > 0` |
+| `ClientProfiles` | Master | Suitability profile (1:1 with clients). client_since = the earliest account opened_date. | PK `ClientID` | `RiskTolerance IN ('Conservative','Moderate','Aggressive')` |
+| `ClientAddresses` | Master | Postal addresses. Each client has exactly one primary address (Home); about 30% also have a Mailing address. | PK `AddressID`; unique `ClientID, AddressType` | — |
+| `Advisors` | Master | Financial advisors, five per region. | PK `AdvisorID`; unique `LicenseNumber` | — |
+| `AccountAdvisors` | Transaction | Advisor assignment history (type-2 style). The current advisor has end_date NULL; about 15% of accounts changed advisor on 2024-07-01. Advisors serve their own region. | PK `AccountAdvisorID`; unique `AccountID, StartDate` | `EndDate IS NULL OR EndDate >= StartDate` |
+| `AccountDetails` | Master | Account details (1:1). Retirement accounts are tax-deferred and never margin-enabled. | PK `AccountID` | `AccountType IN ('Individual','Retirement')`<br>`TaxTreatment IN ('Taxable','TaxDeferred')` |
+| `SecurityDetails` | Master | Sector and listing details (1:1 with securities). Only ETFs have an expense ratio. RDX is a fictional exchange. | PK `SecurityID` | — |
+| `DailyPrices` | Transaction | Daily OHLC prices for every calendar day of 2024 (this fictional market trades daily). Every execution price lies between that day's low_price and high_price. | PK `PriceID`; unique `SecurityID, PriceDate` | `LowPrice > 0`<br>`HighPrice >= LowPrice`<br>`OpenPrice BETWEEN LowPrice AND HighPrice`<br>`ClosePrice BETWEEN LowPrice AND HighPrice`<br>`Volume >= 0` |
+| `Commissions` | Transaction | Charges per execution: ETFs trade commission-free; stocks pay 0.05% of notional with a 1.00 minimum. Execution prices exclude these charges. | PK `CommissionID`; unique `ExecutionID` | `CommissionAmount >= 0`<br>`RegulatoryFee >= 0` |
+| `Positions` | Transaction | Holdings on 2024-12-31. quantity = sum of executed quantity per account and security (all orders are buys); average_cost = the quantity-weighted execution price; market_value = quantity × the 2024-12-31 close. | PK `PositionID`; unique `AccountID, SecurityID, AsOfDate` | `Quantity > 0`<br>`AverageCost > 0` |
+| `Dividends` | Transaction | Quarterly cash dividends declared by dividend-paying stocks. | PK `DividendID`; unique `SecurityID, ExDate` | `AmountPerShare > 0`<br>`PayDate > ExDate` |
+| `CashTransactions` | Transaction | Cash movements. Accounts are funded before their first trade. Dividend amount = shares held before the ex_date × amount_per_share, paid on pay_date. Amounts are unsigned: deposits and dividends add cash, fees remove it. | PK `CashTransactionID` | `TransactionType IN ('Deposit','AdvisoryFee','Dividend')`<br>`Amount > 0`<br>`(TransactionType = 'Dividend' AND SecurityID IS NOT NULL) OR (TransactionType <> 'Dividend' AND SecurityID IS NULL)` |
+| `AccountBeneficiaries` | Master | Beneficiaries of retirement accounts. Shares per account sum to 100. | PK `BeneficiaryID` | `SharePercent > 0 AND SharePercent <= 100` |
+| `TradeOrderStatusHistory` | Transaction | Workflow history of trade orders: Pending → Open → Closed. The latest row per trade order matches its current status. This is the administrative workflow; derive fill status from executed quantities. | PK `StatusHistoryID`; unique `OrderID, ToStatus` | `ToStatus IN ('Pending','Open','Closed')`<br>`FromStatus IS NULL OR FromStatus IN ('Pending','Open')` |
 
-- **Master tables** (`Clients`, `Securities`, `BrokerageAccounts`) have no dates and change slowly. In a warehouse they become **dimensions**.
-- **Transaction tables** (`TradeOrders`, `Executions`) have dates and grow every day. In a warehouse they become **facts**. `TradeOrders` is the main business event.
-- **Load order** is parents first: `Clients` → `Securities` → `BrokerageAccounts` → `TradeOrders` → `Executions`. Deletes go the other way, children first. You will see this rule again in every flow below.
+- **Master tables** (`Clients`, `Securities`, `BrokerageAccounts`, `ClientProfiles`, `ClientAddresses`, `Advisors`, `AccountDetails`, `SecurityDetails`, `AccountBeneficiaries`) change slowly. Most have no dates; the ones that do are reference data whose dates describe the thing itself (a hire date, an opening date, a validity window) or one-to-one detail tables of a master row (`1 ──── 1` above). In a warehouse they become **dimensions**.
+- **Transaction tables** (`TradeOrders`, `Executions`, `AccountAdvisors`, `DailyPrices`, `Commissions`, `Positions`, `Dividends`, `CashTransactions`, `TradeOrderStatusHistory`) have dates and grow every day. In a warehouse they become **facts**. `TradeOrders` is the main business event.
+- **Load order** is parents first: `Clients` → `Securities` → `BrokerageAccounts` → `TradeOrders` → `Executions` → `ClientProfiles` → `ClientAddresses` → `Advisors` → `AccountAdvisors` → `AccountDetails` → `SecurityDetails` → `DailyPrices` → `Commissions` → `Positions` → `Dividends` → `CashTransactions` → `AccountBeneficiaries` → `TradeOrderStatusHistory`. Deletes go the other way, children first. You will see this rule again in every flow below.
 - **Codes in the practice data:** `RoutingCategory` A = market order, B = limit order, C = scheduled. All orders are Buy. Closed orders are fully filled, Open orders partly filled, Pending orders have no executions yet.
 - **Total fills must not exceed the requested quantity**, but that is a rule across rows, so no CHECK can enforce it. It is checked by a reconciliation report instead (report 2). Good interview point.
 - **Never average the prices.** The average execution price is weighted by quantity: Σ(q × p) ÷ Σ q. A plain `AVG(execution_price)` gives a small fill the same weight as a big one.
@@ -195,7 +225,7 @@ The source scripts are SQL Server. The AWS platform runs Postgres, so AWS Contro
 | `RecordedAt datetimeoffset(3)` | `recorded_at timestamptz(3)` |
 | `WorkflowStatus ... DEFAULT ('Open')` | `workflow_status ... DEFAULT 'Open'` |
 
-Download the generated script from the RDS card (**Download DDL script**) and compare it with `sql/schema_solution.sql`.
+Download the generated script from the RDS card (**Download DDL script**) and compare it with `sql/full/schema_solution.sql`.
 
 ---
 
@@ -210,7 +240,7 @@ Download the generated script from the RDS card (**Download DDL script**) and co
                        ┌─ Batch ───────────────────┐
  Source database       │ initial load + daily      │      ┌─ S3 data lake ───────────────────┐
  (OLTP, SQL Server),   │ delta batches as files    ├────► │ landing → raw → curated →        │ ───► Athena / Spark /
- 5 tables in schema    │ CSV · Parquet · JSON ·    │      │ analytics                        │      DuckDB SQL,
+ 18 tables in schema   │ CSV · Parquet · JSON ·    │      │ analytics                        │      DuckDB SQL,
   brokerage            │ XML · zipped CSV          │      └──────┬───────────────────────────┘      dashboards
         │              └───────────────────────────┘             │ COPY (load from S3)
         │                                                        ▼
@@ -258,7 +288,7 @@ Each target is chosen for its **access pattern**:
 
 | Question | Best target |
 |---|---|
-| "Totals by month and region, joined across 5 tables" | RDS Postgres (SQL, joins) or the S3 analytics zone (Athena) |
+| "Totals by month and region, joined across 18 tables" | RDS Postgres (SQL, joins) or the S3 analytics zone (Athena) |
 | "Show trade order 1042 to the app in 5 ms" | DynamoDB (key lookup) |
 | "Store the whole trade order with its child rows nested inside, as one JSON document" | DocumentDB |
 
@@ -277,10 +307,23 @@ There are six flows. Learn them in this order.
                        ├── brokerage_accounts/part-00000.csv
                        ├── trade_orders/part-00000.csv   (… part-00099 for Large)
                        ├── executions/part-00000.csv
+                       ├── client_profiles/part-00000.csv
+                       ├── client_addresses/part-00000.csv
+                       ├── advisors/part-00000.csv
+                       ├── account_advisors/part-00000.csv
+                       ├── account_details/part-00000.csv
+                       ├── security_details/part-00000.csv
+                       ├── daily_prices/part-00000.csv
+                       ├── commissions/part-00000.csv
+                       ├── positions/part-00000.csv
+                       ├── dividends/part-00000.csv
+                       ├── cash_transactions/part-00000.csv
+                       ├── account_beneficiaries/part-00000.csv
+                       ├── trade_order_status_history/part-00000.csv
                        └── _manifest.json   ← every file: table, row count, size
                                         │
                                         ▼  COPY, parent tables first
-                  RDS brokerage_ridgeline: clients → securities → brokerage_accounts → trade_orders → executions
+                  RDS brokerage_ridgeline: clients → securities → brokerage_accounts → trade_orders → executions → client_profiles → client_addresses → advisors → account_advisors → account_details → security_details → daily_prices → commissions → positions → dividends → cash_transactions → account_beneficiaries → trade_order_status_history
 ```
 
 1. **Extract:** every row of every table is written to the landing zone as part files, in the format you choose (CSV, Parquet, JSON Lines, XML or zipped CSV). Path: `<format>/<size>/initial/<table>/part-NNNNN.<ext>`.
@@ -346,7 +389,7 @@ Where each event goes, and how order is kept **per row**:
 
 | Destination | Name | Ordering key | Notes |
 |---|---|---|---|
-| Kafka (MSK) | topic `brokerage-ridgeline.brokerage.executions` (one per table) | message key = primary key `{"execution_id":7741}` → same partition | Master tables (`clients`, `securities`, `brokerage_accounts`) are **compacted** topics (latest value per key); a delete is followed by a **tombstone** (null value). Transaction topics keep 7 days. |
+| Kafka (MSK) | topic `brokerage-ridgeline.brokerage.executions` (one per table) | message key = primary key `{"execution_id":7741}` → same partition | Master tables (`clients`, `securities`, `brokerage_accounts`, `client_profiles`, `client_addresses`, `advisors`, `account_details`, `security_details`, `account_beneficiaries`) are **compacted** topics (latest value per key); a delete is followed by a **tombstone** (null value). Transaction topics keep 7 days. |
 | SQS FIFO | `brokerage-ridgeline-changes.fifo` | `MessageGroupId = executions:7741` | Each message processed by one worker, then deleted. 3 failures → dead-letter queue. |
 | SQS Standard | `brokerage-ridgeline-changes` | none (best effort) | At-least-once, may arrive out of order: sort by `seq`. |
 | Kinesis | `brokerage-ridgeline-changes` (one stream, 2 shards) | partition key `executions:7741` → same shard | Plain log, no compaction. Consumers keep checkpoints (KCL: in DynamoDB). |
@@ -538,7 +581,7 @@ These are the points that separate a junior answer from a senior one.
 ### The 2-minute deep dive (whiteboard order)
 
 1. **Business:** what Ridgeline does; the flow of the business; who reads the reports.
-2. **Model:** draw the 5 tables; say the grain of `TradeOrders`; masters vs transactions.
+2. **Model:** draw the 18 tables; say the grain of `TradeOrders`; masters vs transactions.
 3. **Batch flow:** source → S3 landing (initial + deltas, manifest) → RDS (COPY, parent-first, one transaction per batch).
 4. **Streaming flow:** CDC events → Kafka / SQS / Kinesis → archive to S3 (`date=`/`hour=`).
 5. **Lake zones:** landing → raw → curated (dedupe, apply deltas) → analytics (star schema).
@@ -563,7 +606,7 @@ One row per one order for one security in one account. Executions is a separate 
 Each delta file carries `change_type`, `change_ts` and `batch_id`. We apply a batch in one transaction: inserts parent-first, updates by primary key keeping the last one, deletes child-first. Batches are applied in order and recorded, so re-running is safe.
 
 **Q: Why load parents first and delete children first?**
-Because of foreign keys. `Executions` needs its `TradeOrders` row to exist, and `TradeOrders` needs its master rows. Deleting in the other direction would leave orphans or be rejected.
+Because of foreign keys. `Executions`, `TradeOrderStatusHistory` needs its `TradeOrders` row to exist, and `TradeOrders` needs its master rows. Deleting in the other direction would leave orphans or be rejected.
 
 **Q: What is CDC and why use it instead of daily files?**
 Change data capture publishes each insert, update and delete as an event, usually by reading the database log, so other systems get changes in seconds without querying the source. Files are still useful for history and reprocessing.
@@ -602,7 +645,7 @@ Add a schema registry (Avro/Protobuf) so producers can't break consumers; data-q
 
 | Fact | Value |
 |---|---|
-| Source tables | 5 (3 master, 2 transaction) |
+| Source tables | 18 (9 master, 9 transaction) |
 | Main event table | `TradeOrders` (key `OrderID`) |
 | Load sizes (S3 / DocumentDB) | Small ≈ 200, Medium ≈ 100,000, Large ≈ 1,000,000 records |
 | Delta mix | ~70% inserts, ~20% updates, ~10% deletes |
@@ -617,7 +660,7 @@ Add a schema registry (Avro/Protobuf) so producers can't break consumers; data-q
 
 Do these once on the **AWS Control Tower** tab (Docker setup: [`enterprise-appliance-docker/README.md`](https://github.com/jaykumsi/enterprise-appliance/blob/main/enterprise-appliance-docker/README.md)). Then you can say *"I did this"* and describe what you saw.
 
-- [ ] **RDS:** Create data model; download the DDL and compare it with `sql/schema_solution.sql`.
+- [ ] **RDS:** Create data model; download the DDL and compare it with `sql/full/schema_solution.sql`.
 - [ ] **S3:** Create the landing-zone bucket; create a Small initial load in CSV and Parquet; open `_manifest.json`.
 - [ ] **S3:** Generate two delta batches; open a `trade_orders` delta file and find an INSERT, an UPDATE and a DELETE.
 - [ ] **RDS:** Load initial data from S3, then apply the delta batches; check the RDS **Report** tab.

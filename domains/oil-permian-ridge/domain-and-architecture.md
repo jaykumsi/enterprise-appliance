@@ -1,6 +1,6 @@
 # Permian Ridge Energy: domain, architecture and data flow
 
-[Permian Ridge home](index.html) · [Table definitions](sql/questions/DOMAIN_GUIDE.md) · [AWS Control Tower](control-tower.html)
+[Permian Ridge home](index.html) · [Table definitions](sql/questions/DOMAIN_GUIDE.md) · [Full data dictionary](lakehouse/README.md) · [Lakehouse project](lakehouse/PROJECT.md) · [AWS Control Tower](control-tower.html)
 
 This guide is the story behind the Permian Ridge data. Read it once from top to bottom, then do the hands-on checklist at the end. After that you should be able to answer the interview request *"Walk me through a project you worked on"* with confidence: the business, the data model, the architecture, how data moves from source to target, and how the reports are produced.
 
@@ -72,17 +72,37 @@ Interviewers in this industry use these words. Our tables use some of them direc
 
 ## 3. The data model
 
-The source is a normalised **OLTP** (transaction processing) database: 5 tables in the `oil` schema of SQL Server.
+The source is a normalised **OLTP** (transaction processing) database: 18 tables in the `oil` schema of SQL Server, 3,578 rows in the sample data. This is the whole source system, the way a real oil & gas company has it. The SQL course questions use 5 of these tables (marked ★ below: `Sites`, `Carriers`, `Products`, `Shipments`, `ShipmentItems`); the other 13 are the systems around them (people, reference data, details, history). Every target (S3, RDS, DynamoDB, DocumentDB, the streams) gets all 18.
+
+The scripts: [`sql/full/schema_solution.sql`](sql/full/schema_solution.sql) creates every table and [`sql/full/data_setup.sql`](sql/full/data_setup.sql) loads the rows, in SQL Server. The same data as CSV, JSON and Parquet, with a column dictionary and a Databricks project, is in the [lakehouse folder](lakehouse/README.md).
 
 ```text
-Sites          1 ──< many  Shipments      via SiteID
-Shipments      1 ──< many  Shipments      via ParentShipmentID   (self-reference: links to an earlier row)
-Carriers       1 ──< many  Shipments      via CarrierID
-Shipments      1 ──< many  ShipmentItems  via ShipmentID
-Products       1 ──< many  ShipmentItems  via ProductID
+Sites                  1 ──< many  Shipments              via SiteID
+Shipments              1 ──< many  Shipments              via ParentShipmentID   (self-reference: links to an earlier row)
+Carriers               1 ──< many  Shipments              via CarrierID
+Shipments              1 ──< many  ShipmentItems          via ShipmentID
+Products               1 ──< many  ShipmentItems          via ProductID
+Sites                  1 ──── 1    SiteDetails            via SiteID
+Shipments              1 ──< many  ShipmentDeliveries     via ShipmentID
+Customers              1 ──< many  ShipmentDeliveries     via CustomerID
+Sites                  1 ──< many  ShipmentDeliveries     via DestinationSiteID
+Carriers               1 ──< many  Vehicles               via CarrierID
+Carriers               1 ──< many  Drivers                via CarrierID
+Shipments              1 ──< many  ShipmentAssignments    via ShipmentID
+Vehicles               1 ──< many  ShipmentAssignments    via VehicleID
+Drivers                1 ──< many  ShipmentAssignments    via DriverID
+Products               1 ──── 1    ProductSpecs           via ProductID
+Products               1 ──< many  ProductPriceHistory    via ProductID
+Sites                  1 ──< many  SiteInventory          via SiteID
+Products               1 ──< many  SiteInventory          via ProductID
+Shipments              1 ──< many  Invoices               via ShipmentID
+Customers              1 ──< many  Invoices               via CustomerID
+Invoices               1 ──< many  InvoicePayments        via InvoiceID
+Sites                  1 ──< many  SafetyIncidents        via SiteID
+Shipments              1 ──< many  ShipmentStatusHistory  via ShipmentID
 ```
 
-Read each line as "one parent row has many child rows". Every foreign key uses NO ACTION: a parent can't be deleted while children point to it.
+Read each line as "one parent row has many child rows" (`1 ──── 1`: exactly one, a detail table that shares the parent's key). Every foreign key uses NO ACTION: a parent can't be deleted while children point to it.
 
 ### The tables and their grain
 
@@ -90,15 +110,28 @@ Read each line as "one parent row has many child rows". Every foreign key uses N
 
 | Table | Kind | Grain (one row is…) | Keys | Rules (CHECK) |
 |---|---|---|---|---|
-| `Sites` | Master | one origin site | PK `SiteID`; unique `SiteCode` | — |
-| `Carriers` | Master | one carrier | PK `CarrierID`; unique `CarrierCode` | — |
-| `Products` | Master | one product | PK `ProductID`; unique `ProductCode` | `PricePerUnit >= 0` |
-| `Shipments` | Transaction | one shipment from one site with one carrier | PK `ShipmentID`; unique `ShipmentReference` | `ShipmentType IN ('A','B','C')`<br>`Status IN ('Open','Closed','Pending')`<br>`ShipmentValue >= 0`<br>`UnitCount > 0`<br>`ParentShipmentID IS NULL OR ParentShipmentID <> ShipmentID` |
-| `ShipmentItems` | Transaction | one product on one shipment | PK `ShipmentItemID`; unique `ShipmentID, ProductID` | `Quantity > 0`<br>`PricePerUnit >= 0` |
+| `Sites` ★ | Master | one origin site | PK `SiteID`; unique `SiteCode` | — |
+| `Carriers` ★ | Master | one carrier | PK `CarrierID`; unique `CarrierCode` | — |
+| `Products` ★ | Master | one product | PK `ProductID`; unique `ProductCode` | `PricePerUnit >= 0` |
+| `Shipments` ★ | Transaction | one shipment from one site with one carrier | PK `ShipmentID`; unique `ShipmentReference` | `ShipmentType IN ('A','B','C')`<br>`Status IN ('Open','Closed','Pending')`<br>`ShipmentValue >= 0`<br>`UnitCount > 0`<br>`ParentShipmentID IS NULL OR ParentShipmentID <> ShipmentID` |
+| `ShipmentItems` ★ | Transaction | one product on one shipment | PK `ShipmentItemID`; unique `ShipmentID, ProductID` | `Quantity > 0`<br>`PricePerUnit >= 0` |
+| `SiteDetails` | Master | Location and capacity of each site (1:1 with sites). | PK `SiteID` | `SiteType IN ('Terminal','Depot')`<br>`StorageCapacityContainers > 0` |
+| `Customers` | Master | Industrial buyers of packaged lubricants. | PK `CustomerID`; unique `CustomerName` | `CreditLimit > 0`<br>`PaymentTermsDays IN (30, 45, 60)` |
+| `ShipmentDeliveries` | Transaction | Where each shipment goes. Terminal transfers (type C) go to another site; contract (A) and spot (B) deliveries go to a customer. Only Closed shipments are delivered. | PK `DeliveryID`; unique `ShipmentID` | `(CustomerID IS NULL AND DestinationSiteID IS NOT NULL) OR (CustomerID IS NOT NULL AND DestinationSiteID IS NULL)` |
+| `Vehicles` | Master | Carrier fleet: each carrier runs a box truck, a flatbed and a tractor-trailer. | PK `VehicleID`; unique `PlateNumber` | `CapacityContainers > 0` |
+| `Drivers` | Master | Carrier drivers. | PK `DriverID` | `LicenseClass IN ('CDL-A','CDL-B')` |
+| `ShipmentAssignments` | Transaction | Vehicle and driver for each shipment, always from the shipment's carrier. The vehicle is the smallest one whose capacity covers the unit_count. | PK `AssignmentID`; unique `ShipmentID` | — |
+| `ProductSpecs` | Master | Product line, viscosity grade and pack size (1:1 with products). | PK `ProductID` | `PackSizeLitres > 0` |
+| `ProductPriceHistory` | Transaction | Quarterly list prices for 2024. The 2024-10-01 price equals the current products.price_per_unit. Shipment lines keep the price actually charged, which can differ from list. | PK `PriceID`; unique `ProductID, EffectiveDate` | `ListPricePerUnit > 0` |
+| `SiteInventory` | Transaction | Containers on hand per site and product on 2025-01-01. | PK `SiteInventoryID`; unique `SiteID, ProductID` | `QuantityContainers >= 0` |
+| `Invoices` | Transaction | Customer invoices for delivered (Closed) customer shipments. invoice_amount = shipment_value; due_date = invoice_date + the customer payment terms. Status follows the payments received. | PK `InvoiceID`; unique `ShipmentID`, `InvoiceNumber` | `InvoiceStatus IN ('Paid','PartiallyPaid','Unpaid')`<br>`DueDate >= InvoiceDate`<br>`InvoiceAmount >= 0` |
+| `InvoicePayments` | Transaction | Cash received. Paid invoices: payments sum to invoice_amount. PartiallyPaid: less. Unpaid: none. | PK `PaymentID` | `Amount > 0`<br>`PaymentMethod IN ('ACH','Wire','Check')` |
+| `SafetyIncidents` | Transaction | Health, safety and environment incidents at sites in 2024. | PK `IncidentID` | `Severity IN ('Low','Medium','High')`<br>`LostWorkDays >= 0` |
+| `ShipmentStatusHistory` | Transaction | Workflow history of shipments: Pending → Open → Closed. The latest row per shipment matches its current status. Closed is the delivery time. | PK `StatusHistoryID`; unique `ShipmentID, ToStatus` | `ToStatus IN ('Pending','Open','Closed')`<br>`FromStatus IS NULL OR FromStatus IN ('Pending','Open')` |
 
-- **Master tables** (`Sites`, `Carriers`, `Products`) have no dates and change slowly. In a warehouse they become **dimensions**.
-- **Transaction tables** (`Shipments`, `ShipmentItems`) have dates and grow every day. In a warehouse they become **facts**. `Shipments` is the main business event.
-- **Load order** is parents first: `Sites` → `Carriers` → `Products` → `Shipments` → `ShipmentItems`. Deletes go the other way, children first. You will see this rule again in every flow below.
+- **Master tables** (`Sites`, `Carriers`, `Products`, `SiteDetails`, `Customers`, `Vehicles`, `Drivers`, `ProductSpecs`) change slowly. Most have no dates; the ones that do are reference data whose dates describe the thing itself (a hire date, an opening date, a validity window) or one-to-one detail tables of a master row (`1 ──── 1` above). In a warehouse they become **dimensions**.
+- **Transaction tables** (`Shipments`, `ShipmentItems`, `ShipmentDeliveries`, `ShipmentAssignments`, `ProductPriceHistory`, `SiteInventory`, `Invoices`, `InvoicePayments`, `SafetyIncidents`, `ShipmentStatusHistory`) have dates and grow every day. In a warehouse they become **facts**. `Shipments` is the main business event.
+- **Load order** is parents first: `Sites` → `Carriers` → `Products` → `Shipments` → `ShipmentItems` → `SiteDetails` → `Customers` → `ShipmentDeliveries` → `Vehicles` → `Drivers` → `ShipmentAssignments` → `ProductSpecs` → `ProductPriceHistory` → `SiteInventory` → `Invoices` → `InvoicePayments` → `SafetyIncidents` → `ShipmentStatusHistory`. Deletes go the other way, children first. You will see this rule again in every flow below.
 - **Codes in the practice data:** `ShipmentType` A = contract delivery, B = spot delivery, C = terminal transfer. In the practice data the products are packaged lubricants: quantity is containers, and the shipment value equals the sum of its lines.
 - **Header vs lines:** `Shipments.ShipmentValue` is the recorded header value; `ShipmentItems` hold quantity × price per product. In the practice data every shipment has lines and the header equals the lines, so the two reconciliation reports should return nothing: any row they return (for example after a bad delta) is a defect to investigate.
 - **Lines keep the historical price.** `ShipmentItems.PricePerUnit` is the price at the time; `Products.PricePerUnit` is today's price. Don't value old shipments with today's price.
@@ -119,7 +152,7 @@ The source scripts are SQL Server. The AWS platform runs Postgres, so AWS Contro
 | `RecordedAt datetimeoffset(3)` | `recorded_at timestamptz(3)` |
 | `Status ... DEFAULT ('Open')` | `status ... DEFAULT 'Open'` |
 
-Download the generated script from the RDS card (**Download DDL script**) and compare it with `sql/schema_solution.sql`.
+Download the generated script from the RDS card (**Download DDL script**) and compare it with `sql/full/schema_solution.sql`.
 
 ---
 
@@ -134,7 +167,7 @@ Download the generated script from the RDS card (**Download DDL script**) and co
                        ┌─ Batch ───────────────────┐
  Source database       │ initial load + daily      │      ┌─ S3 data lake ───────────────────┐
  (OLTP, SQL Server),   │ delta batches as files    ├────► │ landing → raw → curated →        │ ───► Athena / Spark /
- 5 tables in schema    │ CSV · Parquet · JSON ·    │      │ analytics                        │      DuckDB SQL,
+ 18 tables in schema   │ CSV · Parquet · JSON ·    │      │ analytics                        │      DuckDB SQL,
   oil                  │ XML · zipped CSV          │      └──────┬───────────────────────────┘      dashboards
         │              └───────────────────────────┘             │ COPY (load from S3)
         │                                                        ▼
@@ -182,7 +215,7 @@ Each target is chosen for its **access pattern**:
 
 | Question | Best target |
 |---|---|
-| "Totals by month and region, joined across 5 tables" | RDS Postgres (SQL, joins) or the S3 analytics zone (Athena) |
+| "Totals by month and region, joined across 18 tables" | RDS Postgres (SQL, joins) or the S3 analytics zone (Athena) |
 | "Show shipment 2210 to the app in 5 ms" | DynamoDB (key lookup) |
 | "Store the whole shipment with its child rows nested inside, as one JSON document" | DocumentDB |
 
@@ -201,10 +234,23 @@ There are six flows. Learn them in this order.
                        ├── products/part-00000.csv
                        ├── shipments/part-00000.csv   (… part-00099 for Large)
                        ├── shipment_items/part-00000.csv
+                       ├── site_details/part-00000.csv
+                       ├── customers/part-00000.csv
+                       ├── shipment_deliveries/part-00000.csv
+                       ├── vehicles/part-00000.csv
+                       ├── drivers/part-00000.csv
+                       ├── shipment_assignments/part-00000.csv
+                       ├── product_specs/part-00000.csv
+                       ├── product_price_history/part-00000.csv
+                       ├── site_inventory/part-00000.csv
+                       ├── invoices/part-00000.csv
+                       ├── invoice_payments/part-00000.csv
+                       ├── safety_incidents/part-00000.csv
+                       ├── shipment_status_history/part-00000.csv
                        └── _manifest.json   ← every file: table, row count, size
                                         │
                                         ▼  COPY, parent tables first
-                  RDS oil_permian_ridge: sites → carriers → products → shipments → shipment_items
+                  RDS oil_permian_ridge: sites → carriers → products → shipments → shipment_items → site_details → customers → shipment_deliveries → vehicles → drivers → shipment_assignments → product_specs → product_price_history → site_inventory → invoices → invoice_payments → safety_incidents → shipment_status_history
 ```
 
 1. **Extract:** every row of every table is written to the landing zone as part files, in the format you choose (CSV, Parquet, JSON Lines, XML or zipped CSV). Path: `<format>/<size>/initial/<table>/part-NNNNN.<ext>`.
@@ -274,7 +320,7 @@ Where each event goes, and how order is kept **per row**:
 
 | Destination | Name | Ordering key | Notes |
 |---|---|---|---|
-| Kafka (MSK) | topic `oil-permian-ridge.oil.shipments` (one per table) | message key = primary key `{"shipment_id":2210}` → same partition | Master tables (`sites`, `carriers`, `products`) are **compacted** topics (latest value per key); a delete is followed by a **tombstone** (null value). Transaction topics keep 7 days. |
+| Kafka (MSK) | topic `oil-permian-ridge.oil.shipments` (one per table) | message key = primary key `{"shipment_id":2210}` → same partition | Master tables (`sites`, `carriers`, `products`, `site_details`, `customers`, `vehicles`, `drivers`, `product_specs`) are **compacted** topics (latest value per key); a delete is followed by a **tombstone** (null value). Transaction topics keep 7 days. |
 | SQS FIFO | `oil-permian-ridge-changes.fifo` | `MessageGroupId = shipments:2210` | Each message processed by one worker, then deleted. 3 failures → dead-letter queue. |
 | SQS Standard | `oil-permian-ridge-changes` | none (best effort) | At-least-once, may arrive out of order: sort by `seq`. |
 | Kinesis | `oil-permian-ridge-changes` (one stream, 2 shards) | partition key `shipments:2210` → same shard | Plain log, no compaction. Consumers keep checkpoints (KCL: in DynamoDB). |
@@ -458,7 +504,7 @@ These are the points that separate a junior answer from a senior one.
 ### The 2-minute deep dive (whiteboard order)
 
 1. **Business:** what Permian Ridge does; the flow of the business; who reads the reports.
-2. **Model:** draw the 5 tables; say the grain of `Shipments`; masters vs transactions.
+2. **Model:** draw the 18 tables; say the grain of `Shipments`; masters vs transactions.
 3. **Batch flow:** source → S3 landing (initial + deltas, manifest) → RDS (COPY, parent-first, one transaction per batch).
 4. **Streaming flow:** CDC events → Kafka / SQS / Kinesis → archive to S3 (`date=`/`hour=`).
 5. **Lake zones:** landing → raw → curated (dedupe, apply deltas) → analytics (star schema).
@@ -483,7 +529,7 @@ One row per one shipment from one site with one carrier. ShipmentItems is a sepa
 Each delta file carries `change_type`, `change_ts` and `batch_id`. We apply a batch in one transaction: inserts parent-first, updates by primary key keeping the last one, deletes child-first. Batches are applied in order and recorded, so re-running is safe.
 
 **Q: Why load parents first and delete children first?**
-Because of foreign keys. `ShipmentItems` needs its `Shipments` row to exist, and `Shipments` needs its master rows. Deleting in the other direction would leave orphans or be rejected.
+Because of foreign keys. `ShipmentItems`, `ShipmentDeliveries`, `ShipmentAssignments`, `Invoices`, `ShipmentStatusHistory` needs its `Shipments` row to exist, and `Shipments` needs its master rows. Deleting in the other direction would leave orphans or be rejected.
 
 **Q: What is CDC and why use it instead of daily files?**
 Change data capture publishes each insert, update and delete as an event, usually by reading the database log, so other systems get changes in seconds without querying the source. Files are still useful for history and reprocessing.
@@ -522,7 +568,7 @@ Add a schema registry (Avro/Protobuf) so producers can't break consumers; data-q
 
 | Fact | Value |
 |---|---|
-| Source tables | 5 (3 master, 2 transaction) |
+| Source tables | 18 (8 master, 10 transaction) |
 | Main event table | `Shipments` (key `ShipmentID`) |
 | Load sizes (S3 / DocumentDB) | Small ≈ 200, Medium ≈ 100,000, Large ≈ 1,000,000 records |
 | Delta mix | ~70% inserts, ~20% updates, ~10% deletes |
@@ -537,7 +583,7 @@ Add a schema registry (Avro/Protobuf) so producers can't break consumers; data-q
 
 Do these once on the **AWS Control Tower** tab (Docker setup: [`enterprise-appliance-docker/README.md`](https://github.com/jaykumsi/enterprise-appliance/blob/main/enterprise-appliance-docker/README.md)). Then you can say *"I did this"* and describe what you saw.
 
-- [ ] **RDS:** Create data model; download the DDL and compare it with `sql/schema_solution.sql`.
+- [ ] **RDS:** Create data model; download the DDL and compare it with `sql/full/schema_solution.sql`.
 - [ ] **S3:** Create the landing-zone bucket; create a Small initial load in CSV and Parquet; open `_manifest.json`.
 - [ ] **S3:** Generate two delta batches; open a `shipments` delta file and find an INSERT, an UPDATE and a DELETE.
 - [ ] **RDS:** Load initial data from S3, then apply the delta batches; check the RDS **Report** tab.

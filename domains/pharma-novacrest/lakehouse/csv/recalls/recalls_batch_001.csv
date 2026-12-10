@@ -1,0 +1,5 @@
+recall_id,batch_id,recall_date,recall_class,reason,recall_status,op,source_updated_at,source_system,source_batch_id
+1,91,2024-12-02,II,Label misprint on carton,Completed,I,2026-01-01T00:00:00+00:00,MFG_EXECUTION,BATCH_20260101_001
+2,154,2024-10-21,III,Out-of-specification stability result,Ongoing,I,2026-01-01T00:00:01+00:00,MFG_EXECUTION,BATCH_20260101_001
+3,163,2024-11-04,III,Foreign particulate complaint,Completed,I,2026-01-01T00:00:02+00:00,MFG_EXECUTION,BATCH_20260101_001
+4,183,2024-12-30,II,Seal integrity defect,Ongoing,I,2026-01-01T00:00:03+00:00,MFG_EXECUTION,BATCH_20260101_001

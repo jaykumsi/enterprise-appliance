@@ -145,10 +145,14 @@ Record counts are totals across all of a company's tables.
 | Medium | about 100,000 | about 500 | 10 |
 | Large | about 1,000,000 | about 5,000 | 100 |
 
-- **Master tables stay small.** These are tables without dates, such as customers, products, branches and accounts.
-- **Transaction tables grow.** These are tables with dates (orders, transactions, encounters, shipments) and the tables that belong to them (order items, payments).
+Each company's data is its full source system: every table in `domains/<company>/sql/full/` on the website (16 to 19 tables per company, the SQL course's tables plus the ones a real system has around them).
+
+- **Master tables stay small.** These are tables without dates, such as customers, products, branches and accounts. Three kinds of table with dates are master tables too:
+  - reference data whose dates describe the thing itself: employees (hire date), stores and clinics (opening date), drivers, advisors, and coupons, promotions, insurance coverages and loyalty memberships (validity window);
+  - one-to-one tables that describe a master row, such as a customer's profile or a product's specs. Their key is the master row's key. A new profile always belongs to a customer the same batch inserts.
+- **Transaction tables grow.** These are tables with dates (orders, transactions, encounters, shipments, price history) and the tables that belong to them (order items, payments, status history). Each table grows in proportion to its size in the sample data, so orders grow fast and safety incidents slowly. A child row with no parent (a stock movement without a production order) grows as an event of its own.
 - **Large example:** Harborstone Bank's Large load is 999,650 transactions with only 50 branches, 100 customers, 100 accounts and 100 loans.
-- **Small and Medium datasets that fit in the company's sample data** (`data_setup.sql`) are cut from it, keeping only the master rows they use.
+- **Small and Medium datasets that fit in the company's sample data** (`sql/full/data_setup.sql`) are cut from it, keeping only the master rows they use. A second link to a transaction row that isn't in the cut (an order line's batch) is emptied, or the row is left out when the link is required.
 - **Bigger sizes add generated rows.** Each generated row is a copy of a real transaction with a new ID and rebuilt references (for example `BAN-20231007-989704`). Its dates move back one to three years, so the data covers several years of history. A copied order brings its own order items and payments.
 - **Part files.** Big tables are split into 10 or 100 files, with at least 1,000 records per file. Small tables stay in one file. Each load folder has a `_manifest.json` that lists every file with its table, row count and size.
 
@@ -156,8 +160,8 @@ Record counts are totals across all of a company's tables.
 
 Each batch mixes all three kinds of change, so you can show students full CRUD (create, read, update, delete). **Every table, and so every table's delta file, gets at least one insert, one update and one delete in every batch.** Very small batches (10 records) can come out a little larger than the slider, to make room for that.
 
-- **About 70% inserts (new rows).** Mostly new transactions with their child rows. Every master table gets at least one new row too, capped at about 2% of the table per batch.
-- **About 20% updates.** These are rows from anywhere in the initial load, including generated rows, with one value changed. The value is a status if the table has one; otherwise an amount, a count, a yes/no flag, or a text value such as a region or city taken from another row.
+- **About 70% inserts (new rows).** Mostly new transactions with their child rows. Every master table gets at least two new rows too, capped at about 2% of the table per batch. A new row whose unique key is a combination of master rows (one count per warehouse and product, one address per customer and type) uses a master row inserted in the same batch, so it never repeats a combination from an earlier batch.
+- **About 20% updates.** These are rows from anywhere in the initial load, including generated rows, with one value changed. The value is a status if the table has one; otherwise an amount, a count, a yes/no flag, a text value such as a region or city taken from another row, or else a date moved a few days later. The change always passes the table's CHECK constraints: a return is only Refunded with a refund amount, a missed loan payment has no paid date. Tables with nothing to change but keys (a shipment's assignment of vehicle and driver) get no updates.
 - **About 10% deletes.** No delete ever leaves a foreign key pointing at a missing row:
   - **Transaction tables** (orders, encounters, shipments, payments, ...): a row is deleted together with its child rows, like a cancelled order with its order items and payments. A row that another row points to sideways (for example a transaction that a reversal refers to) is never deleted.
   - **Master tables** (customers, products, branches, ...): only rows that an earlier batch inserted and that nothing uses yet, like a customer who never ordered. Batch 1 has none yet, so it inserts one such row and deletes it again at the end of the batch.

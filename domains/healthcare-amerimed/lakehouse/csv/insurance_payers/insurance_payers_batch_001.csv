@@ -1,0 +1,8 @@
+payer_id,payer_name,payer_type,op,source_updated_at,source_system,source_batch_id
+1,Summit Health Plan,Commercial,I,2026-01-01T00:00:00+00:00,EHR,BATCH_20260101_001
+2,Blue Heron Health,Commercial,I,2026-01-01T00:00:01+00:00,EHR,BATCH_20260101_001
+3,Prairie Care Plan,Commercial,I,2026-01-01T00:00:02+00:00,EHR,BATCH_20260101_001
+4,Granite Mutual Health,Commercial,I,2026-01-01T00:00:03+00:00,EHR,BATCH_20260101_001
+5,Medicare,Government,I,2026-01-01T00:00:04+00:00,EHR,BATCH_20260101_001
+6,Medicaid,Government,I,2026-01-01T00:00:05+00:00,EHR,BATCH_20260101_001
+7,Lakeview Medicare Advantage,Commercial,I,2026-01-01T00:00:06+00:00,EHR,BATCH_20260101_001

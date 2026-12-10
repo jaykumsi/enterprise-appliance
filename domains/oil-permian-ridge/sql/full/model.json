@@ -1,0 +1,994 @@
+{
+ "slug": "oil",
+ "title": "Oil",
+ "business": "Track origin sites, carriers, shipments and product lines; reconcile shipment values and identify missing detail.",
+ "fixture_notes": "`shipment_type` A=contract delivery, B=spot delivery, C=terminal transfer. Products are packaged lubricants; quantity is containers and value equals item extensions.",
+ "tables": [
+  {
+   "name": "Sites",
+   "key": "SiteID",
+   "columns": [
+    {
+     "name": "SiteID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "SiteName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "SiteCode",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Region",
+     "type": "varchar(10)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "SiteCode"
+   ],
+   "checks": [
+    "LEN(LTRIM(RTRIM(SiteName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "Origin sites dispatch many shipments.",
+   "row_count": 50,
+   "extension": false
+  },
+  {
+   "name": "Carriers",
+   "key": "CarrierID",
+   "columns": [
+    {
+     "name": "CarrierID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "CarrierName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "CarrierCode",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Active",
+     "type": "bit",
+     "rule": "NOT NULL DEFAULT (1)",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "CarrierCode"
+   ],
+   "checks": [
+    "LEN(LTRIM(RTRIM(CarrierName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "Each shipment is assigned to one carrier.",
+   "row_count": 50,
+   "extension": false
+  },
+  {
+   "name": "Products",
+   "key": "ProductID",
+   "columns": [
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ProductName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ProductCode",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "PricePerUnit",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "ProductCode"
+   ],
+   "checks": [
+    "PricePerUnit >= 0",
+    "LEN(LTRIM(RTRIM(ProductName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "Product catalog; shipment lines retain historical unit prices.",
+   "row_count": 50,
+   "extension": false
+  },
+  {
+   "name": "Shipments",
+   "key": "ShipmentID",
+   "columns": [
+    {
+     "name": "ShipmentID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "SiteID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ShipmentReference",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ShipmentType",
+     "type": "varchar(10)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Status",
+     "type": "varchar(10)",
+     "rule": "NOT NULL DEFAULT ('Open')",
+     "sample": null
+    },
+    {
+     "name": "ShipmentValue",
+     "type": "decimal(12,2)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "UnitCount",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ShipDate",
+     "type": "date",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "DispatchedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "RecordedAt",
+     "type": "datetimeoffset(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Note",
+     "type": "nvarchar(100)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "BackupNote",
+     "type": "nvarchar(100)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "ParentShipmentID",
+     "type": "int",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "CarrierID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "ShipmentReference"
+   ],
+   "checks": [
+    "ShipmentType IN ('A','B','C')",
+    "Status IN ('Open','Closed','Pending')",
+    "ShipmentValue >= 0",
+    "UnitCount > 0",
+    "ParentShipmentID IS NULL OR ParentShipmentID <> ShipmentID",
+    "LEN(LTRIM(RTRIM(ShipmentReference))) > 0"
+   ],
+   "fks": [
+    {
+     "column": "SiteID",
+     "parent": "Sites",
+     "key": "SiteID"
+    },
+    {
+     "column": "ParentShipmentID",
+     "parent": "Shipments",
+     "key": "ShipmentID"
+    },
+    {
+     "column": "CarrierID",
+     "parent": "Carriers",
+     "key": "CarrierID"
+    }
+   ],
+   "purpose": "The main business event. The optional parent ID links an event to a related earlier event.",
+   "row_count": 240,
+   "extension": false
+  },
+  {
+   "name": "ShipmentItems",
+   "key": "ShipmentItemID",
+   "columns": [
+    {
+     "name": "ShipmentItemID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ShipmentID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Quantity",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "PricePerUnit",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "ShipmentID, ProductID"
+   ],
+   "checks": [
+    "Quantity > 0",
+    "PricePerUnit >= 0"
+   ],
+   "fks": [
+    {
+     "column": "ShipmentID",
+     "parent": "Shipments",
+     "key": "ShipmentID"
+    },
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    }
+   ],
+   "purpose": "Bridge between shipments and oil products; one row per shipment/product combination.",
+   "row_count": 492,
+   "extension": false
+  },
+  {
+   "name": "SiteDetails",
+   "key": "SiteID",
+   "columns": [
+    {
+     "name": "SiteID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "City",
+     "type": "nvarchar(50)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "State",
+     "type": "varchar(2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "SiteType",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "StorageCapacityContainers",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OpenedDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "SiteID",
+     "parent": "Sites",
+     "key": "SiteID"
+    }
+   ],
+   "unique": [],
+   "checks": [
+    "SiteType IN ('Terminal','Depot')",
+    "StorageCapacityContainers > 0"
+   ],
+   "purpose": "Location and capacity of each site (1:1 with sites).",
+   "extension": true,
+   "row_count": 50
+  },
+  {
+   "name": "Customers",
+   "key": "CustomerID",
+   "columns": [
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CustomerName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Industry",
+     "type": "varchar(20)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "City",
+     "type": "nvarchar(50)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "State",
+     "type": "varchar(2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CreditLimit",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PaymentTermsDays",
+     "type": "int",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [],
+   "unique": [
+    "CustomerName"
+   ],
+   "checks": [
+    "CreditLimit > 0",
+    "PaymentTermsDays IN (30, 45, 60)"
+   ],
+   "purpose": "Industrial buyers of packaged lubricants.",
+   "extension": true,
+   "row_count": 80
+  },
+  {
+   "name": "ShipmentDeliveries",
+   "key": "DeliveryID",
+   "columns": [
+    {
+     "name": "DeliveryID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ShipmentID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NULL"
+    },
+    {
+     "name": "DestinationSiteID",
+     "type": "int",
+     "rule": "NULL"
+    },
+    {
+     "name": "DeliveredAt",
+     "type": "datetime2(3)",
+     "rule": "NULL"
+    },
+    {
+     "name": "ReceivedBy",
+     "type": "nvarchar(60)",
+     "rule": "NULL"
+    },
+    {
+     "name": "DeliveryCondition",
+     "type": "varchar(15)",
+     "rule": "NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "ShipmentID",
+     "parent": "Shipments",
+     "key": "ShipmentID"
+    },
+    {
+     "column": "CustomerID",
+     "parent": "Customers",
+     "key": "CustomerID"
+    },
+    {
+     "column": "DestinationSiteID",
+     "parent": "Sites",
+     "key": "SiteID"
+    }
+   ],
+   "unique": [
+    "ShipmentID"
+   ],
+   "checks": [
+    "(CustomerID IS NULL AND DestinationSiteID IS NOT NULL) OR (CustomerID IS NOT NULL AND DestinationSiteID IS NULL)"
+   ],
+   "purpose": "Where each shipment goes. Terminal transfers (type C) go to another site; contract (A) and spot (B) deliveries go to a customer. Only Closed shipments are delivered.",
+   "extension": true,
+   "row_count": 240
+  },
+  {
+   "name": "Vehicles",
+   "key": "VehicleID",
+   "columns": [
+    {
+     "name": "VehicleID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CarrierID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PlateNumber",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "VehicleType",
+     "type": "varchar(16)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CapacityContainers",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ModelYear",
+     "type": "int",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "CarrierID",
+     "parent": "Carriers",
+     "key": "CarrierID"
+    }
+   ],
+   "unique": [
+    "PlateNumber"
+   ],
+   "checks": [
+    "CapacityContainers > 0"
+   ],
+   "purpose": "Carrier fleet: each carrier runs a box truck, a flatbed and a tractor-trailer.",
+   "extension": true,
+   "row_count": 150
+  },
+  {
+   "name": "Drivers",
+   "key": "DriverID",
+   "columns": [
+    {
+     "name": "DriverID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CarrierID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "FirstName",
+     "type": "nvarchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "LastName",
+     "type": "nvarchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "LicenseClass",
+     "type": "varchar(6)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "HazmatEndorsed",
+     "type": "bit",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "HireDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "CarrierID",
+     "parent": "Carriers",
+     "key": "CarrierID"
+    }
+   ],
+   "unique": [],
+   "checks": [
+    "LicenseClass IN ('CDL-A','CDL-B')"
+   ],
+   "purpose": "Carrier drivers.",
+   "extension": true,
+   "row_count": 150
+  },
+  {
+   "name": "ShipmentAssignments",
+   "key": "AssignmentID",
+   "columns": [
+    {
+     "name": "AssignmentID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ShipmentID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "VehicleID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "DriverID",
+     "type": "int",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "ShipmentID",
+     "parent": "Shipments",
+     "key": "ShipmentID"
+    },
+    {
+     "column": "VehicleID",
+     "parent": "Vehicles",
+     "key": "VehicleID"
+    },
+    {
+     "column": "DriverID",
+     "parent": "Drivers",
+     "key": "DriverID"
+    }
+   ],
+   "unique": [
+    "ShipmentID"
+   ],
+   "checks": [],
+   "purpose": "Vehicle and driver for each shipment, always from the shipment's carrier. The vehicle is the smallest one whose capacity covers the unit_count.",
+   "extension": true,
+   "row_count": 240
+  },
+  {
+   "name": "ProductSpecs",
+   "key": "ProductID",
+   "columns": [
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ProductLine",
+     "type": "varchar(20)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Grade",
+     "type": "varchar(16)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PackSizeLitres",
+     "type": "decimal(8,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "HazmatClass",
+     "type": "varchar(16)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    }
+   ],
+   "unique": [],
+   "checks": [
+    "PackSizeLitres > 0"
+   ],
+   "purpose": "Product line, viscosity grade and pack size (1:1 with products).",
+   "extension": true,
+   "row_count": 50
+  },
+  {
+   "name": "ProductPriceHistory",
+   "key": "PriceID",
+   "columns": [
+    {
+     "name": "PriceID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "EffectiveDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ListPricePerUnit",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    }
+   ],
+   "unique": [
+    "ProductID, EffectiveDate"
+   ],
+   "checks": [
+    "ListPricePerUnit > 0"
+   ],
+   "purpose": "Quarterly list prices for 2024. The 2024-10-01 price equals the current products.price_per_unit. Shipment lines keep the price actually charged, which can differ from list.",
+   "extension": true,
+   "row_count": 200
+  },
+  {
+   "name": "SiteInventory",
+   "key": "SiteInventoryID",
+   "columns": [
+    {
+     "name": "SiteInventoryID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "SiteID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "QuantityContainers",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "SnapshotDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "SiteID",
+     "parent": "Sites",
+     "key": "SiteID"
+    },
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    }
+   ],
+   "unique": [
+    "SiteID, ProductID"
+   ],
+   "checks": [
+    "QuantityContainers >= 0"
+   ],
+   "purpose": "Containers on hand per site and product on 2025-01-01.",
+   "extension": true,
+   "row_count": 500
+  },
+  {
+   "name": "Invoices",
+   "key": "InvoiceID",
+   "columns": [
+    {
+     "name": "InvoiceID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ShipmentID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "InvoiceNumber",
+     "type": "varchar(15)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "InvoiceDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "DueDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "InvoiceAmount",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "InvoiceStatus",
+     "type": "varchar(14)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "ShipmentID",
+     "parent": "Shipments",
+     "key": "ShipmentID"
+    },
+    {
+     "column": "CustomerID",
+     "parent": "Customers",
+     "key": "CustomerID"
+    }
+   ],
+   "unique": [
+    "ShipmentID",
+    "InvoiceNumber"
+   ],
+   "checks": [
+    "InvoiceStatus IN ('Paid','PartiallyPaid','Unpaid')",
+    "DueDate >= InvoiceDate",
+    "InvoiceAmount >= 0"
+   ],
+   "purpose": "Customer invoices for delivered (Closed) customer shipments. invoice_amount = shipment_value; due_date = invoice_date + the customer payment terms. Status follows the payments received.",
+   "extension": true,
+   "row_count": 154
+  },
+  {
+   "name": "InvoicePayments",
+   "key": "PaymentID",
+   "columns": [
+    {
+     "name": "PaymentID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "InvoiceID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PaymentDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Amount",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PaymentMethod",
+     "type": "varchar(6)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "InvoiceID",
+     "parent": "Invoices",
+     "key": "InvoiceID"
+    }
+   ],
+   "unique": [],
+   "checks": [
+    "Amount > 0",
+    "PaymentMethod IN ('ACH','Wire','Check')"
+   ],
+   "purpose": "Cash received. Paid invoices: payments sum to invoice_amount. PartiallyPaid: less. Unpaid: none.",
+   "extension": true,
+   "row_count": 170
+  },
+  {
+   "name": "SafetyIncidents",
+   "key": "IncidentID",
+   "columns": [
+    {
+     "name": "IncidentID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "SiteID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "IncidentDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Category",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Severity",
+     "type": "varchar(6)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "LostWorkDays",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Description",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "SiteID",
+     "parent": "Sites",
+     "key": "SiteID"
+    }
+   ],
+   "unique": [],
+   "checks": [
+    "Severity IN ('Low','Medium','High')",
+    "LostWorkDays >= 0"
+   ],
+   "purpose": "Health, safety and environment incidents at sites in 2024.",
+   "extension": true,
+   "row_count": 40
+  },
+  {
+   "name": "ShipmentStatusHistory",
+   "key": "StatusHistoryID",
+   "columns": [
+    {
+     "name": "StatusHistoryID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ShipmentID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "FromStatus",
+     "type": "varchar(10)",
+     "rule": "NULL"
+    },
+    {
+     "name": "ToStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ChangedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "ShipmentID",
+     "parent": "Shipments",
+     "key": "ShipmentID"
+    }
+   ],
+   "unique": [
+    "ShipmentID, ToStatus"
+   ],
+   "checks": [
+    "ToStatus IN ('Pending','Open','Closed')",
+    "FromStatus IS NULL OR FromStatus IN ('Pending','Open')"
+   ],
+   "purpose": "Workflow history of shipments: Pending → Open → Closed. The latest row per shipment matches its current status. Closed is the delivery time.",
+   "extension": true,
+   "row_count": 672
+  }
+ ]
+}

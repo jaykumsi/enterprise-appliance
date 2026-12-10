@@ -1,0 +1,1140 @@
+{
+ "slug": "banking",
+ "title": "Banking / Finance",
+ "business": "Trace transactions to accounts, customers and branches, then summarize lending exposure without multiplying loan balances by transaction counts.",
+ "fixture_notes": "`transaction_type` A=credit, B=debit, C=fee. Amounts are unsigned; `unit_count` is one posting. Related postings share an account; loans use the account owner.",
+ "tables": [
+  {
+   "name": "Branches",
+   "key": "BranchID",
+   "columns": [
+    {
+     "name": "BranchID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "BranchName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "BranchCode",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "City",
+     "type": "nvarchar(50)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "BranchCode"
+   ],
+   "checks": [
+    "LEN(LTRIM(RTRIM(BranchName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "A branch services many accounts.",
+   "row_count": 50,
+   "extension": false
+  },
+  {
+   "name": "Customers",
+   "key": "CustomerID",
+   "columns": [
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "CustomerName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Email",
+     "type": "varchar(100)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "Email"
+   ],
+   "checks": [
+    "LEN(LTRIM(RTRIM(CustomerName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "A customer may own several accounts and loans.",
+   "row_count": 100,
+   "extension": false
+  },
+  {
+   "name": "Accounts",
+   "key": "AccountID",
+   "columns": [
+    {
+     "name": "AccountID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "AccountName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "AccountNumber",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Region",
+     "type": "varchar(10)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "BranchID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "AccountNumber"
+   ],
+   "checks": [
+    "LEN(LTRIM(RTRIM(AccountName))) > 0"
+   ],
+   "fks": [
+    {
+     "column": "CustomerID",
+     "parent": "Customers",
+     "key": "CustomerID"
+    },
+    {
+     "column": "BranchID",
+     "parent": "Branches",
+     "key": "BranchID"
+    }
+   ],
+   "purpose": "Account-level servicing identity; each account belongs to one customer and branch.",
+   "row_count": 100,
+   "extension": false
+  },
+  {
+   "name": "Transactions",
+   "key": "TransactionID",
+   "columns": [
+    {
+     "name": "TransactionID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "AccountID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Reference",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "TransactionType",
+     "type": "varchar(10)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Status",
+     "type": "varchar(10)",
+     "rule": "NOT NULL DEFAULT ('Open')",
+     "sample": null
+    },
+    {
+     "name": "Amount",
+     "type": "decimal(12,2)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "UnitCount",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "TransactionDate",
+     "type": "date",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "PostedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "RecordedAt",
+     "type": "datetimeoffset(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Note",
+     "type": "nvarchar(100)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "BackupNote",
+     "type": "nvarchar(100)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "ParentTransactionID",
+     "type": "int",
+     "rule": "NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "Reference"
+   ],
+   "checks": [
+    "TransactionType IN ('A','B','C')",
+    "Status IN ('Open','Closed','Pending')",
+    "Amount >= 0",
+    "UnitCount > 0",
+    "ParentTransactionID IS NULL OR ParentTransactionID <> TransactionID",
+    "LEN(LTRIM(RTRIM(Reference))) > 0"
+   ],
+   "fks": [
+    {
+     "column": "AccountID",
+     "parent": "Accounts",
+     "key": "AccountID"
+    },
+    {
+     "column": "ParentTransactionID",
+     "parent": "Transactions",
+     "key": "TransactionID"
+    }
+   ],
+   "purpose": "The main business event. The optional parent ID links an event to a related earlier event.",
+   "row_count": 240,
+   "extension": false
+  },
+  {
+   "name": "Loans",
+   "key": "LoanID",
+   "columns": [
+    {
+     "name": "LoanID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "AccountID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "LoanReference",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Principal",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "AnnualRate",
+     "type": "decimal(5,2)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "LoanReference"
+   ],
+   "checks": [
+    "Principal > 0",
+    "AnnualRate BETWEEN 0 AND 100",
+    "LEN(LTRIM(RTRIM(LoanReference))) > 0"
+   ],
+   "fks": [
+    {
+     "column": "CustomerID",
+     "parent": "Customers",
+     "key": "CustomerID"
+    },
+    {
+     "column": "AccountID",
+     "parent": "Accounts",
+     "key": "AccountID"
+    }
+   ],
+   "purpose": "Loans reference a borrower and a servicing account; the simplified model permits a different servicing-account owner.",
+   "row_count": 100,
+   "extension": false
+  },
+  {
+   "name": "Employees",
+   "key": "EmployeeID",
+   "columns": [
+    {
+     "name": "EmployeeID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "BranchID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ManagerEmployeeID",
+     "type": "int",
+     "rule": "NULL"
+    },
+    {
+     "name": "FirstName",
+     "type": "nvarchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "LastName",
+     "type": "nvarchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "JobTitle",
+     "type": "varchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Email",
+     "type": "varchar(100)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "HireDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TerminationDate",
+     "type": "date",
+     "rule": "NULL"
+    },
+    {
+     "name": "EmploymentStatus",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "BranchID",
+     "parent": "Branches",
+     "key": "BranchID"
+    },
+    {
+     "column": "ManagerEmployeeID",
+     "parent": "Employees",
+     "key": "EmployeeID"
+    }
+   ],
+   "unique": [
+    "Email"
+   ],
+   "checks": [
+    "EmploymentStatus IN ('Active','OnLeave','Terminated')",
+    "TerminationDate IS NULL OR TerminationDate >= HireDate",
+    "ManagerEmployeeID IS NULL OR ManagerEmployeeID <> EmployeeID"
+   ],
+   "purpose": "Staff. Each branch has one Branch Manager (manager_employee_id NULL) and the rest report to them.",
+   "extension": true,
+   "row_count": 239
+  },
+  {
+   "name": "CustomerProfiles",
+   "key": "CustomerID",
+   "columns": [
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "DateOfBirth",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Phone",
+     "type": "varchar(20)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TaxIdMasked",
+     "type": "varchar(11)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "KycStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "RiskRating",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CustomerSince",
+     "type": "date",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "CustomerID",
+     "parent": "Customers",
+     "key": "CustomerID"
+    }
+   ],
+   "unique": [],
+   "checks": [
+    "KycStatus IN ('Verified','Pending','Review')",
+    "RiskRating IN ('Low','Medium','High')"
+   ],
+   "purpose": "Know-your-customer details, one row per customer (1:1). customer_since = the earliest account opened_date.",
+   "extension": true,
+   "row_count": 100
+  },
+  {
+   "name": "CustomerAddresses",
+   "key": "AddressID",
+   "columns": [
+    {
+     "name": "AddressID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AddressType",
+     "type": "varchar(20)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Line1",
+     "type": "nvarchar(100)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Line2",
+     "type": "nvarchar(50)",
+     "rule": "NULL"
+    },
+    {
+     "name": "City",
+     "type": "nvarchar(50)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "State",
+     "type": "varchar(2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PostalCode",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CountryCode",
+     "type": "varchar(2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "IsPrimary",
+     "type": "bit",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "CustomerID",
+     "parent": "Customers",
+     "key": "CustomerID"
+    }
+   ],
+   "unique": [
+    "CustomerID, AddressType"
+   ],
+   "checks": [],
+   "purpose": "Postal addresses. Each customer has exactly one primary address (Home); about 30% also have a Mailing address.",
+   "extension": true,
+   "row_count": 132
+  },
+  {
+   "name": "CreditScores",
+   "key": "CreditScoreID",
+   "columns": [
+    {
+     "name": "CreditScoreID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ScoreDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Bureau",
+     "type": "varchar(30)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Score",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ScoreModel",
+     "type": "varchar(20)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "CustomerID",
+     "parent": "Customers",
+     "key": "CustomerID"
+    }
+   ],
+   "unique": [
+    "CustomerID, ScoreDate"
+   ],
+   "checks": [
+    "Score BETWEEN 300 AND 850"
+   ],
+   "purpose": "Quarterly credit-bureau scores for 2024. Use the latest score_date per customer for current credit.",
+   "extension": true,
+   "row_count": 400
+  },
+  {
+   "name": "Products",
+   "key": "ProductID",
+   "columns": [
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ProductCode",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ProductName",
+     "type": "nvarchar(50)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ProductCategory",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "BaseRatePercent",
+     "type": "decimal(5,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "IsSecured",
+     "type": "bit",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [],
+   "unique": [
+    "ProductCode"
+   ],
+   "checks": [
+    "ProductCategory IN ('Deposit','Loan','Card')",
+    "BaseRatePercent BETWEEN 0 AND 100"
+   ],
+   "purpose": "Bank product catalog for accounts, loans and cards.",
+   "extension": true,
+   "row_count": 9
+  },
+  {
+   "name": "AccountProfiles",
+   "key": "AccountID",
+   "columns": [
+    {
+     "name": "AccountID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OpenedDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AccountStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CurrencyCode",
+     "type": "varchar(3)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OpeningBalance",
+     "type": "decimal(14,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CurrentBalance",
+     "type": "decimal(14,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OverdraftLimit",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "AccountID",
+     "parent": "Accounts",
+     "key": "AccountID"
+    },
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    }
+   ],
+   "unique": [],
+   "checks": [
+    "OpeningBalance >= 0",
+    "CurrentBalance >= 0",
+    "OverdraftLimit >= 0"
+   ],
+   "purpose": "Account details (1:1 with accounts). opening_balance is the balance on 2024-01-01; current_balance = opening_balance + Closed credits (type A) − Closed debits (B) − Closed fees (C). Open and Pending transactions are not yet posted.",
+   "extension": true,
+   "row_count": 100
+  },
+  {
+   "name": "AccountHolders",
+   "key": "AccountHolderID",
+   "columns": [
+    {
+     "name": "AccountHolderID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AccountID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "HolderRole",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OwnershipPercent",
+     "type": "decimal(5,2)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "AccountID",
+     "parent": "Accounts",
+     "key": "AccountID"
+    },
+    {
+     "column": "CustomerID",
+     "parent": "Customers",
+     "key": "CustomerID"
+    }
+   ],
+   "unique": [
+    "AccountID, CustomerID"
+   ],
+   "checks": [
+    "HolderRole IN ('Primary','Joint')",
+    "OwnershipPercent > 0 AND OwnershipPercent <= 100"
+   ],
+   "purpose": "Who holds each account. The Primary holder is the accounts.customer_id; about a quarter of checking accounts add a Joint holder. Ownership per account sums to 100.",
+   "extension": true,
+   "row_count": 120
+  },
+  {
+   "name": "Cards",
+   "key": "CardID",
+   "columns": [
+    {
+     "name": "CardID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AccountID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CardType",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CardNumberMasked",
+     "type": "varchar(19)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CreditLimit",
+     "type": "decimal(12,2)",
+     "rule": "NULL"
+    },
+    {
+     "name": "IssuedDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ExpiryDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CardStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "AccountID",
+     "parent": "Accounts",
+     "key": "AccountID"
+    },
+    {
+     "column": "CustomerID",
+     "parent": "Customers",
+     "key": "CustomerID"
+    }
+   ],
+   "unique": [],
+   "checks": [
+    "CardType IN ('Debit','Credit')",
+    "CardStatus IN ('Active','Blocked')",
+    "ExpiryDate > IssuedDate",
+    "(CardType = 'Credit' AND CreditLimit > 0) OR (CardType = 'Debit' AND CreditLimit IS NULL)"
+   ],
+   "purpose": "Debit cards for every checking account holder, plus credit cards for about 40% of checking customers. The card holder is always a holder of the linked account.",
+   "extension": true,
+   "row_count": 114
+  },
+  {
+   "name": "Merchants",
+   "key": "MerchantID",
+   "columns": [
+    {
+     "name": "MerchantID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "MerchantName",
+     "type": "nvarchar(60)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "MerchantCategory",
+     "type": "varchar(20)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CategoryCode",
+     "type": "varchar(4)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "City",
+     "type": "nvarchar(50)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [],
+   "unique": [
+    "MerchantName"
+   ],
+   "checks": [],
+   "purpose": "Card merchants with a four-digit merchant category code.",
+   "extension": true,
+   "row_count": 60
+  },
+  {
+   "name": "CardTransactions",
+   "key": "CardTransactionID",
+   "columns": [
+    {
+     "name": "CardTransactionID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CardID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "MerchantID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TransactionAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Amount",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AuthorizationStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "IsFraudFlagged",
+     "type": "bit",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "CardID",
+     "parent": "Cards",
+     "key": "CardID"
+    },
+    {
+     "column": "MerchantID",
+     "parent": "Merchants",
+     "key": "MerchantID"
+    }
+   ],
+   "unique": [],
+   "checks": [
+    "Amount > 0",
+    "AuthorizationStatus IN ('Approved','Declined')"
+   ],
+   "purpose": "Card authorisations in 2024 on Active cards. Only Approved rows are spend; fraud flags appear on approved rows only.",
+   "extension": true,
+   "row_count": 1236
+  },
+  {
+   "name": "LoanTerms",
+   "key": "LoanID",
+   "columns": [
+    {
+     "name": "LoanID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OriginationDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TermMonths",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "MonthlyPayment",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "MaturityDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "LoanStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "LoanID",
+     "parent": "Loans",
+     "key": "LoanID"
+    },
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    }
+   ],
+   "unique": [],
+   "checks": [
+    "TermMonths > 0",
+    "MonthlyPayment > 0",
+    "MaturityDate > OriginationDate"
+   ],
+   "purpose": "Loan terms (1:1 with loans). Product by principal: under 30,000 personal, under 90,000 auto, else mortgage. monthly_payment is the standard amortised payment.",
+   "extension": true,
+   "row_count": 100
+  },
+  {
+   "name": "LoanPayments",
+   "key": "LoanPaymentID",
+   "columns": [
+    {
+     "name": "LoanPaymentID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "LoanID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "DueDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AmountDue",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PaidDate",
+     "type": "date",
+     "rule": "NULL"
+    },
+    {
+     "name": "AmountPaid",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PaymentStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "LoanID",
+     "parent": "Loans",
+     "key": "LoanID"
+    }
+   ],
+   "unique": [
+    "LoanID, DueDate"
+   ],
+   "checks": [
+    "PaymentStatus IN ('OnTime','Late','Missed')",
+    "AmountDue > 0",
+    "AmountPaid >= 0",
+    "(PaymentStatus = 'Missed' AND PaidDate IS NULL) OR (PaymentStatus <> 'Missed' AND PaidDate IS NOT NULL)"
+   ],
+   "purpose": "Monthly 2024 instalments. Late = paid more than a few days after due_date; Missed = not paid.",
+   "extension": true,
+   "row_count": 1133
+  },
+  {
+   "name": "LoanCollateral",
+   "key": "CollateralID",
+   "columns": [
+    {
+     "name": "CollateralID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "LoanID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CollateralType",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Description",
+     "type": "nvarchar(60)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AppraisedValue",
+     "type": "decimal(14,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AppraisalDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "LoanID",
+     "parent": "Loans",
+     "key": "LoanID"
+    }
+   ],
+   "unique": [
+    "LoanID"
+   ],
+   "checks": [
+    "CollateralType IN ('Vehicle','Property')",
+    "AppraisedValue > 0"
+   ],
+   "purpose": "Collateral for secured loans (auto and mortgage). Personal loans have none. Loan-to-value = principal / appraised_value.",
+   "extension": true,
+   "row_count": 95
+  },
+  {
+   "name": "TransactionStatusHistory",
+   "key": "StatusHistoryID",
+   "columns": [
+    {
+     "name": "StatusHistoryID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TransactionID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "FromStatus",
+     "type": "varchar(10)",
+     "rule": "NULL"
+    },
+    {
+     "name": "ToStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ChangedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "TransactionID",
+     "parent": "Transactions",
+     "key": "TransactionID"
+    }
+   ],
+   "unique": [
+    "TransactionID, ToStatus"
+   ],
+   "checks": [
+    "ToStatus IN ('Pending','Open','Closed')",
+    "FromStatus IS NULL OR FromStatus IN ('Pending','Open')"
+   ],
+   "purpose": "Workflow history of transactions: Pending → Open → Closed. The latest row per transaction matches its current status. Closed means posted to the balance.",
+   "extension": true,
+   "row_count": 672
+  }
+ ]
+}

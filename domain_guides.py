@@ -2,9 +2,11 @@
 
 The guide explains a company's business, data model, AWS architecture, how data moves from source to target, how the
 reports work, and how to talk about it in an interview. Company-specific content is in domain_guides_data.py; the
-rest is computed from the company model the same way AWS Control Tower does it (enterprise-appliance-docker):
+rest is computed from the company's full source system (sql/full/model.json, written by
+domains/full_model/build_domains.py) the same way AWS Control Tower does it (enterprise-appliance-docker):
   - snake_case names (tsql.snake), Postgres types (models.py), database = folder with '_' for '-'
-  - master tables = no date column and no transactional parent; the rest are transaction tables (datasets.py)
+  - master tables = no date column and no transactional parent, plus reference tables and one-to-one tables of a
+    master row; the rest are transaction tables (datasets.transactional)
   - Kafka topic <company>.<schema>.<table>, DynamoDB table <company>-<table-with-dashes>
 
 Called by build_site.py; run it alone with: python domain_guides.py
@@ -20,7 +22,6 @@ EX = DOMAINS / 'SQL' / 'Excerises'
 sys.path[:0] = [str(EX), str(EX / 'domain_workbooks'), str(REPO)]
 
 import render_hub as hub                      # noqa: E402
-from translate import MODELS                  # noqa: E402
 from wb_domains import DOMAINS as WB_DOMAINS  # noqa: E402
 from company_paths import FOLDERS             # noqa: E402
 from domain_guides_data import GUIDES         # noqa: E402
@@ -28,6 +29,19 @@ from domain_guides_data import GUIDES         # noqa: E402
 FILE = 'domain-and-architecture.md'
 GH = 'https://github.com/jaykumsi/enterprise-appliance/blob/main/enterprise-appliance-docker/'
 DATE_TYPES = ('date', 'datetime', 'datetime2', 'smalldatetime', 'datetimeoffset')
+# Same list as REFERENCE_TABLES in enterprise-appliance-docker/control-tower-api/datasets.py
+REFERENCE_TABLES = {'Employees', 'Stores', 'Clinics', 'Drivers', 'Advisors', 'Coupons', 'Promotions',
+                    'PatientCoverages', 'LoyaltyMembers'}
+
+
+def full_model(folder):
+    """The company's full source system: every table, with definitions and row counts (no rows)."""
+    return json.loads((DOMAINS / folder / 'sql' / 'full' / 'model.json').read_text(encoding='utf-8'))
+
+
+def one_to_one(t):
+    """The table t describes one-to-one (its key is also a foreign key), or None."""
+    return next((f['parent'] for f in t['fks'] if f['column'] == t['key'] and f['parent'] != t['name']), None)
 
 
 def snake(name):
@@ -70,8 +84,10 @@ def table_kinds(tables):
     """(transactional names, master names), as AWS Control Tower decides them."""
     tx = set()
     for t in tables:   # tables are in creation order: parents first
-        if any(c['type'].split('(')[0].lower() in DATE_TYPES for c in t['columns']) or \
-                any(f['parent'] in tx for f in t['fks'] if f['parent'] != t['name']):
+        if any(f['parent'] in tx for f in t['fks'] if f['parent'] != t['name']):
+            tx.add(t['name'])
+        elif (any(c['type'].split('(')[0].lower() in DATE_TYPES for c in t['columns'])
+              and not one_to_one(t) and t['name'] not in REFERENCE_TABLES):
             tx.add(t['name'])
     return tx, [t['name'] for t in tables if t['name'] not in tx]
 
@@ -100,11 +116,13 @@ def code_list(names):
 
 
 def guide(slug):
-    g, c, m = GUIDES[slug], cfg(slug), MODELS[slug]
+    g, c = GUIDES[slug], cfg(slug)
     folder = FOLDERS[slug]
+    m = full_model(folder)
     co, short = c['company'], c['short']
     schema, db = schema_of(folder), folder.replace('-', '_')
     tables = m['tables']
+    course = [t['name'] for t in tables if not t['extension']]
     by = {t['name']: t for t in tables}
     tx, masters = table_kinds(tables)
     order = [t['name'] for t in tables]
@@ -119,7 +137,8 @@ def guide(slug):
     self_fk = next((f['column'] for f in by[ev]['fks'] if f['parent'] == ev), None)
 
     # ---------------------------------------------------------------- 1. business
-    links = [f'[{short} home](index.html)', '[Table definitions](sql/questions/DOMAIN_GUIDE.md)']
+    links = [f'[{short} home](index.html)', '[Table definitions](sql/questions/DOMAIN_GUIDE.md)',
+             '[Full data dictionary](lakehouse/README.md)', '[Lakehouse project](lakehouse/PROJECT.md)']
     if has_py:
         links.append('[Python practice data](python/questions/DATA_GUIDE.md)')
     links.append('[AWS Control Tower](control-tower.html)')
@@ -133,13 +152,16 @@ def guide(slug):
     for t in tables:
         for f in t['fks']:
             note = '   (self-reference: links to an earlier row)' if f['parent'] == t['name'] else ''
-            rels.append(f"{f['parent']:<{w}}  1 ──< many  {t['name']:<{w}}  via {f['column']}{note}")
+            card = '1 ──── 1  ' if f['column'] == t['key'] else '1 ──< many'
+            rels.append(f"{f['parent']:<{w}}  {card}  {t['name']:<{w}}  via {f['column']}{note}")
     grain_rows = []
     for t in tables:
         rules = [r for r in t['checks'] if not r.startswith('LEN(')]
         uniq = ', '.join(f'`{u}`' for u in t['unique']) or '—'
         keys = f"PK `{t['key']}`" + (f'; unique {uniq}' if t['unique'] else '')
-        grain_rows.append([f"`{t['name']}`", 'Transaction' if t['name'] in tx else 'Master', g['grain'][t['name']],
+        grain = g['grain'].get(t['name']) or t['purpose']
+        name = f"`{t['name']}`" + ('' if t['extension'] else ' ★')
+        grain_rows.append([name, 'Transaction' if t['name'] in tx else 'Master', grain,
                            keys, '<br>'.join(f'`{r}`' for r in rules) or '—'])
     ev_cols = {col['name']: col['type'] for col in by[ev]['columns']}
     pick = [next(iter(ev_cols))]
@@ -257,13 +279,15 @@ Interviewers in this industry use these words. Our tables use some of them direc
 
 ## 3. The data model
 
-The source is a normalised **OLTP** (transaction processing) database: {len(tables)} tables in the `{schema}` schema of SQL Server.
+The source is a normalised **OLTP** (transaction processing) database: {len(tables)} tables in the `{schema}` schema of SQL Server, {sum(t['row_count'] for t in tables):,} rows in the sample data. This is the whole source system, the way a real {c["industry"].lower()} company has it. The SQL course questions use {len(course)} of these tables (marked ★ below: {code_list(course)}); the other {len(tables) - len(course)} are the systems around them (people, reference data, details, history). Every target (S3, RDS, DynamoDB, DocumentDB, the streams) gets all {len(tables)}.
+
+The scripts: [`sql/full/schema_solution.sql`](sql/full/schema_solution.sql) creates every table and [`sql/full/data_setup.sql`](sql/full/data_setup.sql) loads the rows, in SQL Server. The same data as CSV, JSON and Parquet, with a column dictionary and a Databricks project, is in the [lakehouse folder](lakehouse/README.md).
 
 ```text
 {chr(10).join(rels)}
 ```
 
-Read each line as "one parent row has many child rows". Every foreign key uses NO ACTION: a parent can't be deleted while children point to it.
+Read each line as "one parent row has many child rows" (`1 ──── 1`: exactly one, a detail table that shares the parent's key). Every foreign key uses NO ACTION: a parent can't be deleted while children point to it.
 
 ### The tables and their grain
 
@@ -271,7 +295,7 @@ Read each line as "one parent row has many child rows". Every foreign key uses N
 
 {table(grain_rows, ['Table', 'Kind', 'Grain (one row is…)', 'Keys', 'Rules (CHECK)'])}
 
-- **Master tables** ({code_list(masters)}) have no dates and change slowly. In a warehouse they become **dimensions**.
+- **Master tables** ({code_list(masters)}) change slowly. Most have no dates; the ones that do are reference data whose dates describe the thing itself (a hire date, an opening date, a validity window) or one-to-one detail tables of a master row (`1 ──── 1` above). In a warehouse they become **dimensions**.
 - **Transaction tables** ({code_list([n for n in order if n in tx])}) have dates and grow every day. In a warehouse they become **facts**. `{ev}` is the main business event.
 - **Load order** is parents first: {' → '.join(f'`{n}`' for n in order)}. Deletes go the other way, children first. You will see this rule again in every flow below.
 - **Codes in the practice data:** {g['codes']}
@@ -286,7 +310,7 @@ The source scripts are SQL Server. The AWS platform runs Postgres, so AWS Contro
 | `[{schema}].[{ev}]` | `{schema}.{evs}` in database `{db}` |
 {chr(10).join(f'| {a} | {b} |' for a, b in mapping)}
 
-Download the generated script from the RDS card (**Download DDL script**) and compare it with `sql/schema_solution.sql`.
+Download the generated script from the RDS card (**Download DDL script**) and compare it with `sql/full/schema_solution.sql`.
 
 ---
 
@@ -580,7 +604,7 @@ These are the points that separate a junior answer from a senior one.
 
 Do these once on the **AWS Control Tower** tab (Docker setup: [`enterprise-appliance-docker/README.md`]({GH}README.md)). Then you can say *"I did this"* and describe what you saw.
 
-- [ ] **RDS:** Create data model; download the DDL and compare it with `sql/schema_solution.sql`.
+- [ ] **RDS:** Create data model; download the DDL and compare it with `sql/full/schema_solution.sql`.
 - [ ] **S3:** Create the landing-zone bucket; create a Small initial load in CSV and Parquet; open `_manifest.json`.
 - [ ] **S3:** Generate two delta batches; open a `{evs}` delta file and find an INSERT, an UPDATE and a DELETE.
 - [ ] **RDS:** Load initial data from S3, then apply the delta batches; check the RDS **Report** tab.

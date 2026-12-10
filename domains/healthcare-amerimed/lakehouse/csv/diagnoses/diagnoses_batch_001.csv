@@ -1,0 +1,21 @@
+diagnosis_id,diagnosis_code,description,body_system,op,source_updated_at,source_system,source_batch_id
+1,Z00.00,General adult medical exam,Preventive,I,2026-01-01T00:00:00+00:00,EHR,BATCH_20260101_001
+2,I10,Essential hypertension,Cardiovascular,I,2026-01-01T00:00:01+00:00,EHR,BATCH_20260101_001
+3,E11.9,Type 2 diabetes without complications,Endocrine,I,2026-01-01T00:00:02+00:00,EHR,BATCH_20260101_001
+4,E78.5,"Hyperlipidemia, unspecified",Endocrine,I,2026-01-01T00:00:03+00:00,EHR,BATCH_20260101_001
+5,J06.9,Acute upper respiratory infection,Respiratory,I,2026-01-01T00:00:04+00:00,EHR,BATCH_20260101_001
+6,J45.909,"Asthma, uncomplicated",Respiratory,I,2026-01-01T00:00:05+00:00,EHR,BATCH_20260101_001
+7,J30.9,Allergic rhinitis,Respiratory,I,2026-01-01T00:00:06+00:00,EHR,BATCH_20260101_001
+8,M54.50,Low back pain,Musculoskeletal,I,2026-01-01T00:00:07+00:00,EHR,BATCH_20260101_001
+9,M25.561,Pain in right knee,Musculoskeletal,I,2026-01-01T00:00:08+00:00,EHR,BATCH_20260101_001
+10,F41.1,Generalized anxiety disorder,Mental Health,I,2026-01-01T00:00:09+00:00,EHR,BATCH_20260101_001
+11,F32.A,"Depression, unspecified",Mental Health,I,2026-01-01T00:00:10+00:00,EHR,BATCH_20260101_001
+12,K21.9,Gastro-esophageal reflux disease,Digestive,I,2026-01-01T00:00:11+00:00,EHR,BATCH_20260101_001
+13,N39.0,Urinary tract infection,Genitourinary,I,2026-01-01T00:00:12+00:00,EHR,BATCH_20260101_001
+14,E03.9,"Hypothyroidism, unspecified",Endocrine,I,2026-01-01T00:00:13+00:00,EHR,BATCH_20260101_001
+15,E66.9,"Obesity, unspecified",Endocrine,I,2026-01-01T00:00:14+00:00,EHR,BATCH_20260101_001
+16,G47.00,"Insomnia, unspecified",Neurological,I,2026-01-01T00:00:15+00:00,EHR,BATCH_20260101_001
+17,R51.9,"Headache, unspecified",Neurological,I,2026-01-01T00:00:16+00:00,EHR,BATCH_20260101_001
+18,L30.9,"Dermatitis, unspecified",Skin,I,2026-01-01T00:00:17+00:00,EHR,BATCH_20260101_001
+19,H10.9,"Conjunctivitis, unspecified",Eye,I,2026-01-01T00:00:18+00:00,EHR,BATCH_20260101_001
+20,Z23,Encounter for immunization,Preventive,I,2026-01-01T00:00:19+00:00,EHR,BATCH_20260101_001

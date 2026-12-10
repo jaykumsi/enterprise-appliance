@@ -1,0 +1,966 @@
+{
+ "slug": "healthcare",
+ "title": "Healthcare",
+ "business": "Follow patients through encounters with doctors and medications prescribed. Report encounters without prescriptions and avoid repeated encounter charges.",
+ "fixture_notes": "`encounter_type` A=office visit, B=follow-up, C=telehealth. All doctors practice Family Medicine. Medication rows and quantities are illustrative, not prescribing instructions.",
+ "tables": [
+  {
+   "name": "Patients",
+   "key": "PatientID",
+   "columns": [
+    {
+     "name": "PatientID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "PatientName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "PatientNumber",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Region",
+     "type": "varchar(10)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "PatientNumber"
+   ],
+   "checks": [
+    "LEN(LTRIM(RTRIM(PatientName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "Synthetic patients; one patient may have several encounters.",
+   "row_count": 100,
+   "extension": false
+  },
+  {
+   "name": "Doctors",
+   "key": "DoctorID",
+   "columns": [
+    {
+     "name": "DoctorID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "DoctorName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "LicenseNumber",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Specialty",
+     "type": "varchar(30)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "LicenseNumber"
+   ],
+   "checks": [
+    "LEN(LTRIM(RTRIM(DoctorName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "One doctor is assigned to each encounter in this simplified teaching model.",
+   "row_count": 50,
+   "extension": false
+  },
+  {
+   "name": "Medications",
+   "key": "MedicationID",
+   "columns": [
+    {
+     "name": "MedicationID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "MedicationName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "MedicationCode",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "UnitCost",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "MedicationCode"
+   ],
+   "checks": [
+    "UnitCost >= 0",
+    "LEN(LTRIM(RTRIM(MedicationName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "Synthetic catalog for relational practice; no clinical dosing guidance.",
+   "row_count": 50,
+   "extension": false
+  },
+  {
+   "name": "Encounters",
+   "key": "EncounterID",
+   "columns": [
+    {
+     "name": "EncounterID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "PatientID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "EncounterReference",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "EncounterType",
+     "type": "varchar(10)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Status",
+     "type": "varchar(10)",
+     "rule": "NOT NULL DEFAULT ('Open')",
+     "sample": null
+    },
+    {
+     "name": "Charge",
+     "type": "decimal(12,2)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "ServiceUnits",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "EncounterDate",
+     "type": "date",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "StartedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "RecordedAt",
+     "type": "datetimeoffset(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Note",
+     "type": "nvarchar(100)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "BackupNote",
+     "type": "nvarchar(100)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "ParentEncounterID",
+     "type": "int",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "DoctorID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "EncounterReference"
+   ],
+   "checks": [
+    "EncounterType IN ('A','B','C')",
+    "Status IN ('Open','Closed','Pending')",
+    "Charge >= 0",
+    "ServiceUnits > 0",
+    "ParentEncounterID IS NULL OR ParentEncounterID <> EncounterID",
+    "LEN(LTRIM(RTRIM(EncounterReference))) > 0"
+   ],
+   "fks": [
+    {
+     "column": "PatientID",
+     "parent": "Patients",
+     "key": "PatientID"
+    },
+    {
+     "column": "ParentEncounterID",
+     "parent": "Encounters",
+     "key": "EncounterID"
+    },
+    {
+     "column": "DoctorID",
+     "parent": "Doctors",
+     "key": "DoctorID"
+    }
+   ],
+   "purpose": "The main business event. The optional parent ID links an event to a related earlier event.",
+   "row_count": 240,
+   "extension": false
+  },
+  {
+   "name": "Prescriptions",
+   "key": "PrescriptionID",
+   "columns": [
+    {
+     "name": "PrescriptionID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "EncounterID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "MedicationID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "PrescriptionReference",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Quantity",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "PrescriptionReference"
+   ],
+   "checks": [
+    "Quantity > 0",
+    "LEN(LTRIM(RTRIM(PrescriptionReference))) > 0"
+   ],
+   "fks": [
+    {
+     "column": "EncounterID",
+     "parent": "Encounters",
+     "key": "EncounterID"
+    },
+    {
+     "column": "MedicationID",
+     "parent": "Medications",
+     "key": "MedicationID"
+    }
+   ],
+   "purpose": "A prescription links one encounter to one medication; multiple prescriptions may belong to an encounter.",
+   "row_count": 164,
+   "extension": false
+  },
+  {
+   "name": "Clinics",
+   "key": "ClinicID",
+   "columns": [
+    {
+     "name": "ClinicID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ClinicName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ClinicCode",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "City",
+     "type": "nvarchar(50)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "State",
+     "type": "varchar(2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Region",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OpenedDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [],
+   "unique": [
+    "ClinicCode"
+   ],
+   "checks": [],
+   "purpose": "Primary-care clinics, one per city.",
+   "extension": true,
+   "row_count": 25
+  },
+  {
+   "name": "DoctorClinicAssignments",
+   "key": "AssignmentID",
+   "columns": [
+    {
+     "name": "AssignmentID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "DoctorID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ClinicID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "StartDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "IsPrimary",
+     "type": "bit",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "DoctorID",
+     "parent": "Doctors",
+     "key": "DoctorID"
+    },
+    {
+     "column": "ClinicID",
+     "parent": "Clinics",
+     "key": "ClinicID"
+    }
+   ],
+   "unique": [
+    "DoctorID, ClinicID"
+   ],
+   "checks": [],
+   "purpose": "Where doctors practise. Every doctor has one primary clinic; about 30% also cover a second.",
+   "extension": true,
+   "row_count": 65
+  },
+  {
+   "name": "PatientDemographics",
+   "key": "PatientID",
+   "columns": [
+    {
+     "name": "PatientID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "DateOfBirth",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Sex",
+     "type": "varchar(6)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PreferredLanguage",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Phone",
+     "type": "varchar(20)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "PatientID",
+     "parent": "Patients",
+     "key": "PatientID"
+    }
+   ],
+   "unique": [],
+   "checks": [
+    "Sex IN ('Female','Male')"
+   ],
+   "purpose": "Patient demographics (1:1 with patients). All synthetic.",
+   "extension": true,
+   "row_count": 100
+  },
+  {
+   "name": "PatientAddresses",
+   "key": "AddressID",
+   "columns": [
+    {
+     "name": "AddressID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PatientID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AddressType",
+     "type": "varchar(20)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Line1",
+     "type": "nvarchar(100)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Line2",
+     "type": "nvarchar(50)",
+     "rule": "NULL"
+    },
+    {
+     "name": "City",
+     "type": "nvarchar(50)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "State",
+     "type": "varchar(2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PostalCode",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CountryCode",
+     "type": "varchar(2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "IsPrimary",
+     "type": "bit",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "PatientID",
+     "parent": "Patients",
+     "key": "PatientID"
+    }
+   ],
+   "unique": [
+    "PatientID, AddressType"
+   ],
+   "checks": [],
+   "purpose": "Postal addresses. Each patient has exactly one primary address (Home); about 30% also have a Mailing address.",
+   "extension": true,
+   "row_count": 129
+  },
+  {
+   "name": "InsurancePayers",
+   "key": "PayerID",
+   "columns": [
+    {
+     "name": "PayerID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PayerName",
+     "type": "nvarchar(60)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PayerType",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [],
+   "unique": [
+    "PayerName"
+   ],
+   "checks": [
+    "PayerType IN ('Commercial','Government')"
+   ],
+   "purpose": "Insurers. Medicare and Medicaid are government programmes; the rest are fictional plans.",
+   "extension": true,
+   "row_count": 7
+  },
+  {
+   "name": "PatientCoverages",
+   "key": "CoverageID",
+   "columns": [
+    {
+     "name": "CoverageID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PatientID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PayerID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "MemberNumber",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "StartDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "EndDate",
+     "type": "date",
+     "rule": "NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "PatientID",
+     "parent": "Patients",
+     "key": "PatientID"
+    },
+    {
+     "column": "PayerID",
+     "parent": "InsurancePayers",
+     "key": "PayerID"
+    }
+   ],
+   "unique": [
+    "MemberNumber"
+   ],
+   "checks": [
+    "EndDate IS NULL OR EndDate >= StartDate"
+   ],
+   "purpose": "Insurance coverage periods. About 8% of patients are uninsured (self-pay). Some switched plan on 2024-07-01, so match coverage to the encounter date.",
+   "extension": true,
+   "row_count": 95
+  },
+  {
+   "name": "Appointments",
+   "key": "AppointmentID",
+   "columns": [
+    {
+     "name": "AppointmentID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PatientID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "DoctorID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ClinicID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ScheduledAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "VisitMode",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AppointmentStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "EncounterID",
+     "type": "int",
+     "rule": "NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "PatientID",
+     "parent": "Patients",
+     "key": "PatientID"
+    },
+    {
+     "column": "DoctorID",
+     "parent": "Doctors",
+     "key": "DoctorID"
+    },
+    {
+     "column": "ClinicID",
+     "parent": "Clinics",
+     "key": "ClinicID"
+    },
+    {
+     "column": "EncounterID",
+     "parent": "Encounters",
+     "key": "EncounterID"
+    }
+   ],
+   "unique": [],
+   "checks": [
+    "AppointmentStatus IN ('Completed','NoShow','Cancelled')",
+    "VisitMode IN ('InPerson','Telehealth')",
+    "(AppointmentStatus = 'Completed' AND EncounterID IS NOT NULL) OR (AppointmentStatus <> 'Completed' AND EncounterID IS NULL)"
+   ],
+   "purpose": "Scheduled visits. Every encounter has exactly one Completed appointment at one of the doctor's clinics; NoShow and Cancelled appointments have no encounter.",
+   "extension": true,
+   "row_count": 315
+  },
+  {
+   "name": "Diagnoses",
+   "key": "DiagnosisID",
+   "columns": [
+    {
+     "name": "DiagnosisID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "DiagnosisCode",
+     "type": "varchar(8)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Description",
+     "type": "nvarchar(60)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "BodySystem",
+     "type": "varchar(20)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [],
+   "unique": [
+    "DiagnosisCode"
+   ],
+   "checks": [],
+   "purpose": "Common outpatient diagnoses with ICD-10-CM codes.",
+   "extension": true,
+   "row_count": 20
+  },
+  {
+   "name": "EncounterDiagnoses",
+   "key": "EncounterDiagnosisID",
+   "columns": [
+    {
+     "name": "EncounterDiagnosisID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "EncounterID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "DiagnosisID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "DiagnosisRank",
+     "type": "int",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "EncounterID",
+     "parent": "Encounters",
+     "key": "EncounterID"
+    },
+    {
+     "column": "DiagnosisID",
+     "parent": "Diagnoses",
+     "key": "DiagnosisID"
+    }
+   ],
+   "unique": [
+    "EncounterID, DiagnosisID",
+    "EncounterID, DiagnosisRank"
+   ],
+   "checks": [
+    "DiagnosisRank BETWEEN 1 AND 3"
+   ],
+   "purpose": "One to three coded diagnoses per encounter; rank 1 is the primary diagnosis.",
+   "extension": true,
+   "row_count": 399
+  },
+  {
+   "name": "Vitals",
+   "key": "VitalID",
+   "columns": [
+    {
+     "name": "VitalID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "EncounterID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "RecordedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "SystolicBp",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "DiastolicBp",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "HeartRate",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TemperatureC",
+     "type": "decimal(4,1)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "WeightKg",
+     "type": "decimal(5,1)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "EncounterID",
+     "parent": "Encounters",
+     "key": "EncounterID"
+    }
+   ],
+   "unique": [
+    "EncounterID"
+   ],
+   "checks": [
+    "SystolicBp > DiastolicBp",
+    "HeartRate BETWEEN 30 AND 220"
+   ],
+   "purpose": "Vital signs taken at in-person encounters (types A and B). Telehealth (C) has none.",
+   "extension": true,
+   "row_count": 219
+  },
+  {
+   "name": "Claims",
+   "key": "ClaimID",
+   "columns": [
+    {
+     "name": "ClaimID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "EncounterID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CoverageID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ClaimNumber",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "BilledAmount",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AllowedAmount",
+     "type": "decimal(12,2)",
+     "rule": "NULL"
+    },
+    {
+     "name": "PaidAmount",
+     "type": "decimal(12,2)",
+     "rule": "NULL"
+    },
+    {
+     "name": "PatientResponsibility",
+     "type": "decimal(12,2)",
+     "rule": "NULL"
+    },
+    {
+     "name": "ClaimStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "SubmittedDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AdjudicatedDate",
+     "type": "date",
+     "rule": "NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "EncounterID",
+     "parent": "Encounters",
+     "key": "EncounterID"
+    },
+    {
+     "column": "CoverageID",
+     "parent": "PatientCoverages",
+     "key": "CoverageID"
+    }
+   ],
+   "unique": [
+    "EncounterID",
+    "ClaimNumber"
+   ],
+   "checks": [
+    "ClaimStatus IN ('Paid','Denied','Submitted')",
+    "BilledAmount >= 0",
+    "AllowedAmount IS NULL OR AllowedAmount <= BilledAmount",
+    "AdjudicatedDate IS NULL OR AdjudicatedDate >= SubmittedDate"
+   ],
+   "purpose": "Insurance claims for Closed encounters of insured patients, using the coverage active on the encounter date. billed_amount = the encounter charge. Paid: allowed = paid + patient_responsibility. Denied: the patient owes the full charge. Submitted: not yet adjudicated.",
+   "extension": true,
+   "row_count": 181
+  },
+  {
+   "name": "EncounterStatusHistory",
+   "key": "StatusHistoryID",
+   "columns": [
+    {
+     "name": "StatusHistoryID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "EncounterID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "FromStatus",
+     "type": "varchar(10)",
+     "rule": "NULL"
+    },
+    {
+     "name": "ToStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ChangedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "EncounterID",
+     "parent": "Encounters",
+     "key": "EncounterID"
+    }
+   ],
+   "unique": [
+    "EncounterID, ToStatus"
+   ],
+   "checks": [
+    "ToStatus IN ('Pending','Open','Closed')",
+    "FromStatus IS NULL OR FromStatus IN ('Pending','Open')"
+   ],
+   "purpose": "Workflow history of encounters: Pending → Open → Closed. The latest row per encounter matches its current status. Closed means documented and coded.",
+   "extension": true,
+   "row_count": 672
+  }
+ ]
+}

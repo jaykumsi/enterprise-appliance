@@ -1,6 +1,6 @@
 # Maple & Main Supply Chain: domain, architecture and data flow
 
-[Maple & Main Supply Chain home](index.html) · [Table definitions](sql/questions/DOMAIN_GUIDE.md) · [AWS Control Tower](control-tower.html)
+[Maple & Main Supply Chain home](index.html) · [Table definitions](sql/questions/DOMAIN_GUIDE.md) · [Full data dictionary](lakehouse/README.md) · [Lakehouse project](lakehouse/PROJECT.md) · [AWS Control Tower](control-tower.html)
 
 This guide is the story behind the Maple & Main Supply Chain data. Read it once from top to bottom, then do the hands-on checklist at the end. After that you should be able to answer the interview request *"Walk me through a project you worked on"* with confidence: the business, the data model, the architecture, how data moves from source to target, and how the reports are produced.
 
@@ -73,25 +73,44 @@ Interviewers in this industry use these words. Our tables use some of them direc
 
 ## 3. The data model
 
-The source is a normalised **OLTP** (transaction processing) database: 9 tables in the `retail_supply_chain` schema of SQL Server.
+The source is a normalised **OLTP** (transaction processing) database: 18 tables in the `retail_supply_chain` schema of SQL Server, 2,775 rows in the sample data. This is the whole source system, the way a real retail supply chain company has it. The SQL course questions use 9 of these tables (marked ★ below: `Warehouses`, `Suppliers`, `Products`, `Materials`, `BillOfMaterials`, `ProductionOrders`, `MaterialUsage`, `StockMovements`, `StockBalances`); the other 9 are the systems around them (people, reference data, details, history). Every target (S3, RDS, DynamoDB, DocumentDB, the streams) gets all 18.
+
+The scripts: [`sql/full/schema_solution.sql`](sql/full/schema_solution.sql) creates every table and [`sql/full/data_setup.sql`](sql/full/data_setup.sql) loads the rows, in SQL Server. The same data as CSV, JSON and Parquet, with a column dictionary and a Databricks project, is in the [lakehouse folder](lakehouse/README.md).
 
 ```text
-Products          1 ──< many  BillOfMaterials   via ProductID
-Materials         1 ──< many  BillOfMaterials   via MaterialID
-Products          1 ──< many  ProductionOrders  via ProductID
-Warehouses        1 ──< many  ProductionOrders  via WarehouseID
-ProductionOrders  1 ──< many  MaterialUsage     via ProductionOrderID
-Materials         1 ──< many  MaterialUsage     via MaterialID
-Warehouses        1 ──< many  StockMovements    via WarehouseID
-StockMovements    1 ──< many  StockMovements    via ParentMovementID   (self-reference: links to an earlier row)
-Products          1 ──< many  StockMovements    via ProductID
-Suppliers         1 ──< many  StockMovements    via SupplierID
-ProductionOrders  1 ──< many  StockMovements    via ProductionOrderID
-Warehouses        1 ──< many  StockBalances     via WarehouseID
-Products          1 ──< many  StockBalances     via ProductID
+Products                    1 ──< many  BillOfMaterials             via ProductID
+Materials                   1 ──< many  BillOfMaterials             via MaterialID
+Products                    1 ──< many  ProductionOrders            via ProductID
+Warehouses                  1 ──< many  ProductionOrders            via WarehouseID
+ProductionOrders            1 ──< many  MaterialUsage               via ProductionOrderID
+Materials                   1 ──< many  MaterialUsage               via MaterialID
+Warehouses                  1 ──< many  StockMovements              via WarehouseID
+StockMovements              1 ──< many  StockMovements              via ParentMovementID   (self-reference: links to an earlier row)
+Products                    1 ──< many  StockMovements              via ProductID
+Suppliers                   1 ──< many  StockMovements              via SupplierID
+ProductionOrders            1 ──< many  StockMovements              via ProductionOrderID
+Warehouses                  1 ──< many  StockBalances               via WarehouseID
+Products                    1 ──< many  StockBalances               via ProductID
+Warehouses                  1 ──< many  Employees                   via WarehouseID
+Employees                   1 ──< many  Employees                   via ManagerEmployeeID   (self-reference: links to an earlier row)
+Suppliers                   1 ──< many  PurchaseOrders              via SupplierID
+Warehouses                  1 ──< many  PurchaseOrders              via WarehouseID
+PurchaseOrders              1 ──< many  PurchaseOrderLines          via PurchaseOrderID
+Products                    1 ──< many  PurchaseOrderLines          via ProductID
+StockMovements              1 ──< many  PurchaseOrderLines          via ReceiptMovementID
+PurchaseOrders              1 ──< many  QualityInspections          via PurchaseOrderID
+Employees                   1 ──< many  QualityInspections          via InspectorEmployeeID
+Suppliers                   1 ──< many  SupplierProducts            via SupplierID
+Products                    1 ──< many  SupplierProducts            via ProductID
+StockMovements              1 ──── 1    DispatchDestinations        via MovementID
+Stores                      1 ──< many  DispatchDestinations        via StoreID
+Warehouses                  1 ──< many  CycleCounts                 via WarehouseID
+Products                    1 ──< many  CycleCounts                 via ProductID
+Employees                   1 ──< many  CycleCounts                 via CountedByEmployeeID
+StockMovements              1 ──< many  StockMovementStatusHistory  via MovementID
 ```
 
-Read each line as "one parent row has many child rows". Every foreign key uses NO ACTION: a parent can't be deleted while children point to it.
+Read each line as "one parent row has many child rows" (`1 ──── 1`: exactly one, a detail table that shares the parent's key). Every foreign key uses NO ACTION: a parent can't be deleted while children point to it.
 
 ### The tables and their grain
 
@@ -99,19 +118,28 @@ Read each line as "one parent row has many child rows". Every foreign key uses N
 
 | Table | Kind | Grain (one row is…) | Keys | Rules (CHECK) |
 |---|---|---|---|---|
-| `Warehouses` | Master | one warehouse | PK `WarehouseID`; unique `WarehouseCode` | — |
-| `Suppliers` | Master | one supplier (one of them is the in-house Private Label plant) | PK `SupplierID`; unique `SupplierCode` | `LeadTimeDays >= 0` |
-| `Products` | Master | one product | PK `ProductID`; unique `SKU` | `UnitCost > 0`<br>`Sourcing IN ('Bought','Made')` |
-| `Materials` | Master | one raw material | PK `MaterialID`; unique `MaterialCode` | `UnitCost > 0` |
-| `BillOfMaterials` | Master | one material in the recipe of one Made product | PK `BOMID`; unique `ProductID, MaterialID` | `QuantityPerUnit > 0` |
-| `ProductionOrders` | Transaction | one production run of one product | PK `ProductionOrderID`; unique `ProductionReference` | `ProductionStatus IN ('Planned','InProgress','Completed')`<br>`PlannedUnits > 0`<br>`PlannedCost >= 0`<br>`CompletedDate IS NULL OR CompletedDate >= StartDate` |
-| `MaterialUsage` | Transaction | one material used on one production order | PK `UsageID`; unique `ProductionOrderID, MaterialID` | `QuantityUsed > 0` |
-| `StockMovements` | Transaction | one receipt or dispatch of one product at one warehouse | PK `MovementID`; unique `MovementReference` | `MovementCategory IN ('A','B','C')`<br>`Status IN ('Open','Closed','Pending')`<br>`MovementValue >= 0`<br>`MovedUnits > 0`<br>`ParentMovementID IS NULL OR ParentMovementID <> MovementID`<br>`Direction IN ('IN','OUT')` |
-| `StockBalances` | Master | one product in one warehouse | PK `BalanceID`; unique `WarehouseID, ProductID` | `OpeningQuantity >= 0`<br>`QuantityOnHand >= 0`<br>`ReorderLevel >= 0` |
+| `Warehouses` ★ | Master | one warehouse | PK `WarehouseID`; unique `WarehouseCode` | — |
+| `Suppliers` ★ | Master | one supplier (one of them is the in-house Private Label plant) | PK `SupplierID`; unique `SupplierCode` | `LeadTimeDays >= 0` |
+| `Products` ★ | Master | one product | PK `ProductID`; unique `SKU` | `UnitCost > 0`<br>`Sourcing IN ('Bought','Made')` |
+| `Materials` ★ | Master | one raw material | PK `MaterialID`; unique `MaterialCode` | `UnitCost > 0` |
+| `BillOfMaterials` ★ | Master | one material in the recipe of one Made product | PK `BOMID`; unique `ProductID, MaterialID` | `QuantityPerUnit > 0` |
+| `ProductionOrders` ★ | Transaction | one production run of one product | PK `ProductionOrderID`; unique `ProductionReference` | `ProductionStatus IN ('Planned','InProgress','Completed')`<br>`PlannedUnits > 0`<br>`PlannedCost >= 0`<br>`CompletedDate IS NULL OR CompletedDate >= StartDate` |
+| `MaterialUsage` ★ | Transaction | one material used on one production order | PK `UsageID`; unique `ProductionOrderID, MaterialID` | `QuantityUsed > 0` |
+| `StockMovements` ★ | Transaction | one receipt or dispatch of one product at one warehouse | PK `MovementID`; unique `MovementReference` | `MovementCategory IN ('A','B','C')`<br>`Status IN ('Open','Closed','Pending')`<br>`MovementValue >= 0`<br>`MovedUnits > 0`<br>`ParentMovementID IS NULL OR ParentMovementID <> MovementID`<br>`Direction IN ('IN','OUT')` |
+| `StockBalances` ★ | Master | one product in one warehouse | PK `BalanceID`; unique `WarehouseID, ProductID` | `OpeningQuantity >= 0`<br>`QuantityOnHand >= 0`<br>`ReorderLevel >= 0` |
+| `Employees` | Master | Staff. Each warehouse has one Warehouse Manager (manager_employee_id NULL) and the rest report to them. | PK `EmployeeID`; unique `Email` | `EmploymentStatus IN ('Active','OnLeave','Terminated')`<br>`TerminationDate IS NULL OR TerminationDate >= HireDate`<br>`ManagerEmployeeID IS NULL OR ManagerEmployeeID <> EmployeeID` |
+| `PurchaseOrders` | Transaction | Purchase orders to outside suppliers (never the company plant, supplier 50). expected_date = order_date + supplier lead_time_days. Received POs match a Closed supplier receipt. | PK `PurchaseOrderID`; unique `PoNumber` | `PoStatus IN ('Confirmed','Shipped','Received')`<br>`ExpectedDate >= OrderDate` |
+| `PurchaseOrderLines` | Transaction | PO lines. receipt_movement_id links a line to the stock movement that received it; December 2024 POs are still open and have no receipt. | PK `PoLineID`; unique `PurchaseOrderID, ProductID` | `OrderedUnits > 0`<br>`ReceivedUnits >= 0`<br>`ReceivedUnits <= OrderedUnits`<br>`UnitCost > 0` |
+| `QualityInspections` | Transaction | Goods-in inspection of each received PO by staff at the receiving warehouse. | PK `InspectionID`; unique `PurchaseOrderID` | `SampleSize > 0`<br>`DefectsFound >= 0`<br>`DefectsFound <= SampleSize`<br>`InspectionResult IN ('Accepted','AcceptedWithDefects')` |
+| `SupplierProducts` | Master | Approved supplier catalogue: which outside supplier sells which Bought product, and at what contract cost. | PK `SupplierProductID`; unique `SupplierID, ProductID`, `SupplierSku` | `ContractUnitCost > 0`<br>`MinOrderUnits > 0` |
+| `Stores` | Master | Maple & Main stores supplied by the warehouses. | PK `StoreID`; unique `StoreCode` | — |
+| `DispatchDestinations` | Transaction | Destination store of every dispatch movement (category B), always in the warehouse region. | PK `MovementID` | — |
+| `CycleCounts` | Transaction | January 2025 physical counts. system_quantity = stock_balances.quantity_on_hand; variance = counted_quantity − system_quantity. | PK `CycleCountID`; unique `WarehouseID, ProductID` | `SystemQuantity >= 0`<br>`CountedQuantity >= 0` |
+| `StockMovementStatusHistory` | Transaction | Workflow history of stock movements: Pending → Open → Closed. The latest row per stock movement matches its current status. Only Closed movements affect balances. | PK `StatusHistoryID`; unique `MovementID, ToStatus` | `ToStatus IN ('Pending','Open','Closed')`<br>`FromStatus IS NULL OR FromStatus IN ('Pending','Open')` |
 
-- **Master tables** (`Warehouses`, `Suppliers`, `Products`, `Materials`, `BillOfMaterials`, `StockBalances`) have no dates and change slowly. In a warehouse they become **dimensions**.
-- **Transaction tables** (`ProductionOrders`, `MaterialUsage`, `StockMovements`) have dates and grow every day. In a warehouse they become **facts**. `StockMovements` is the main business event.
-- **Load order** is parents first: `Warehouses` → `Suppliers` → `Products` → `Materials` → `BillOfMaterials` → `ProductionOrders` → `MaterialUsage` → `StockMovements` → `StockBalances`. Deletes go the other way, children first. You will see this rule again in every flow below.
+- **Master tables** (`Warehouses`, `Suppliers`, `Products`, `Materials`, `BillOfMaterials`, `StockBalances`, `Employees`, `SupplierProducts`, `Stores`) change slowly. Most have no dates; the ones that do are reference data whose dates describe the thing itself (a hire date, an opening date, a validity window) or one-to-one detail tables of a master row (`1 ──── 1` above). In a warehouse they become **dimensions**.
+- **Transaction tables** (`ProductionOrders`, `MaterialUsage`, `StockMovements`, `PurchaseOrders`, `PurchaseOrderLines`, `QualityInspections`, `DispatchDestinations`, `CycleCounts`, `StockMovementStatusHistory`) have dates and grow every day. In a warehouse they become **facts**. `StockMovements` is the main business event.
+- **Load order** is parents first: `Warehouses` → `Suppliers` → `Products` → `Materials` → `BillOfMaterials` → `ProductionOrders` → `MaterialUsage` → `StockMovements` → `StockBalances` → `Employees` → `PurchaseOrders` → `PurchaseOrderLines` → `QualityInspections` → `SupplierProducts` → `Stores` → `DispatchDestinations` → `CycleCounts` → `StockMovementStatusHistory`. Deletes go the other way, children first. You will see this rule again in every flow below.
 - **Codes in the practice data:** `MovementCategory` A = receipt, B = dispatch, C = return. **Only Closed movements affect balances.** Products 1–50 are Bought; 51–100 are Made in the Private Label plant (supplier 50 in the practice data).
 - **Nine tables, the richest model of the nine companies.** Master: warehouses, suppliers, products, materials, the BOM recipe and stock balances (no dates). Transaction: production orders, material usage and stock movements.
 - **`StockBalances` is not updated automatically.** No trigger changes it when a movement is added, so after new movements it drifts from opening + IN − OUT. The reconciliation report (report 1) finds that; a real system would update balances in the same transaction or rebuild them in the curated zone.
@@ -132,7 +160,7 @@ The source scripts are SQL Server. The AWS platform runs Postgres, so AWS Contro
 | `RecordedAt datetimeoffset(3)` | `recorded_at timestamptz(3)` |
 | `Status ... DEFAULT ('Open')` | `status ... DEFAULT 'Open'` |
 
-Download the generated script from the RDS card (**Download DDL script**) and compare it with `sql/schema_solution.sql`.
+Download the generated script from the RDS card (**Download DDL script**) and compare it with `sql/full/schema_solution.sql`.
 
 ---
 
@@ -147,7 +175,7 @@ Download the generated script from the RDS card (**Download DDL script**) and co
                        ┌─ Batch ───────────────────┐
  Source database       │ initial load + daily      │      ┌─ S3 data lake ───────────────────┐
  (OLTP, SQL Server),   │ delta batches as files    ├────► │ landing → raw → curated →        │ ───► Athena / Spark /
- 9 tables in schema    │ CSV · Parquet · JSON ·    │      │ analytics                        │      DuckDB SQL,
+ 18 tables in schema   │ CSV · Parquet · JSON ·    │      │ analytics                        │      DuckDB SQL,
   retail_supply_chain  │ XML · zipped CSV          │      └──────┬───────────────────────────┘      dashboards
         │              └───────────────────────────┘             │ COPY (load from S3)
         │                                                        ▼
@@ -195,7 +223,7 @@ Each target is chosen for its **access pattern**:
 
 | Question | Best target |
 |---|---|
-| "Totals by month and region, joined across 9 tables" | RDS Postgres (SQL, joins) or the S3 analytics zone (Athena) |
+| "Totals by month and region, joined across 18 tables" | RDS Postgres (SQL, joins) or the S3 analytics zone (Athena) |
 | "Show stock movement 9310 to the app in 5 ms" | DynamoDB (key lookup) |
 | "Store the whole stock movement with its child rows nested inside, as one JSON document" | DocumentDB |
 
@@ -218,10 +246,19 @@ There are six flows. Learn them in this order.
                        ├── material_usage/part-00000.csv
                        ├── stock_movements/part-00000.csv   (… part-00099 for Large)
                        ├── stock_balances/part-00000.csv
+                       ├── employees/part-00000.csv
+                       ├── purchase_orders/part-00000.csv
+                       ├── purchase_order_lines/part-00000.csv
+                       ├── quality_inspections/part-00000.csv
+                       ├── supplier_products/part-00000.csv
+                       ├── stores/part-00000.csv
+                       ├── dispatch_destinations/part-00000.csv
+                       ├── cycle_counts/part-00000.csv
+                       ├── stock_movement_status_history/part-00000.csv
                        └── _manifest.json   ← every file: table, row count, size
                                         │
                                         ▼  COPY, parent tables first
-                  RDS retail_supply_chain_maple_main: warehouses → suppliers → products → materials → bill_of_materials → production_orders → material_usage → stock_movements → stock_balances
+                  RDS retail_supply_chain_maple_main: warehouses → suppliers → products → materials → bill_of_materials → production_orders → material_usage → stock_movements → stock_balances → employees → purchase_orders → purchase_order_lines → quality_inspections → supplier_products → stores → dispatch_destinations → cycle_counts → stock_movement_status_history
 ```
 
 1. **Extract:** every row of every table is written to the landing zone as part files, in the format you choose (CSV, Parquet, JSON Lines, XML or zipped CSV). Path: `<format>/<size>/initial/<table>/part-NNNNN.<ext>`.
@@ -294,7 +331,7 @@ Where each event goes, and how order is kept **per row**:
 
 | Destination | Name | Ordering key | Notes |
 |---|---|---|---|
-| Kafka (MSK) | topic `retail-supply-chain-maple-main.retail_supply_chain.stock_movements` (one per table) | message key = primary key `{"movement_id":9310}` → same partition | Master tables (`warehouses`, `suppliers`, `products`, `materials`, `bill_of_materials`, `stock_balances`) are **compacted** topics (latest value per key); a delete is followed by a **tombstone** (null value). Transaction topics keep 7 days. |
+| Kafka (MSK) | topic `retail-supply-chain-maple-main.retail_supply_chain.stock_movements` (one per table) | message key = primary key `{"movement_id":9310}` → same partition | Master tables (`warehouses`, `suppliers`, `products`, `materials`, `bill_of_materials`, `stock_balances`, `employees`, `supplier_products`, `stores`) are **compacted** topics (latest value per key); a delete is followed by a **tombstone** (null value). Transaction topics keep 7 days. |
 | SQS FIFO | `retail-supply-chain-maple-main-changes.fifo` | `MessageGroupId = stock_movements:9310` | Each message processed by one worker, then deleted. 3 failures → dead-letter queue. |
 | SQS Standard | `retail-supply-chain-maple-main-changes` | none (best effort) | At-least-once, may arrive out of order: sort by `seq`. |
 | Kinesis | `retail-supply-chain-maple-main-changes` (one stream, 2 shards) | partition key `stock_movements:9310` → same shard | Plain log, no compaction. Consumers keep checkpoints (KCL: in DynamoDB). |
@@ -491,7 +528,7 @@ These are the points that separate a junior answer from a senior one.
 ### The 2-minute deep dive (whiteboard order)
 
 1. **Business:** what Maple & Main Supply Chain does; the flow of the business; who reads the reports.
-2. **Model:** draw the 9 tables; say the grain of `StockMovements`; masters vs transactions.
+2. **Model:** draw the 18 tables; say the grain of `StockMovements`; masters vs transactions.
 3. **Batch flow:** source → S3 landing (initial + deltas, manifest) → RDS (COPY, parent-first, one transaction per batch).
 4. **Streaming flow:** CDC events → Kafka / SQS / Kinesis → archive to S3 (`date=`/`hour=`).
 5. **Lake zones:** landing → raw → curated (dedupe, apply deltas) → analytics (star schema).
@@ -516,7 +553,7 @@ One row per one receipt or dispatch of one product at one warehouse.
 Each delta file carries `change_type`, `change_ts` and `batch_id`. We apply a batch in one transaction: inserts parent-first, updates by primary key keeping the last one, deletes child-first. Batches are applied in order and recorded, so re-running is safe.
 
 **Q: Why load parents first and delete children first?**
-Because of foreign keys. A child row needs its `StockMovements` row to exist, and `StockMovements` needs its master rows. Deleting in the other direction would leave orphans or be rejected.
+Because of foreign keys. `PurchaseOrderLines`, `DispatchDestinations`, `StockMovementStatusHistory` needs its `StockMovements` row to exist, and `StockMovements` needs its master rows. Deleting in the other direction would leave orphans or be rejected.
 
 **Q: What is CDC and why use it instead of daily files?**
 Change data capture publishes each insert, update and delete as an event, usually by reading the database log, so other systems get changes in seconds without querying the source. Files are still useful for history and reprocessing.
@@ -555,7 +592,7 @@ Add a schema registry (Avro/Protobuf) so producers can't break consumers; data-q
 
 | Fact | Value |
 |---|---|
-| Source tables | 9 (6 master, 3 transaction) |
+| Source tables | 18 (9 master, 9 transaction) |
 | Main event table | `StockMovements` (key `MovementID`) |
 | Load sizes (S3 / DocumentDB) | Small ≈ 200, Medium ≈ 100,000, Large ≈ 1,000,000 records |
 | Delta mix | ~70% inserts, ~20% updates, ~10% deletes |
@@ -570,7 +607,7 @@ Add a schema registry (Avro/Protobuf) so producers can't break consumers; data-q
 
 Do these once on the **AWS Control Tower** tab (Docker setup: [`enterprise-appliance-docker/README.md`](https://github.com/jaykumsi/enterprise-appliance/blob/main/enterprise-appliance-docker/README.md)). Then you can say *"I did this"* and describe what you saw.
 
-- [ ] **RDS:** Create data model; download the DDL and compare it with `sql/schema_solution.sql`.
+- [ ] **RDS:** Create data model; download the DDL and compare it with `sql/full/schema_solution.sql`.
 - [ ] **S3:** Create the landing-zone bucket; create a Small initial load in CSV and Parquet; open `_manifest.json`.
 - [ ] **S3:** Generate two delta batches; open a `stock_movements` delta file and find an INSERT, an UPDATE and a DELETE.
 - [ ] **RDS:** Load initial data from S3, then apply the delta batches; check the RDS **Report** tab.

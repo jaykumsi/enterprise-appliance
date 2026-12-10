@@ -73,7 +73,7 @@
   </section>
   <script type="text/markdown" id="dg-md"># AmeriMed Healthcare: domain, architecture and data flow
 
-[AmeriMed home](index.html) · [Table definitions](sql/questions/DOMAIN_GUIDE.md) · [Python practice data](python/questions/DATA_GUIDE.md) · [AWS Control Tower](control-tower.html)
+[AmeriMed home](index.html) · [Table definitions](sql/questions/DOMAIN_GUIDE.md) · [Full data dictionary](lakehouse/README.md) · [Lakehouse project](lakehouse/PROJECT.md) · [Python practice data](python/questions/DATA_GUIDE.md) · [AWS Control Tower](control-tower.html)
 
 This guide is the story behind the AmeriMed data. Read it once from top to bottom, then do the hands-on checklist at the end. After that you should be able to answer the interview request *"Walk me through a project you worked on"* with confidence: the business, the data model, the architecture, how data moves from source to target, and how the reports are produced.
 
@@ -150,17 +150,35 @@ Interviewers in this industry use these words. Our tables use some of them direc
 
 ## 3. The data model
 
-The source is a normalised **OLTP** (transaction processing) database: 5 tables in the `healthcare` schema of SQL Server.
+The source is a normalised **OLTP** (transaction processing) database: 17 tables in the `healthcare` schema of SQL Server, 2,831 rows in the sample data. This is the whole source system, the way a real healthcare company has it. The SQL course questions use 5 of these tables (marked ★ below: `Patients`, `Doctors`, `Medications`, `Encounters`, `Prescriptions`); the other 12 are the systems around them (people, reference data, details, history). Every target (S3, RDS, DynamoDB, DocumentDB, the streams) gets all 17.
+
+The scripts: [`sql/full/schema_solution.sql`](sql/full/schema_solution.sql) creates every table and [`sql/full/data_setup.sql`](sql/full/data_setup.sql) loads the rows, in SQL Server. The same data as CSV, JSON and Parquet, with a column dictionary and a Databricks project, is in the [lakehouse folder](lakehouse/README.md).
 
 ```text
-Patients       1 ──< many  Encounters     via PatientID
-Encounters     1 ──< many  Encounters     via ParentEncounterID   (self-reference: links to an earlier row)
-Doctors        1 ──< many  Encounters     via DoctorID
-Encounters     1 ──< many  Prescriptions  via EncounterID
-Medications    1 ──< many  Prescriptions  via MedicationID
+Patients                 1 ──< many  Encounters               via PatientID
+Encounters               1 ──< many  Encounters               via ParentEncounterID   (self-reference: links to an earlier row)
+Doctors                  1 ──< many  Encounters               via DoctorID
+Encounters               1 ──< many  Prescriptions            via EncounterID
+Medications              1 ──< many  Prescriptions            via MedicationID
+Doctors                  1 ──< many  DoctorClinicAssignments  via DoctorID
+Clinics                  1 ──< many  DoctorClinicAssignments  via ClinicID
+Patients                 1 ──── 1    PatientDemographics      via PatientID
+Patients                 1 ──< many  PatientAddresses         via PatientID
+Patients                 1 ──< many  PatientCoverages         via PatientID
+InsurancePayers          1 ──< many  PatientCoverages         via PayerID
+Patients                 1 ──< many  Appointments             via PatientID
+Doctors                  1 ──< many  Appointments             via DoctorID
+Clinics                  1 ──< many  Appointments             via ClinicID
+Encounters               1 ──< many  Appointments             via EncounterID
+Encounters               1 ──< many  EncounterDiagnoses       via EncounterID
+Diagnoses                1 ──< many  EncounterDiagnoses       via DiagnosisID
+Encounters               1 ──< many  Vitals                   via EncounterID
+Encounters               1 ──< many  Claims                   via EncounterID
+PatientCoverages         1 ──< many  Claims                   via CoverageID
+Encounters               1 ──< many  EncounterStatusHistory   via EncounterID
 ```
 
-Read each line as "one parent row has many child rows". Every foreign key uses NO ACTION: a parent can't be deleted while children point to it.
+Read each line as "one parent row has many child rows" (`1 ──── 1`: exactly one, a detail table that shares the parent's key). Every foreign key uses NO ACTION: a parent can't be deleted while children point to it.
 
 ### The tables and their grain
 
@@ -168,15 +186,27 @@ Read each line as "one parent row has many child rows". Every foreign key uses N
 
 | Table | Kind | Grain (one row is…) | Keys | Rules (CHECK) |
 |---|---|---|---|---|
-| `Patients` | Master | one patient | PK `PatientID`; unique `PatientNumber` | — |
-| `Doctors` | Master | one doctor | PK `DoctorID`; unique `LicenseNumber` | — |
-| `Medications` | Master | one medication in the catalog | PK `MedicationID`; unique `MedicationCode` | `UnitCost >= 0` |
-| `Encounters` | Transaction | one visit by one patient with one doctor | PK `EncounterID`; unique `EncounterReference` | `EncounterType IN ('A','B','C')`<br>`Status IN ('Open','Closed','Pending')`<br>`Charge >= 0`<br>`ServiceUnits > 0`<br>`ParentEncounterID IS NULL OR ParentEncounterID <> EncounterID` |
-| `Prescriptions` | Transaction | one medication on one encounter | PK `PrescriptionID`; unique `PrescriptionReference` | `Quantity > 0` |
+| `Patients` ★ | Master | one patient | PK `PatientID`; unique `PatientNumber` | — |
+| `Doctors` ★ | Master | one doctor | PK `DoctorID`; unique `LicenseNumber` | — |
+| `Medications` ★ | Master | one medication in the catalog | PK `MedicationID`; unique `MedicationCode` | `UnitCost >= 0` |
+| `Encounters` ★ | Transaction | one visit by one patient with one doctor | PK `EncounterID`; unique `EncounterReference` | `EncounterType IN ('A','B','C')`<br>`Status IN ('Open','Closed','Pending')`<br>`Charge >= 0`<br>`ServiceUnits > 0`<br>`ParentEncounterID IS NULL OR ParentEncounterID <> EncounterID` |
+| `Prescriptions` ★ | Transaction | one medication on one encounter | PK `PrescriptionID`; unique `PrescriptionReference` | `Quantity > 0` |
+| `Clinics` | Master | Primary-care clinics, one per city. | PK `ClinicID`; unique `ClinicCode` | — |
+| `DoctorClinicAssignments` | Transaction | Where doctors practise. Every doctor has one primary clinic; about 30% also cover a second. | PK `AssignmentID`; unique `DoctorID, ClinicID` | — |
+| `PatientDemographics` | Master | Patient demographics (1:1 with patients). All synthetic. | PK `PatientID` | `Sex IN ('Female','Male')` |
+| `PatientAddresses` | Master | Postal addresses. Each patient has exactly one primary address (Home); about 30% also have a Mailing address. | PK `AddressID`; unique `PatientID, AddressType` | — |
+| `InsurancePayers` | Master | Insurers. Medicare and Medicaid are government programmes; the rest are fictional plans. | PK `PayerID`; unique `PayerName` | `PayerType IN ('Commercial','Government')` |
+| `PatientCoverages` | Master | Insurance coverage periods. About 8% of patients are uninsured (self-pay). Some switched plan on 2024-07-01, so match coverage to the encounter date. | PK `CoverageID`; unique `MemberNumber` | `EndDate IS NULL OR EndDate >= StartDate` |
+| `Appointments` | Transaction | Scheduled visits. Every encounter has exactly one Completed appointment at one of the doctor's clinics; NoShow and Cancelled appointments have no encounter. | PK `AppointmentID` | `AppointmentStatus IN ('Completed','NoShow','Cancelled')`<br>`VisitMode IN ('InPerson','Telehealth')`<br>`(AppointmentStatus = 'Completed' AND EncounterID IS NOT NULL) OR (AppointmentStatus <> 'Completed' AND EncounterID IS NULL)` |
+| `Diagnoses` | Master | Common outpatient diagnoses with ICD-10-CM codes. | PK `DiagnosisID`; unique `DiagnosisCode` | — |
+| `EncounterDiagnoses` | Transaction | One to three coded diagnoses per encounter; rank 1 is the primary diagnosis. | PK `EncounterDiagnosisID`; unique `EncounterID, DiagnosisID`, `EncounterID, DiagnosisRank` | `DiagnosisRank BETWEEN 1 AND 3` |
+| `Vitals` | Transaction | Vital signs taken at in-person encounters (types A and B). Telehealth (C) has none. | PK `VitalID`; unique `EncounterID` | `SystolicBp > DiastolicBp`<br>`HeartRate BETWEEN 30 AND 220` |
+| `Claims` | Transaction | Insurance claims for Closed encounters of insured patients, using the coverage active on the encounter date. billed_amount = the encounter charge. Paid: allowed = paid + patient_responsibility. Denied: the patient owes the full charge. Submitted: not yet adjudicated. | PK `ClaimID`; unique `EncounterID`, `ClaimNumber` | `ClaimStatus IN ('Paid','Denied','Submitted')`<br>`BilledAmount >= 0`<br>`AllowedAmount IS NULL OR AllowedAmount <= BilledAmount`<br>`AdjudicatedDate IS NULL OR AdjudicatedDate >= SubmittedDate` |
+| `EncounterStatusHistory` | Transaction | Workflow history of encounters: Pending → Open → Closed. The latest row per encounter matches its current status. Closed means documented and coded. | PK `StatusHistoryID`; unique `EncounterID, ToStatus` | `ToStatus IN ('Pending','Open','Closed')`<br>`FromStatus IS NULL OR FromStatus IN ('Pending','Open')` |
 
-- **Master tables** (`Patients`, `Doctors`, `Medications`) have no dates and change slowly. In a warehouse they become **dimensions**.
-- **Transaction tables** (`Encounters`, `Prescriptions`) have dates and grow every day. In a warehouse they become **facts**. `Encounters` is the main business event.
-- **Load order** is parents first: `Patients` → `Doctors` → `Medications` → `Encounters` → `Prescriptions`. Deletes go the other way, children first. You will see this rule again in every flow below.
+- **Master tables** (`Patients`, `Doctors`, `Medications`, `Clinics`, `PatientDemographics`, `PatientAddresses`, `InsurancePayers`, `PatientCoverages`, `Diagnoses`) change slowly. Most have no dates; the ones that do are reference data whose dates describe the thing itself (a hire date, an opening date, a validity window) or one-to-one detail tables of a master row (`1 ──── 1` above). In a warehouse they become **dimensions**.
+- **Transaction tables** (`Encounters`, `Prescriptions`, `DoctorClinicAssignments`, `Appointments`, `EncounterDiagnoses`, `Vitals`, `Claims`, `EncounterStatusHistory`) have dates and grow every day. In a warehouse they become **facts**. `Encounters` is the main business event.
+- **Load order** is parents first: `Patients` → `Doctors` → `Medications` → `Encounters` → `Prescriptions` → `Clinics` → `DoctorClinicAssignments` → `PatientDemographics` → `PatientAddresses` → `InsurancePayers` → `PatientCoverages` → `Appointments` → `Diagnoses` → `EncounterDiagnoses` → `Vitals` → `Claims` → `EncounterStatusHistory`. Deletes go the other way, children first. You will see this rule again in every flow below.
 - **Codes in the practice data:** `EncounterType` A = office visit, B = follow-up, C = telehealth. In the large practice data all doctors practise Family Medicine (the small sample has several specialties).
 - **Charge can be NULL.** NULL means *unknown* (not recorded yet), not zero. `SUM()` silently skips it, so report "charge missing" separately.
 - **`EncounterReference` is messy on purpose** (`'  Alpha-One  '`, `'beta-Two'`): trim and standardise case before matching.
@@ -200,7 +230,7 @@ The source scripts are SQL Server. The AWS platform runs Postgres, so AWS Contro
 | `RecordedAt datetimeoffset(3)` | `recorded_at timestamptz(3)` |
 | `Status ... DEFAULT ('Open')` | `status ... DEFAULT 'Open'` |
 
-Download the generated script from the RDS card (**Download DDL script**) and compare it with `sql/schema_solution.sql`.
+Download the generated script from the RDS card (**Download DDL script**) and compare it with `sql/full/schema_solution.sql`.
 
 ---
 
@@ -215,7 +245,7 @@ Download the generated script from the RDS card (**Download DDL script**) and co
                        ┌─ Batch ───────────────────┐
  Source database       │ initial load + daily      │      ┌─ S3 data lake ───────────────────┐
  (OLTP, SQL Server),   │ delta batches as files    ├────► │ landing → raw → curated →        │ ───► Athena / Spark /
- 5 tables in schema    │ CSV · Parquet · JSON ·    │      │ analytics                        │      DuckDB SQL,
+ 17 tables in schema   │ CSV · Parquet · JSON ·    │      │ analytics                        │      DuckDB SQL,
   healthcare           │ XML · zipped CSV          │      └──────┬───────────────────────────┘      dashboards
         │              └───────────────────────────┘             │ COPY (load from S3)
         │                                                        ▼
@@ -263,7 +293,7 @@ Each target is chosen for its **access pattern**:
 
 | Question | Best target |
 |---|---|
-| "Totals by month and region, joined across 5 tables" | RDS Postgres (SQL, joins) or the S3 analytics zone (Athena) |
+| "Totals by month and region, joined across 17 tables" | RDS Postgres (SQL, joins) or the S3 analytics zone (Athena) |
 | "Show encounter 1042 to the app in 5 ms" | DynamoDB (key lookup) |
 | "Store the whole encounter with its child rows nested inside, as one JSON document" | DocumentDB |
 
@@ -282,10 +312,22 @@ There are six flows. Learn them in this order.
                        ├── medications/part-00000.csv
                        ├── encounters/part-00000.csv   (… part-00099 for Large)
                        ├── prescriptions/part-00000.csv
+                       ├── clinics/part-00000.csv
+                       ├── doctor_clinic_assignments/part-00000.csv
+                       ├── patient_demographics/part-00000.csv
+                       ├── patient_addresses/part-00000.csv
+                       ├── insurance_payers/part-00000.csv
+                       ├── patient_coverages/part-00000.csv
+                       ├── appointments/part-00000.csv
+                       ├── diagnoses/part-00000.csv
+                       ├── encounter_diagnoses/part-00000.csv
+                       ├── vitals/part-00000.csv
+                       ├── claims/part-00000.csv
+                       ├── encounter_status_history/part-00000.csv
                        └── _manifest.json   ← every file: table, row count, size
                                         │
                                         ▼  COPY, parent tables first
-                  RDS healthcare_amerimed: patients → doctors → medications → encounters → prescriptions
+                  RDS healthcare_amerimed: patients → doctors → medications → encounters → prescriptions → clinics → doctor_clinic_assignments → patient_demographics → patient_addresses → insurance_payers → patient_coverages → appointments → diagnoses → encounter_diagnoses → vitals → claims → encounter_status_history
 ```
 
 1. **Extract:** every row of every table is written to the landing zone as part files, in the format you choose (CSV, Parquet, JSON Lines, XML or zipped CSV). Path: `<format>/<size>/initial/<table>/part-NNNNN.<ext>`.
@@ -355,7 +397,7 @@ Where each event goes, and how order is kept **per row**:
 
 | Destination | Name | Ordering key | Notes |
 |---|---|---|---|
-| Kafka (MSK) | topic `healthcare-amerimed.healthcare.encounters` (one per table) | message key = primary key `{"encounter_id":1042}` → same partition | Master tables (`patients`, `doctors`, `medications`) are **compacted** topics (latest value per key); a delete is followed by a **tombstone** (null value). Transaction topics keep 7 days. |
+| Kafka (MSK) | topic `healthcare-amerimed.healthcare.encounters` (one per table) | message key = primary key `{"encounter_id":1042}` → same partition | Master tables (`patients`, `doctors`, `medications`, `clinics`, `patient_demographics`, `patient_addresses`, `insurance_payers`, `patient_coverages`, `diagnoses`) are **compacted** topics (latest value per key); a delete is followed by a **tombstone** (null value). Transaction topics keep 7 days. |
 | SQS FIFO | `healthcare-amerimed-changes.fifo` | `MessageGroupId = encounters:1042` | Each message processed by one worker, then deleted. 3 failures → dead-letter queue. |
 | SQS Standard | `healthcare-amerimed-changes` | none (best effort) | At-least-once, may arrive out of order: sort by `seq`. |
 | Kinesis | `healthcare-amerimed-changes` (one stream, 2 shards) | partition key `encounters:1042` → same shard | Plain log, no compaction. Consumers keep checkpoints (KCL: in DynamoDB). |
@@ -539,7 +581,7 @@ These are the points that separate a junior answer from a senior one.
 ### The 2-minute deep dive (whiteboard order)
 
 1. **Business:** what AmeriMed does; the flow of the business; who reads the reports.
-2. **Model:** draw the 5 tables; say the grain of `Encounters`; masters vs transactions.
+2. **Model:** draw the 17 tables; say the grain of `Encounters`; masters vs transactions.
 3. **Batch flow:** source → S3 landing (initial + deltas, manifest) → RDS (COPY, parent-first, one transaction per batch).
 4. **Streaming flow:** CDC events → Kafka / SQS / Kinesis → archive to S3 (`date=`/`hour=`).
 5. **Lake zones:** landing → raw → curated (dedupe, apply deltas) → analytics (star schema).
@@ -564,7 +606,7 @@ One row per one visit by one patient with one doctor. Prescriptions is a separat
 Each delta file carries `change_type`, `change_ts` and `batch_id`. We apply a batch in one transaction: inserts parent-first, updates by primary key keeping the last one, deletes child-first. Batches are applied in order and recorded, so re-running is safe.
 
 **Q: Why load parents first and delete children first?**
-Because of foreign keys. `Prescriptions` needs its `Encounters` row to exist, and `Encounters` needs its master rows. Deleting in the other direction would leave orphans or be rejected.
+Because of foreign keys. `Prescriptions`, `Appointments`, `EncounterDiagnoses`, `Vitals`, `Claims`, `EncounterStatusHistory` needs its `Encounters` row to exist, and `Encounters` needs its master rows. Deleting in the other direction would leave orphans or be rejected.
 
 **Q: What is CDC and why use it instead of daily files?**
 Change data capture publishes each insert, update and delete as an event, usually by reading the database log, so other systems get changes in seconds without querying the source. Files are still useful for history and reprocessing.
@@ -603,7 +645,7 @@ Add a schema registry (Avro/Protobuf) so producers can't break consumers; data-q
 
 | Fact | Value |
 |---|---|
-| Source tables | 5 (3 master, 2 transaction) |
+| Source tables | 17 (9 master, 8 transaction) |
 | Main event table | `Encounters` (key `EncounterID`) |
 | Load sizes (S3 / DocumentDB) | Small ≈ 200, Medium ≈ 100,000, Large ≈ 1,000,000 records |
 | Delta mix | ~70% inserts, ~20% updates, ~10% deletes |
@@ -618,7 +660,7 @@ Add a schema registry (Avro/Protobuf) so producers can't break consumers; data-q
 
 Do these once on the **AWS Control Tower** tab (Docker setup: [`enterprise-appliance-docker/README.md`](https://github.com/jaykumsi/enterprise-appliance/blob/main/enterprise-appliance-docker/README.md)). Then you can say *"I did this"* and describe what you saw.
 
-- [ ] **RDS:** Create data model; download the DDL and compare it with `sql/schema_solution.sql`.
+- [ ] **RDS:** Create data model; download the DDL and compare it with `sql/full/schema_solution.sql`.
 - [ ] **S3:** Create the landing-zone bucket; create a Small initial load in CSV and Parquet; open `_manifest.json`.
 - [ ] **S3:** Generate two delta batches; open a `encounters` delta file and find an INSERT, an UPDATE and a DELETE.
 - [ ] **RDS:** Load initial data from S3, then apply the delta batches; check the RDS **Report** tab.

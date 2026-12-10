@@ -65,7 +65,7 @@ def _ident_list(cols):
 def postgres_ddl(tables: list, company: str) -> str:
     schema = tables[0].schema
     lines = [
-        f"-- {company}: Postgres data model generated from the company's SQL Server DDL (schema_solution.sql).",
+        f"-- {company}: Postgres data model generated from the company's SQL Server DDL (sql/full/schema_solution.sql).",
         "-- Run it in an empty database. Identifiers use snake_case.",
         "",
         f"CREATE SCHEMA IF NOT EXISTS {schema};",

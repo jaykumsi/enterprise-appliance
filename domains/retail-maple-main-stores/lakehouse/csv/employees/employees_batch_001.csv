@@ -1,0 +1,126 @@
+employee_id,store_id,manager_employee_id,first_name,last_name,job_title,email,hire_date,termination_date,employment_status,op,source_updated_at,source_system,source_batch_id
+1,1,,Mia,Nguyen,Store Manager,mia.nguyen.1@maplemain.example.com,2018-12-25,,Active,I,2026-01-01T00:00:00+00:00,STORE_POS,BATCH_20260101_001
+2,1,1,David,Clark,Stock Associate,david.clark.2@maplemain.example.com,2018-07-25,,Active,I,2026-01-01T00:00:01+00:00,STORE_POS,BATCH_20260101_001
+3,1,1,Samuel,Rivera,Stock Associate,samuel.rivera.3@maplemain.example.com,2019-01-31,,Active,I,2026-01-01T00:00:02+00:00,STORE_POS,BATCH_20260101_001
+4,1,1,Liam,Walker,Assistant Manager,liam.walker.4@maplemain.example.com,2023-12-16,,Active,I,2026-01-01T00:00:03+00:00,STORE_POS,BATCH_20260101_001
+5,1,1,Elijah,Shah,Sales Associate,elijah.shah.5@maplemain.example.com,2019-09-06,,Active,I,2026-01-01T00:00:04+00:00,STORE_POS,BATCH_20260101_001
+6,2,,Sophia,Chen,Store Manager,sophia.chen.6@maplemain.example.com,2019-04-08,,Active,I,2026-01-01T00:00:05+00:00,STORE_POS,BATCH_20260101_001
+7,2,6,Mason,Ahmed,Sales Associate,mason.ahmed.7@maplemain.example.com,2019-06-14,,Active,I,2026-01-01T00:00:06+00:00,STORE_POS,BATCH_20260101_001
+8,2,6,Mia,Nguyen,Cashier,mia.nguyen.8@maplemain.example.com,2016-12-01,,Active,I,2026-01-01T00:00:07+00:00,STORE_POS,BATCH_20260101_001
+9,2,6,Henry,Davis,Sales Associate,henry.davis.9@maplemain.example.com,2017-06-17,,Active,I,2026-01-01T00:00:08+00:00,STORE_POS,BATCH_20260101_001
+10,2,6,Avery,Robinson,Assistant Manager,avery.robinson.10@maplemain.example.com,2013-11-26,,Active,I,2026-01-01T00:00:09+00:00,STORE_POS,BATCH_20260101_001
+11,3,,Emma,Martinez,Store Manager,emma.martinez.11@maplemain.example.com,2011-01-03,,Active,I,2026-01-01T00:00:10+00:00,STORE_POS,BATCH_20260101_001
+12,3,11,Elijah,Rivera,Visual Merchandiser,elijah.rivera.12@maplemain.example.com,2012-11-13,,Active,I,2026-01-01T00:00:11+00:00,STORE_POS,BATCH_20260101_001
+13,3,11,Charlotte,Patel,Sales Associate,charlotte.patel.13@maplemain.example.com,2014-08-25,2024-12-18,Terminated,I,2026-01-01T00:00:12+00:00,STORE_POS,BATCH_20260101_001
+14,3,11,Ethan,Garcia,Sales Associate,ethan.garcia.14@maplemain.example.com,2024-08-21,,Active,I,2026-01-01T00:00:13+00:00,STORE_POS,BATCH_20260101_001
+15,3,11,Sofia,Carter,Visual Merchandiser,sofia.carter.15@maplemain.example.com,2017-08-08,,Active,I,2026-01-01T00:00:14+00:00,STORE_POS,BATCH_20260101_001
+16,3,11,Liam,Hughes,Cashier,liam.hughes.16@maplemain.example.com,2012-09-15,,Active,I,2026-01-01T00:00:15+00:00,STORE_POS,BATCH_20260101_001
+17,4,,Sophia,Carter,Store Manager,sophia.carter.17@maplemain.example.com,2017-03-27,,Active,I,2026-01-01T00:00:16+00:00,STORE_POS,BATCH_20260101_001
+18,4,17,Isabella,Shah,Visual Merchandiser,isabella.shah.18@maplemain.example.com,2020-10-29,,Active,I,2026-01-01T00:00:17+00:00,STORE_POS,BATCH_20260101_001
+19,4,17,Emma,Garcia,Sales Associate,emma.garcia.19@maplemain.example.com,2018-12-22,,Active,I,2026-01-01T00:00:18+00:00,STORE_POS,BATCH_20260101_001
+20,4,17,Samuel,Lewis,Assistant Manager,samuel.lewis.20@maplemain.example.com,2019-02-14,,Active,I,2026-01-01T00:00:19+00:00,STORE_POS,BATCH_20260101_001
+21,5,,Evelyn,Robinson,Store Manager,evelyn.robinson.21@maplemain.example.com,2009-06-16,,Active,I,2026-01-01T00:00:20+00:00,STORE_POS,BATCH_20260101_001
+22,5,21,Ella,Carter,Cashier,ella.carter.22@maplemain.example.com,2018-03-15,,Active,I,2026-01-01T00:00:21+00:00,STORE_POS,BATCH_20260101_001
+23,5,21,Sofia,Rivera,Assistant Manager,sofia.rivera.23@maplemain.example.com,2022-05-26,2024-01-15,Terminated,I,2026-01-01T00:00:22+00:00,STORE_POS,BATCH_20260101_001
+24,5,21,Benjamin,Reed,Sales Associate,benjamin.reed.24@maplemain.example.com,2015-05-15,,Active,I,2026-01-01T00:00:23+00:00,STORE_POS,BATCH_20260101_001
+25,5,21,Harper,Hughes,Assistant Manager,harper.hughes.25@maplemain.example.com,2018-03-10,,Active,I,2026-01-01T00:00:24+00:00,STORE_POS,BATCH_20260101_001
+26,5,21,Sofia,Martinez,Assistant Manager,sofia.martinez.26@maplemain.example.com,2017-10-06,,Active,I,2026-01-01T00:00:25+00:00,STORE_POS,BATCH_20260101_001
+27,6,,Alexander,Parker,Store Manager,alexander.parker.27@maplemain.example.com,2009-05-21,,Active,I,2026-01-01T00:00:26+00:00,STORE_POS,BATCH_20260101_001
+28,6,27,Amelia,Chen,Stock Associate,amelia.chen.28@maplemain.example.com,2013-03-20,,Active,I,2026-01-01T00:00:27+00:00,STORE_POS,BATCH_20260101_001
+29,6,27,Sophia,Parker,Assistant Manager,sophia.parker.29@maplemain.example.com,2019-08-19,,Active,I,2026-01-01T00:00:28+00:00,STORE_POS,BATCH_20260101_001
+30,6,27,Alexander,Patel,Stock Associate,alexander.patel.30@maplemain.example.com,2015-11-10,,Active,I,2026-01-01T00:00:29+00:00,STORE_POS,BATCH_20260101_001
+31,6,27,Ella,Carter,Sales Associate,ella.carter.31@maplemain.example.com,2018-04-07,2024-09-20,Terminated,I,2026-01-01T00:00:30+00:00,STORE_POS,BATCH_20260101_001
+32,6,27,Chloe,Hughes,Assistant Manager,chloe.hughes.32@maplemain.example.com,2016-04-12,,Active,I,2026-01-01T00:00:31+00:00,STORE_POS,BATCH_20260101_001
+33,7,,Isabella,Morgan,Store Manager,isabella.morgan.33@maplemain.example.com,2019-07-18,,Active,I,2026-01-01T00:00:32+00:00,STORE_POS,BATCH_20260101_001
+34,7,33,Noah,Brooks,Cashier,noah.brooks.34@maplemain.example.com,2012-03-23,,Active,I,2026-01-01T00:00:33+00:00,STORE_POS,BATCH_20260101_001
+35,7,33,Olivia,Reed,Cashier,olivia.reed.35@maplemain.example.com,2014-11-25,,OnLeave,I,2026-01-01T00:00:34+00:00,STORE_POS,BATCH_20260101_001
+36,7,33,Elijah,Bennett,Visual Merchandiser,elijah.bennett.36@maplemain.example.com,2024-09-15,,Active,I,2026-01-01T00:00:35+00:00,STORE_POS,BATCH_20260101_001
+37,8,,Noah,Shah,Store Manager,noah.shah.37@maplemain.example.com,2019-01-11,,Active,I,2026-01-01T00:00:36+00:00,STORE_POS,BATCH_20260101_001
+38,8,37,Harper,Walker,Sales Associate,harper.walker.38@maplemain.example.com,2014-03-14,,Active,I,2026-01-01T00:00:37+00:00,STORE_POS,BATCH_20260101_001
+39,8,37,Mason,Martinez,Stock Associate,mason.martinez.39@maplemain.example.com,2021-10-06,,Active,I,2026-01-01T00:00:38+00:00,STORE_POS,BATCH_20260101_001
+40,8,37,Mason,Robinson,Sales Associate,mason.robinson.40@maplemain.example.com,2012-07-02,,Active,I,2026-01-01T00:00:39+00:00,STORE_POS,BATCH_20260101_001
+41,8,37,Sophia,Kim,Cashier,sophia.kim.41@maplemain.example.com,2015-09-02,,Active,I,2026-01-01T00:00:40+00:00,STORE_POS,BATCH_20260101_001
+42,9,,Olivia,Robinson,Store Manager,olivia.robinson.42@maplemain.example.com,2012-12-02,,Active,I,2026-01-01T00:00:41+00:00,STORE_POS,BATCH_20260101_001
+43,9,42,Grace,Ahmed,Stock Associate,grace.ahmed.43@maplemain.example.com,2017-02-18,,Active,I,2026-01-01T00:00:42+00:00,STORE_POS,BATCH_20260101_001
+44,9,42,Samuel,Brooks,Sales Associate,samuel.brooks.44@maplemain.example.com,2012-09-16,,Active,I,2026-01-01T00:00:43+00:00,STORE_POS,BATCH_20260101_001
+45,9,42,Lucas,Carter,Stock Associate,lucas.carter.45@maplemain.example.com,2017-08-03,,Active,I,2026-01-01T00:00:44+00:00,STORE_POS,BATCH_20260101_001
+46,9,42,Scarlett,Lewis,Visual Merchandiser,scarlett.lewis.46@maplemain.example.com,2015-09-18,,Active,I,2026-01-01T00:00:45+00:00,STORE_POS,BATCH_20260101_001
+47,9,42,Benjamin,Foster,Cashier,benjamin.foster.47@maplemain.example.com,2023-04-29,,Active,I,2026-01-01T00:00:46+00:00,STORE_POS,BATCH_20260101_001
+48,10,,Isabella,Hughes,Store Manager,isabella.hughes.48@maplemain.example.com,2011-08-10,,Active,I,2026-01-01T00:00:47+00:00,STORE_POS,BATCH_20260101_001
+49,10,48,Leo,Robinson,Sales Associate,leo.robinson.49@maplemain.example.com,2022-09-03,,Active,I,2026-01-01T00:00:48+00:00,STORE_POS,BATCH_20260101_001
+50,10,48,Sophia,Brooks,Sales Associate,sophia.brooks.50@maplemain.example.com,2015-06-24,,Active,I,2026-01-01T00:00:49+00:00,STORE_POS,BATCH_20260101_001
+51,10,48,Sofia,Hughes,Visual Merchandiser,sofia.hughes.51@maplemain.example.com,2018-03-14,,OnLeave,I,2026-01-01T00:00:50+00:00,STORE_POS,BATCH_20260101_001
+52,10,48,Leo,Brooks,Stock Associate,leo.brooks.52@maplemain.example.com,2015-11-16,,Active,I,2026-01-01T00:00:51+00:00,STORE_POS,BATCH_20260101_001
+53,10,48,Lucas,Clark,Visual Merchandiser,lucas.clark.53@maplemain.example.com,2019-10-15,,Active,I,2026-01-01T00:00:52+00:00,STORE_POS,BATCH_20260101_001
+54,11,,Ella,Foster,Store Manager,ella.foster.54@maplemain.example.com,2009-09-23,,Active,I,2026-01-01T00:00:53+00:00,STORE_POS,BATCH_20260101_001
+55,11,54,Chloe,Bennett,Sales Associate,chloe.bennett.55@maplemain.example.com,2016-02-07,,Active,I,2026-01-01T00:00:54+00:00,STORE_POS,BATCH_20260101_001
+56,11,54,Olivia,Shah,Sales Associate,olivia.shah.56@maplemain.example.com,2024-07-09,,Active,I,2026-01-01T00:00:55+00:00,STORE_POS,BATCH_20260101_001
+57,11,54,Emma,Wilson,Sales Associate,emma.wilson.57@maplemain.example.com,2023-08-16,,Active,I,2026-01-01T00:00:56+00:00,STORE_POS,BATCH_20260101_001
+58,11,54,Amelia,Brooks,Sales Associate,amelia.brooks.58@maplemain.example.com,2016-11-21,,Active,I,2026-01-01T00:00:57+00:00,STORE_POS,BATCH_20260101_001
+59,12,,Charlotte,Hughes,Store Manager,charlotte.hughes.59@maplemain.example.com,2010-08-14,,Active,I,2026-01-01T00:00:58+00:00,STORE_POS,BATCH_20260101_001
+60,12,59,Amelia,Brooks,Assistant Manager,amelia.brooks.60@maplemain.example.com,2015-02-13,,Active,I,2026-01-01T00:00:59+00:00,STORE_POS,BATCH_20260101_001
+61,12,59,Alexander,Morgan,Stock Associate,alexander.morgan.61@maplemain.example.com,2022-10-05,,Active,I,2026-01-01T00:01:00+00:00,STORE_POS,BATCH_20260101_001
+62,12,59,Henry,Nguyen,Stock Associate,henry.nguyen.62@maplemain.example.com,2013-09-04,,Active,I,2026-01-01T00:01:01+00:00,STORE_POS,BATCH_20260101_001
+63,12,59,Alexander,Robinson,Stock Associate,alexander.robinson.63@maplemain.example.com,2020-10-12,,Active,I,2026-01-01T00:01:02+00:00,STORE_POS,BATCH_20260101_001
+64,12,59,Emma,Wilson,Sales Associate,emma.wilson.64@maplemain.example.com,2013-08-30,,Active,I,2026-01-01T00:01:03+00:00,STORE_POS,BATCH_20260101_001
+65,13,,Olivia,Kim,Store Manager,olivia.kim.65@maplemain.example.com,2009-04-08,,Active,I,2026-01-01T00:01:04+00:00,STORE_POS,BATCH_20260101_001
+66,13,65,Harper,Nguyen,Sales Associate,harper.nguyen.66@maplemain.example.com,2014-03-11,,Active,I,2026-01-01T00:01:05+00:00,STORE_POS,BATCH_20260101_001
+67,13,65,Mason,Carter,Sales Associate,mason.carter.67@maplemain.example.com,2018-03-22,,Active,I,2026-01-01T00:01:06+00:00,STORE_POS,BATCH_20260101_001
+68,13,65,Leo,Turner,Assistant Manager,leo.turner.68@maplemain.example.com,2012-07-16,2024-04-15,Terminated,I,2026-01-01T00:01:07+00:00,STORE_POS,BATCH_20260101_001
+69,13,65,Henry,Parker,Visual Merchandiser,henry.parker.69@maplemain.example.com,2022-09-26,,Active,I,2026-01-01T00:01:08+00:00,STORE_POS,BATCH_20260101_001
+70,14,,Isabella,Foster,Store Manager,isabella.foster.70@maplemain.example.com,2011-11-20,,Active,I,2026-01-01T00:01:09+00:00,STORE_POS,BATCH_20260101_001
+71,14,70,Mason,Carter,Cashier,mason.carter.71@maplemain.example.com,2012-01-07,,Active,I,2026-01-01T00:01:10+00:00,STORE_POS,BATCH_20260101_001
+72,14,70,Grace,Reed,Sales Associate,grace.reed.72@maplemain.example.com,2023-12-02,,Active,I,2026-01-01T00:01:11+00:00,STORE_POS,BATCH_20260101_001
+73,14,70,Chloe,Parker,Visual Merchandiser,chloe.parker.73@maplemain.example.com,2021-11-25,,Active,I,2026-01-01T00:01:12+00:00,STORE_POS,BATCH_20260101_001
+74,14,70,Olivia,Clark,Cashier,olivia.clark.74@maplemain.example.com,2020-05-12,,Active,I,2026-01-01T00:01:13+00:00,STORE_POS,BATCH_20260101_001
+75,14,70,Henry,Walker,Visual Merchandiser,henry.walker.75@maplemain.example.com,2024-08-13,,Active,I,2026-01-01T00:01:14+00:00,STORE_POS,BATCH_20260101_001
+76,15,,David,Martinez,Store Manager,david.martinez.76@maplemain.example.com,2009-10-12,,Active,I,2026-01-01T00:01:15+00:00,STORE_POS,BATCH_20260101_001
+77,15,76,Lucas,Shah,Stock Associate,lucas.shah.77@maplemain.example.com,2013-09-28,,Active,I,2026-01-01T00:01:16+00:00,STORE_POS,BATCH_20260101_001
+78,15,76,Lucas,Chen,Assistant Manager,lucas.chen.78@maplemain.example.com,2017-09-02,,Active,I,2026-01-01T00:01:17+00:00,STORE_POS,BATCH_20260101_001
+79,15,76,Charlotte,Reed,Sales Associate,charlotte.reed.79@maplemain.example.com,2018-12-17,,Active,I,2026-01-01T00:01:18+00:00,STORE_POS,BATCH_20260101_001
+80,16,,Joseph,Reed,Store Manager,joseph.reed.80@maplemain.example.com,2017-06-07,,Active,I,2026-01-01T00:01:19+00:00,STORE_POS,BATCH_20260101_001
+81,16,80,Mason,Turner,Sales Associate,mason.turner.81@maplemain.example.com,2022-02-03,,Active,I,2026-01-01T00:01:20+00:00,STORE_POS,BATCH_20260101_001
+82,16,80,Avery,Singh,Cashier,avery.singh.82@maplemain.example.com,2014-03-31,,Active,I,2026-01-01T00:01:21+00:00,STORE_POS,BATCH_20260101_001
+83,16,80,James,Turner,Assistant Manager,james.turner.83@maplemain.example.com,2020-05-24,,Active,I,2026-01-01T00:01:22+00:00,STORE_POS,BATCH_20260101_001
+84,17,,Noah,Shah,Store Manager,noah.shah.84@maplemain.example.com,2008-07-26,,Active,I,2026-01-01T00:01:23+00:00,STORE_POS,BATCH_20260101_001
+85,17,84,Elijah,Wilson,Visual Merchandiser,elijah.wilson.85@maplemain.example.com,2014-02-09,,Active,I,2026-01-01T00:01:24+00:00,STORE_POS,BATCH_20260101_001
+86,17,84,Mason,Lewis,Sales Associate,mason.lewis.86@maplemain.example.com,2018-03-06,,Active,I,2026-01-01T00:01:25+00:00,STORE_POS,BATCH_20260101_001
+87,17,84,Joseph,Brooks,Stock Associate,joseph.brooks.87@maplemain.example.com,2019-05-05,,Active,I,2026-01-01T00:01:26+00:00,STORE_POS,BATCH_20260101_001
+88,18,,Evelyn,Singh,Store Manager,evelyn.singh.88@maplemain.example.com,2019-03-19,,Active,I,2026-01-01T00:01:27+00:00,STORE_POS,BATCH_20260101_001
+89,18,88,Scarlett,Nguyen,Sales Associate,scarlett.nguyen.89@maplemain.example.com,2020-07-03,,Active,I,2026-01-01T00:01:28+00:00,STORE_POS,BATCH_20260101_001
+90,18,88,Henry,Kim,Stock Associate,henry.kim.90@maplemain.example.com,2021-12-20,,Active,I,2026-01-01T00:01:29+00:00,STORE_POS,BATCH_20260101_001
+91,18,88,Grace,Wilson,Sales Associate,grace.wilson.91@maplemain.example.com,2021-04-07,2024-04-04,Terminated,I,2026-01-01T00:01:30+00:00,STORE_POS,BATCH_20260101_001
+92,18,88,Lucas,Wilson,Visual Merchandiser,lucas.wilson.92@maplemain.example.com,2022-02-21,,Active,I,2026-01-01T00:01:31+00:00,STORE_POS,BATCH_20260101_001
+93,18,88,Ethan,Reed,Assistant Manager,ethan.reed.93@maplemain.example.com,2015-05-13,,Active,I,2026-01-01T00:01:32+00:00,STORE_POS,BATCH_20260101_001
+94,19,,Benjamin,Rivera,Store Manager,benjamin.rivera.94@maplemain.example.com,2009-03-20,,Active,I,2026-01-01T00:01:33+00:00,STORE_POS,BATCH_20260101_001
+95,19,94,Scarlett,Patel,Stock Associate,scarlett.patel.95@maplemain.example.com,2022-02-19,,Active,I,2026-01-01T00:01:34+00:00,STORE_POS,BATCH_20260101_001
+96,19,94,Ella,Walker,Assistant Manager,ella.walker.96@maplemain.example.com,2013-07-18,,Active,I,2026-01-01T00:01:35+00:00,STORE_POS,BATCH_20260101_001
+97,19,94,Lucas,Garcia,Visual Merchandiser,lucas.garcia.97@maplemain.example.com,2024-03-19,2024-05-15,Terminated,I,2026-01-01T00:01:36+00:00,STORE_POS,BATCH_20260101_001
+98,19,94,Harper,Lewis,Stock Associate,harper.lewis.98@maplemain.example.com,2021-01-10,,Active,I,2026-01-01T00:01:37+00:00,STORE_POS,BATCH_20260101_001
+99,20,,Charlotte,Patel,Store Manager,charlotte.patel.99@maplemain.example.com,2013-07-26,,Active,I,2026-01-01T00:01:38+00:00,STORE_POS,BATCH_20260101_001
+100,20,99,Samuel,Bennett,Sales Associate,samuel.bennett.100@maplemain.example.com,2023-04-09,,Active,I,2026-01-01T00:01:39+00:00,STORE_POS,BATCH_20260101_001
+101,20,99,Sofia,Nguyen,Sales Associate,sofia.nguyen.101@maplemain.example.com,2017-06-04,,Active,I,2026-01-01T00:01:40+00:00,STORE_POS,BATCH_20260101_001
+102,20,99,Lucas,Chen,Visual Merchandiser,lucas.chen.102@maplemain.example.com,2014-01-18,,Active,I,2026-01-01T00:01:41+00:00,STORE_POS,BATCH_20260101_001
+103,20,99,Sophia,Clark,Cashier,sophia.clark.103@maplemain.example.com,2014-06-18,,Active,I,2026-01-01T00:01:42+00:00,STORE_POS,BATCH_20260101_001
+104,20,99,Daniel,Patel,Cashier,daniel.patel.104@maplemain.example.com,2023-07-29,,Active,I,2026-01-01T00:01:43+00:00,STORE_POS,BATCH_20260101_001
+105,21,,Mason,Morgan,Store Manager,mason.morgan.105@maplemain.example.com,2014-07-16,,Active,I,2026-01-01T00:01:44+00:00,STORE_POS,BATCH_20260101_001
+106,21,105,Elijah,Chen,Stock Associate,elijah.chen.106@maplemain.example.com,2012-12-29,,Active,I,2026-01-01T00:01:45+00:00,STORE_POS,BATCH_20260101_001
+107,21,105,James,Davis,Sales Associate,james.davis.107@maplemain.example.com,2014-12-28,,Active,I,2026-01-01T00:01:46+00:00,STORE_POS,BATCH_20260101_001
+108,21,105,Grace,Robinson,Sales Associate,grace.robinson.108@maplemain.example.com,2022-04-18,,Active,I,2026-01-01T00:01:47+00:00,STORE_POS,BATCH_20260101_001
+109,22,,Leo,Ahmed,Store Manager,leo.ahmed.109@maplemain.example.com,2017-11-09,,Active,I,2026-01-01T00:01:48+00:00,STORE_POS,BATCH_20260101_001
+110,22,109,Liam,Carter,Stock Associate,liam.carter.110@maplemain.example.com,2023-10-05,,Active,I,2026-01-01T00:01:49+00:00,STORE_POS,BATCH_20260101_001
+111,22,109,Evelyn,Clark,Sales Associate,evelyn.clark.111@maplemain.example.com,2016-08-06,,Active,I,2026-01-01T00:01:50+00:00,STORE_POS,BATCH_20260101_001
+112,22,109,Scarlett,Kim,Sales Associate,scarlett.kim.112@maplemain.example.com,2017-03-18,,Active,I,2026-01-01T00:01:51+00:00,STORE_POS,BATCH_20260101_001
+113,23,,Mia,Patel,Store Manager,mia.patel.113@maplemain.example.com,2011-12-17,,Active,I,2026-01-01T00:01:52+00:00,STORE_POS,BATCH_20260101_001
+114,23,113,Elijah,Nguyen,Cashier,elijah.nguyen.114@maplemain.example.com,2019-01-26,,Active,I,2026-01-01T00:01:53+00:00,STORE_POS,BATCH_20260101_001
+115,23,113,Sophia,Walker,Cashier,sophia.walker.115@maplemain.example.com,2021-08-28,,Active,I,2026-01-01T00:01:54+00:00,STORE_POS,BATCH_20260101_001
+116,23,113,Ella,Ahmed,Visual Merchandiser,ella.ahmed.116@maplemain.example.com,2022-12-16,,Active,I,2026-01-01T00:01:55+00:00,STORE_POS,BATCH_20260101_001
+117,24,,Avery,Singh,Store Manager,avery.singh.117@maplemain.example.com,2014-07-02,,Active,I,2026-01-01T00:01:56+00:00,STORE_POS,BATCH_20260101_001
+118,24,117,Olivia,Morgan,Sales Associate,olivia.morgan.118@maplemain.example.com,2016-08-22,,Active,I,2026-01-01T00:01:57+00:00,STORE_POS,BATCH_20260101_001
+119,24,117,Evelyn,Clark,Sales Associate,evelyn.clark.119@maplemain.example.com,2019-05-29,2024-12-19,Terminated,I,2026-01-01T00:01:58+00:00,STORE_POS,BATCH_20260101_001
+120,24,117,Benjamin,Singh,Cashier,benjamin.singh.120@maplemain.example.com,2017-02-02,,Active,I,2026-01-01T00:01:59+00:00,STORE_POS,BATCH_20260101_001
+121,24,117,Samuel,Brooks,Cashier,samuel.brooks.121@maplemain.example.com,2018-08-13,,Active,I,2026-01-01T00:02:00+00:00,STORE_POS,BATCH_20260101_001
+122,25,,Scarlett,Rivera,Store Manager,scarlett.rivera.122@maplemain.example.com,2013-10-05,,Active,I,2026-01-01T00:02:01+00:00,STORE_POS,BATCH_20260101_001
+123,25,122,Alexander,Nguyen,Visual Merchandiser,alexander.nguyen.123@maplemain.example.com,2014-07-01,2024-09-28,Terminated,I,2026-01-01T00:02:02+00:00,STORE_POS,BATCH_20260101_001
+124,25,122,Mason,Wilson,Assistant Manager,mason.wilson.124@maplemain.example.com,2015-02-27,,Active,I,2026-01-01T00:02:03+00:00,STORE_POS,BATCH_20260101_001
+125,25,122,Alexander,Ahmed,Visual Merchandiser,alexander.ahmed.125@maplemain.example.com,2024-03-24,,Active,I,2026-01-01T00:02:04+00:00,STORE_POS,BATCH_20260101_001

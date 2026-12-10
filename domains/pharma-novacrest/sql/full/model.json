@@ -1,0 +1,958 @@
+{
+ "slug": "pharma",
+ "title": "Pharma",
+ "business": "Track product batches from suppliers to warehouse stock. Identify unstocked batches and zero-stock locations.",
+ "fixture_notes": "`batch_type` A=scheduled run, B=contract run, C=small run. Costs and inventory use 30-tablet packs. Inventory is a 2025-01-10 snapshot; held batches have no released stock.",
+ "tables": [
+  {
+   "name": "Suppliers",
+   "key": "SupplierID",
+   "columns": [
+    {
+     "name": "SupplierID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "SupplierName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "SupplierCode",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Region",
+     "type": "varchar(10)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "SupplierCode"
+   ],
+   "checks": [
+    "LEN(LTRIM(RTRIM(SupplierName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "Each supplier can supply multiple batches.",
+   "row_count": 50,
+   "extension": false
+  },
+  {
+   "name": "Products",
+   "key": "ProductID",
+   "columns": [
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ProductName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ProductCode",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "StandardCost",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "ProductCode"
+   ],
+   "checks": [
+    "StandardCost >= 0",
+    "LEN(LTRIM(RTRIM(ProductName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "A product can be manufactured in many batches.",
+   "row_count": 50,
+   "extension": false
+  },
+  {
+   "name": "Warehouses",
+   "key": "WarehouseID",
+   "columns": [
+    {
+     "name": "WarehouseID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "WarehouseName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "WarehouseCode",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Capacity",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "WarehouseCode"
+   ],
+   "checks": [
+    "Capacity > 0",
+    "LEN(LTRIM(RTRIM(WarehouseName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "Locations holding stock from several batches.",
+   "row_count": 50,
+   "extension": false
+  },
+  {
+   "name": "Batches",
+   "key": "BatchID",
+   "columns": [
+    {
+     "name": "BatchID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "SupplierID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "BatchCode",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "BatchType",
+     "type": "varchar(10)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Status",
+     "type": "varchar(10)",
+     "rule": "NOT NULL DEFAULT ('Open')",
+     "sample": null
+    },
+    {
+     "name": "BatchCost",
+     "type": "decimal(12,2)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "PackCount",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ManufactureDate",
+     "type": "date",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ProducedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "RecordedAt",
+     "type": "datetimeoffset(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Note",
+     "type": "nvarchar(100)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "BackupNote",
+     "type": "nvarchar(100)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "ParentBatchID",
+     "type": "int",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "BatchCode"
+   ],
+   "checks": [
+    "BatchType IN ('A','B','C')",
+    "Status IN ('Open','Closed','Pending')",
+    "BatchCost >= 0",
+    "PackCount > 0",
+    "ParentBatchID IS NULL OR ParentBatchID <> BatchID",
+    "LEN(LTRIM(RTRIM(BatchCode))) > 0"
+   ],
+   "fks": [
+    {
+     "column": "SupplierID",
+     "parent": "Suppliers",
+     "key": "SupplierID"
+    },
+    {
+     "column": "ParentBatchID",
+     "parent": "Batches",
+     "key": "BatchID"
+    },
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    }
+   ],
+   "purpose": "The main business event. The optional parent ID links an event to a related earlier event.",
+   "row_count": 240,
+   "extension": false
+  },
+  {
+   "name": "Inventory",
+   "key": "InventoryID",
+   "columns": [
+    {
+     "name": "InventoryID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "BatchID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "WarehouseID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "QuantityOnHand",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "LastCountDate",
+     "type": "date",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "BatchID, WarehouseID"
+   ],
+   "checks": [
+    "QuantityOnHand >= 0"
+   ],
+   "fks": [
+    {
+     "column": "BatchID",
+     "parent": "Batches",
+     "key": "BatchID"
+    },
+    {
+     "column": "WarehouseID",
+     "parent": "Warehouses",
+     "key": "WarehouseID"
+    }
+   ],
+   "purpose": "Bridge between batches and warehouses; one row per batch/location.",
+   "row_count": 408,
+   "extension": false
+  },
+  {
+   "name": "ActiveIngredients",
+   "key": "IngredientID",
+   "columns": [
+    {
+     "name": "IngredientID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "IngredientName",
+     "type": "nvarchar(50)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TherapeuticClass",
+     "type": "varchar(30)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "RequiresPrescription",
+     "type": "bit",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [],
+   "unique": [
+    "IngredientName"
+   ],
+   "checks": [],
+   "purpose": "Active pharmaceutical ingredients and their therapeutic class.",
+   "extension": true,
+   "row_count": 25
+  },
+  {
+   "name": "ProductFormulations",
+   "key": "FormulationID",
+   "columns": [
+    {
+     "name": "FormulationID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "IngredientID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "StrengthValue",
+     "type": "decimal(10,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "StrengthUnit",
+     "type": "varchar(5)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    },
+    {
+     "column": "IngredientID",
+     "parent": "ActiveIngredients",
+     "key": "IngredientID"
+    }
+   ],
+   "unique": [
+    "ProductID, IngredientID"
+   ],
+   "checks": [
+    "StrengthValue > 0"
+   ],
+   "purpose": "Recipe of each product: one active ingredient and its strength per tablet.",
+   "extension": true,
+   "row_count": 50
+  },
+  {
+   "name": "ProductDetails",
+   "key": "ProductID",
+   "columns": [
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "DosageForm",
+     "type": "varchar(20)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TabletsPerPack",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "StorageCondition",
+     "type": "varchar(30)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ShelfLifeMonths",
+     "type": "int",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    }
+   ],
+   "unique": [],
+   "checks": [
+    "TabletsPerPack > 0",
+    "ShelfLifeMonths > 0"
+   ],
+   "purpose": "Packaging and storage details (1:1 with products).",
+   "extension": true,
+   "row_count": 50
+  },
+  {
+   "name": "Employees",
+   "key": "EmployeeID",
+   "columns": [
+    {
+     "name": "EmployeeID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "WarehouseID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ManagerEmployeeID",
+     "type": "int",
+     "rule": "NULL"
+    },
+    {
+     "name": "FirstName",
+     "type": "nvarchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "LastName",
+     "type": "nvarchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "JobTitle",
+     "type": "varchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Email",
+     "type": "varchar(100)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "HireDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TerminationDate",
+     "type": "date",
+     "rule": "NULL"
+    },
+    {
+     "name": "EmploymentStatus",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "WarehouseID",
+     "parent": "Warehouses",
+     "key": "WarehouseID"
+    },
+    {
+     "column": "ManagerEmployeeID",
+     "parent": "Employees",
+     "key": "EmployeeID"
+    }
+   ],
+   "unique": [
+    "Email"
+   ],
+   "checks": [
+    "EmploymentStatus IN ('Active','OnLeave','Terminated')",
+    "TerminationDate IS NULL OR TerminationDate >= HireDate",
+    "ManagerEmployeeID IS NULL OR ManagerEmployeeID <> EmployeeID"
+   ],
+   "purpose": "Staff. Each warehouse has one Site Director (manager_employee_id NULL) and the rest report to them.",
+   "extension": true,
+   "row_count": 205
+  },
+  {
+   "name": "QualityTests",
+   "key": "QualityTestID",
+   "columns": [
+    {
+     "name": "QualityTestID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "BatchID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TestType",
+     "type": "varchar(20)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ResultValue",
+     "type": "decimal(10,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "LowerLimit",
+     "type": "decimal(10,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "UpperLimit",
+     "type": "decimal(10,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Unit",
+     "type": "varchar(6)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TestResult",
+     "type": "varchar(4)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TestedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "AnalystEmployeeID",
+     "type": "int",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "BatchID",
+     "parent": "Batches",
+     "key": "BatchID"
+    },
+    {
+     "column": "AnalystEmployeeID",
+     "parent": "Employees",
+     "key": "EmployeeID"
+    }
+   ],
+   "unique": [
+    "BatchID, TestType"
+   ],
+   "checks": [
+    "TestResult IN ('Pass','Fail')",
+    "UpperLimit >= LowerLimit",
+    "(TestResult = 'Pass' AND ResultValue BETWEEN LowerLimit AND UpperLimit) OR (TestResult = 'Fail' AND (ResultValue < LowerLimit OR ResultValue > UpperLimit))"
+   ],
+   "purpose": "Quality-control results. Closed batches passed all four tests; Open batches are mid-testing (some with a failure under investigation); Pending batches have at most one test.",
+   "extension": true,
+   "row_count": 895
+  },
+  {
+   "name": "BatchReleases",
+   "key": "ReleaseID",
+   "columns": [
+    {
+     "name": "ReleaseID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "BatchID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ReleaseDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ReleasedByEmployeeID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ExpiryDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "BatchID",
+     "parent": "Batches",
+     "key": "BatchID"
+    },
+    {
+     "column": "ReleasedByEmployeeID",
+     "parent": "Employees",
+     "key": "EmployeeID"
+    }
+   ],
+   "unique": [
+    "BatchID"
+   ],
+   "checks": [
+    "ExpiryDate > ReleaseDate"
+   ],
+   "purpose": "QA release of Closed batches, signed by a QA Manager after the last test. expiry_date = manufacture_date + the product shelf life. Only released batches hold inventory.",
+   "extension": true,
+   "row_count": 204
+  },
+  {
+   "name": "Recalls",
+   "key": "RecallID",
+   "columns": [
+    {
+     "name": "RecallID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "BatchID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "RecallDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "RecallClass",
+     "type": "varchar(3)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Reason",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "RecallStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "BatchID",
+     "parent": "Batches",
+     "key": "BatchID"
+    }
+   ],
+   "unique": [
+    "BatchID"
+   ],
+   "checks": [
+    "RecallClass IN ('I','II','III')",
+    "RecallStatus IN ('Ongoing','Completed')"
+   ],
+   "purpose": "Voluntary batch recalls. Stock of a recalled batch is quarantined and never sold.",
+   "extension": true,
+   "row_count": 4
+  },
+  {
+   "name": "Customers",
+   "key": "CustomerID",
+   "columns": [
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CustomerName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CustomerType",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "City",
+     "type": "nvarchar(50)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "State",
+     "type": "varchar(2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "LicenseNumber",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [],
+   "unique": [
+    "CustomerName",
+    "LicenseNumber"
+   ],
+   "checks": [
+    "CustomerType IN ('Pharmacy','Hospital','Wholesaler','Clinic')"
+   ],
+   "purpose": "Licensed buyers of finished product.",
+   "extension": true,
+   "row_count": 80
+  },
+  {
+   "name": "SalesOrders",
+   "key": "SalesOrderID",
+   "columns": [
+    {
+     "name": "SalesOrderID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CustomerID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "WarehouseID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OrderReference",
+     "type": "varchar(15)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OrderDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OrderStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "CustomerID",
+     "parent": "Customers",
+     "key": "CustomerID"
+    },
+    {
+     "column": "WarehouseID",
+     "parent": "Warehouses",
+     "key": "WarehouseID"
+    }
+   ],
+   "unique": [
+    "OrderReference"
+   ],
+   "checks": [
+    "OrderStatus IN ('Shipped','Open','Cancelled')"
+   ],
+   "purpose": "Customer orders placed after the 2025-01-10 inventory count, shipped from one warehouse.",
+   "extension": true,
+   "row_count": 299
+  },
+  {
+   "name": "SalesOrderLines",
+   "key": "SalesOrderLineID",
+   "columns": [
+    {
+     "name": "SalesOrderLineID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "SalesOrderID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "BatchID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "QuantityPacks",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "UnitPrice",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "SalesOrderID",
+     "parent": "SalesOrders",
+     "key": "SalesOrderID"
+    },
+    {
+     "column": "BatchID",
+     "parent": "Batches",
+     "key": "BatchID"
+    }
+   ],
+   "unique": [
+    "SalesOrderID, BatchID"
+   ],
+   "checks": [
+    "QuantityPacks > 0",
+    "UnitPrice > 0"
+   ],
+   "purpose": "Order lines pick a specific batch held at the order warehouse. Shipped and Open quantities per batch and warehouse never exceed the counted quantity_on_hand; recalled batches are never picked.",
+   "extension": true,
+   "row_count": 561
+  },
+  {
+   "name": "TemperatureLogs",
+   "key": "TemperatureLogID",
+   "columns": [
+    {
+     "name": "TemperatureLogID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "WarehouseID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ReadingAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TemperatureC",
+     "type": "decimal(5,1)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "HumidityPercent",
+     "type": "decimal(5,1)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "IsExcursion",
+     "type": "bit",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "WarehouseID",
+     "parent": "Warehouses",
+     "key": "WarehouseID"
+    }
+   ],
+   "unique": [
+    "WarehouseID, ReadingAt"
+   ],
+   "checks": [],
+   "purpose": "Weekly warehouse readings for 2024. is_excursion is true when the temperature is outside 15-25 C.",
+   "extension": true,
+   "row_count": 2600
+  },
+  {
+   "name": "BatchStatusHistory",
+   "key": "StatusHistoryID",
+   "columns": [
+    {
+     "name": "StatusHistoryID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "BatchID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "FromStatus",
+     "type": "varchar(10)",
+     "rule": "NULL"
+    },
+    {
+     "name": "ToStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ChangedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "BatchID",
+     "parent": "Batches",
+     "key": "BatchID"
+    }
+   ],
+   "unique": [
+    "BatchID, ToStatus"
+   ],
+   "checks": [
+    "ToStatus IN ('Pending','Open','Closed')",
+    "FromStatus IS NULL OR FromStatus IN ('Pending','Open')"
+   ],
+   "purpose": "Workflow history of batches: Pending → Open → Closed. The latest row per batch matches its current status. Closed means released by QA.",
+   "extension": true,
+   "row_count": 672
+  }
+ ]
+}

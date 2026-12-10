@@ -1,0 +1,1110 @@
+{
+ "slug": "retail_supply_chain",
+ "title": "Retail Supply Chain",
+ "business": "Buy or make products, move stock through warehouses, and reconcile production, receipts, dispatches and balances.",
+ "fixture_notes": "`movement_category` A=receipt, B=dispatch, C=return. Only Closed movements affect balances. Products 1-50 are Bought; 51-100 are Made in the Supply Chain plant (`supplier_id` 50) from `bill_of_materials` recipes, and their receipts link to the production order. `planned_cost` is recipe material cost; actual usage includes small waste variances.",
+ "tables": [
+  {
+   "name": "Warehouses",
+   "key": "WarehouseID",
+   "columns": [
+    {
+     "name": "WarehouseID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "WarehouseName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "WarehouseCode",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Region",
+     "type": "varchar(10)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "WarehouseCode"
+   ],
+   "checks": [
+    "LEN(LTRIM(RTRIM(WarehouseName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "Fulfillment centers and store depots; each warehouse has stock movements and balances and receives finished goods from the company plant.",
+   "row_count": 50,
+   "extension": false
+  },
+  {
+   "name": "Suppliers",
+   "key": "SupplierID",
+   "columns": [
+    {
+     "name": "SupplierID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "SupplierName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "SupplierCode",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "LeadTimeDays",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "SupplierCode"
+   ],
+   "checks": [
+    "LeadTimeDays >= 0",
+    "LEN(LTRIM(RTRIM(SupplierName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "Where stock comes from. Supplier 50 is the in-house Maple & Main Supply Chain Plant, the source of every Made product.",
+   "row_count": 50,
+   "extension": false
+  },
+  {
+   "name": "Products",
+   "key": "ProductID",
+   "columns": [
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ProductName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "SKU",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "UnitCost",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Sourcing",
+     "type": "varchar(10)",
+     "rule": "NOT NULL DEFAULT ('Bought')",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "SKU"
+   ],
+   "checks": [
+    "UnitCost > 0",
+    "Sourcing IN ('Bought','Made')",
+    "LEN(LTRIM(RTRIM(ProductName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "One catalog: Bought products come from outside suppliers; Made products are produced in the company plant from a recipe.",
+   "row_count": 100,
+   "extension": false
+  },
+  {
+   "name": "Materials",
+   "key": "MaterialID",
+   "columns": [
+    {
+     "name": "MaterialID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "MaterialName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "MaterialCode",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "UnitCost",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "MaterialCode"
+   ],
+   "checks": [
+    "UnitCost > 0",
+    "LEN(LTRIM(RTRIM(MaterialName))) > 0"
+   ],
+   "fks": [],
+   "purpose": "Raw materials for Made products. Quantities are in the material-specific unit.",
+   "row_count": 60,
+   "extension": false
+  },
+  {
+   "name": "BillOfMaterials",
+   "key": "BOMID",
+   "columns": [
+    {
+     "name": "BOMID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "MaterialID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "QuantityPerUnit",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "ProductID, MaterialID"
+   ],
+   "checks": [
+    "QuantityPerUnit > 0"
+   ],
+   "fks": [
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    },
+    {
+     "column": "MaterialID",
+     "parent": "Materials",
+     "key": "MaterialID"
+    }
+   ],
+   "purpose": "Recipe bridge: one row per Made product and required material, per unit produced.",
+   "row_count": 200,
+   "extension": false
+  },
+  {
+   "name": "ProductionOrders",
+   "key": "ProductionOrderID",
+   "columns": [
+    {
+     "name": "ProductionOrderID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "WarehouseID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ProductionReference",
+     "type": "varchar(20)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ProductionStatus",
+     "type": "varchar(12)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "PlannedUnits",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "PlannedCost",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "StartDate",
+     "type": "date",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "CompletedDate",
+     "type": "date",
+     "rule": "NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "ProductionReference"
+   ],
+   "checks": [
+    "ProductionStatus IN ('Planned','InProgress','Completed')",
+    "PlannedUnits > 0",
+    "PlannedCost >= 0",
+    "CompletedDate IS NULL OR CompletedDate >= StartDate",
+    "LEN(LTRIM(RTRIM(ProductionReference))) > 0"
+   ],
+   "fks": [
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    },
+    {
+     "column": "WarehouseID",
+     "parent": "Warehouses",
+     "key": "WarehouseID"
+    }
+   ],
+   "purpose": "Factory runs for Made products. `planned_cost` is the recipe material cost; finished units are received into `warehouse_id`.",
+   "row_count": 120,
+   "extension": false
+  },
+  {
+   "name": "MaterialUsage",
+   "key": "UsageID",
+   "columns": [
+    {
+     "name": "UsageID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ProductionOrderID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "MaterialID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "QuantityUsed",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "UsageDate",
+     "type": "date",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "ProductionOrderID, MaterialID"
+   ],
+   "checks": [
+    "QuantityUsed > 0"
+   ],
+   "fks": [
+    {
+     "column": "ProductionOrderID",
+     "parent": "ProductionOrders",
+     "key": "ProductionOrderID"
+    },
+    {
+     "column": "MaterialID",
+     "parent": "Materials",
+     "key": "MaterialID"
+    }
+   ],
+   "purpose": "Actual material consumed per production order and material; compare it with the recipe.",
+   "row_count": 440,
+   "extension": false
+  },
+  {
+   "name": "StockMovements",
+   "key": "MovementID",
+   "columns": [
+    {
+     "name": "MovementID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "WarehouseID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "MovementReference",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "MovementCategory",
+     "type": "varchar(10)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Status",
+     "type": "varchar(10)",
+     "rule": "NOT NULL DEFAULT ('Open')",
+     "sample": null
+    },
+    {
+     "name": "MovementValue",
+     "type": "decimal(12,2)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "MovedUnits",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "MovementDate",
+     "type": "date",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "MovedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "RecordedAt",
+     "type": "datetimeoffset(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Note",
+     "type": "nvarchar(100)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "BackupNote",
+     "type": "nvarchar(100)",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "ParentMovementID",
+     "type": "int",
+     "rule": "NULL",
+     "sample": null
+    },
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "SupplierID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "Direction",
+     "type": "varchar(3)",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ProductionOrderID",
+     "type": "int",
+     "rule": "NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "MovementReference"
+   ],
+   "checks": [
+    "MovementCategory IN ('A','B','C')",
+    "Status IN ('Open','Closed','Pending')",
+    "MovementValue >= 0",
+    "MovedUnits > 0",
+    "ParentMovementID IS NULL OR ParentMovementID <> MovementID",
+    "Direction IN ('IN','OUT')",
+    "LEN(LTRIM(RTRIM(MovementReference))) > 0"
+   ],
+   "fks": [
+    {
+     "column": "WarehouseID",
+     "parent": "Warehouses",
+     "key": "WarehouseID"
+    },
+    {
+     "column": "ParentMovementID",
+     "parent": "StockMovements",
+     "key": "MovementID"
+    },
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    },
+    {
+     "column": "SupplierID",
+     "parent": "Suppliers",
+     "key": "SupplierID"
+    },
+    {
+     "column": "ProductionOrderID",
+     "parent": "ProductionOrders",
+     "key": "ProductionOrderID"
+    }
+   ],
+   "purpose": "The main business event. The optional parent ID links an event to a related earlier event.",
+   "row_count": 240,
+   "extension": false
+  },
+  {
+   "name": "StockBalances",
+   "key": "BalanceID",
+   "columns": [
+    {
+     "name": "BalanceID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "WarehouseID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "OpeningQuantity",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "QuantityOnHand",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    },
+    {
+     "name": "ReorderLevel",
+     "type": "int",
+     "rule": "NOT NULL",
+     "sample": null
+    }
+   ],
+   "unique": [
+    "WarehouseID, ProductID"
+   ],
+   "checks": [
+    "OpeningQuantity >= 0",
+    "QuantityOnHand >= 0",
+    "ReorderLevel >= 0"
+   ],
+   "fks": [
+    {
+     "column": "WarehouseID",
+     "parent": "Warehouses",
+     "key": "WarehouseID"
+    },
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    }
+   ],
+   "purpose": "One snapshot per warehouse and product: opening stock plus the signed Closed movements equals `quantity_on_hand`. No trigger updates it automatically.",
+   "row_count": 100,
+   "extension": false
+  },
+  {
+   "name": "Employees",
+   "key": "EmployeeID",
+   "columns": [
+    {
+     "name": "EmployeeID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "WarehouseID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ManagerEmployeeID",
+     "type": "int",
+     "rule": "NULL"
+    },
+    {
+     "name": "FirstName",
+     "type": "nvarchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "LastName",
+     "type": "nvarchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "JobTitle",
+     "type": "varchar(40)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Email",
+     "type": "varchar(100)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "HireDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "TerminationDate",
+     "type": "date",
+     "rule": "NULL"
+    },
+    {
+     "name": "EmploymentStatus",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "WarehouseID",
+     "parent": "Warehouses",
+     "key": "WarehouseID"
+    },
+    {
+     "column": "ManagerEmployeeID",
+     "parent": "Employees",
+     "key": "EmployeeID"
+    }
+   ],
+   "unique": [
+    "Email"
+   ],
+   "checks": [
+    "EmploymentStatus IN ('Active','OnLeave','Terminated')",
+    "TerminationDate IS NULL OR TerminationDate >= HireDate",
+    "ManagerEmployeeID IS NULL OR ManagerEmployeeID <> EmployeeID"
+   ],
+   "purpose": "Staff. Each warehouse has one Warehouse Manager (manager_employee_id NULL) and the rest report to them.",
+   "extension": true,
+   "row_count": 199
+  },
+  {
+   "name": "PurchaseOrders",
+   "key": "PurchaseOrderID",
+   "columns": [
+    {
+     "name": "PurchaseOrderID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "SupplierID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "WarehouseID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PoNumber",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OrderDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ExpectedDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PoStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "SupplierID",
+     "parent": "Suppliers",
+     "key": "SupplierID"
+    },
+    {
+     "column": "WarehouseID",
+     "parent": "Warehouses",
+     "key": "WarehouseID"
+    }
+   ],
+   "unique": [
+    "PoNumber"
+   ],
+   "checks": [
+    "PoStatus IN ('Confirmed','Shipped','Received')",
+    "ExpectedDate >= OrderDate"
+   ],
+   "purpose": "Purchase orders to outside suppliers (never the company plant, supplier 50). expected_date = order_date + supplier lead_time_days. Received POs match a Closed supplier receipt.",
+   "extension": true,
+   "row_count": 75
+  },
+  {
+   "name": "PurchaseOrderLines",
+   "key": "PoLineID",
+   "columns": [
+    {
+     "name": "PoLineID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PurchaseOrderID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "OrderedUnits",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "UnitCost",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ReceivedUnits",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ReceiptMovementID",
+     "type": "int",
+     "rule": "NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "PurchaseOrderID",
+     "parent": "PurchaseOrders",
+     "key": "PurchaseOrderID"
+    },
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    },
+    {
+     "column": "ReceiptMovementID",
+     "parent": "StockMovements",
+     "key": "MovementID"
+    }
+   ],
+   "unique": [
+    "PurchaseOrderID, ProductID"
+   ],
+   "checks": [
+    "OrderedUnits > 0",
+    "ReceivedUnits >= 0",
+    "ReceivedUnits <= OrderedUnits",
+    "UnitCost > 0"
+   ],
+   "purpose": "PO lines. receipt_movement_id links a line to the stock movement that received it; December 2024 POs are still open and have no receipt.",
+   "extension": true,
+   "row_count": 106
+  },
+  {
+   "name": "QualityInspections",
+   "key": "InspectionID",
+   "columns": [
+    {
+     "name": "InspectionID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "PurchaseOrderID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "InspectionDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "SampleSize",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "DefectsFound",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "InspectionResult",
+     "type": "varchar(20)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "InspectorEmployeeID",
+     "type": "int",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "PurchaseOrderID",
+     "parent": "PurchaseOrders",
+     "key": "PurchaseOrderID"
+    },
+    {
+     "column": "InspectorEmployeeID",
+     "parent": "Employees",
+     "key": "EmployeeID"
+    }
+   ],
+   "unique": [
+    "PurchaseOrderID"
+   ],
+   "checks": [
+    "SampleSize > 0",
+    "DefectsFound >= 0",
+    "DefectsFound <= SampleSize",
+    "InspectionResult IN ('Accepted','AcceptedWithDefects')"
+   ],
+   "purpose": "Goods-in inspection of each received PO by staff at the receiving warehouse.",
+   "extension": true,
+   "row_count": 50
+  },
+  {
+   "name": "SupplierProducts",
+   "key": "SupplierProductID",
+   "columns": [
+    {
+     "name": "SupplierProductID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "SupplierID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "SupplierSku",
+     "type": "varchar(12)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ContractUnitCost",
+     "type": "decimal(12,2)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "MinOrderUnits",
+     "type": "int",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "SupplierID",
+     "parent": "Suppliers",
+     "key": "SupplierID"
+    },
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    }
+   ],
+   "unique": [
+    "SupplierID, ProductID",
+    "SupplierSku"
+   ],
+   "checks": [
+    "ContractUnitCost > 0",
+    "MinOrderUnits > 0"
+   ],
+   "purpose": "Approved supplier catalogue: which outside supplier sells which Bought product, and at what contract cost.",
+   "extension": true,
+   "row_count": 103
+  },
+  {
+   "name": "Stores",
+   "key": "StoreID",
+   "columns": [
+    {
+     "name": "StoreID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "StoreName",
+     "type": "nvarchar(80)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "StoreCode",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "City",
+     "type": "nvarchar(50)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "Region",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [],
+   "unique": [
+    "StoreCode"
+   ],
+   "checks": [],
+   "purpose": "Maple & Main stores supplied by the warehouses.",
+   "extension": true,
+   "row_count": 50
+  },
+  {
+   "name": "DispatchDestinations",
+   "key": "MovementID",
+   "columns": [
+    {
+     "name": "MovementID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "StoreID",
+     "type": "int",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "MovementID",
+     "parent": "StockMovements",
+     "key": "MovementID"
+    },
+    {
+     "column": "StoreID",
+     "parent": "Stores",
+     "key": "StoreID"
+    }
+   ],
+   "unique": [],
+   "checks": [],
+   "purpose": "Destination store of every dispatch movement (category B), always in the warehouse region.",
+   "extension": true,
+   "row_count": 100
+  },
+  {
+   "name": "CycleCounts",
+   "key": "CycleCountID",
+   "columns": [
+    {
+     "name": "CycleCountID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "WarehouseID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ProductID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CountDate",
+     "type": "date",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "SystemQuantity",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CountedQuantity",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "CountedByEmployeeID",
+     "type": "int",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "WarehouseID",
+     "parent": "Warehouses",
+     "key": "WarehouseID"
+    },
+    {
+     "column": "ProductID",
+     "parent": "Products",
+     "key": "ProductID"
+    },
+    {
+     "column": "CountedByEmployeeID",
+     "parent": "Employees",
+     "key": "EmployeeID"
+    }
+   ],
+   "unique": [
+    "WarehouseID, ProductID"
+   ],
+   "checks": [
+    "SystemQuantity >= 0",
+    "CountedQuantity >= 0"
+   ],
+   "purpose": "January 2025 physical counts. system_quantity = stock_balances.quantity_on_hand; variance = counted_quantity − system_quantity.",
+   "extension": true,
+   "row_count": 60
+  },
+  {
+   "name": "StockMovementStatusHistory",
+   "key": "StatusHistoryID",
+   "columns": [
+    {
+     "name": "StatusHistoryID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "MovementID",
+     "type": "int",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "FromStatus",
+     "type": "varchar(10)",
+     "rule": "NULL"
+    },
+    {
+     "name": "ToStatus",
+     "type": "varchar(10)",
+     "rule": "NOT NULL"
+    },
+    {
+     "name": "ChangedAt",
+     "type": "datetime2(3)",
+     "rule": "NOT NULL"
+    }
+   ],
+   "fks": [
+    {
+     "column": "MovementID",
+     "parent": "StockMovements",
+     "key": "MovementID"
+    }
+   ],
+   "unique": [
+    "MovementID, ToStatus"
+   ],
+   "checks": [
+    "ToStatus IN ('Pending','Open','Closed')",
+    "FromStatus IS NULL OR FromStatus IN ('Pending','Open')"
+   ],
+   "purpose": "Workflow history of stock movements: Pending → Open → Closed. The latest row per stock movement matches its current status. Only Closed movements affect balances.",
+   "extension": true,
+   "row_count": 672
+  }
+ ]
+}

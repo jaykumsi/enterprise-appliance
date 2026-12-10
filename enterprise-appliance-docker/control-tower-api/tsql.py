@@ -53,6 +53,12 @@ class Table:
         """Tables this one references, excluding itself."""
         return [fk.ref_table for fk in self.foreign_keys if fk.ref_table != self.name]
 
+    def valid(self, row):
+        """True when row passes every CHECK constraint (a NULL result passes, as in SQL)."""
+        if not hasattr(self, "_check_fns"):
+            self._check_fns = [compile_check(expr) for _, expr in self.checks]
+        return all(f(row) is not False for f in self._check_fns)
+
     def allowed_values(self, col):
         """Values from a CHECK (Col IN ('a','b')) constraint, or None."""
         for _, expr in self.checks:
@@ -106,6 +112,160 @@ def parse_schema(sql: str) -> list:
     if not tables:
         raise ValueError("No CREATE TABLE statements found")
     return tables
+
+
+# ---------- CHECK expressions ----------
+
+_TOKEN = re.compile(r"\s*(?:(?P<num>-?\d+(?:\.\d+)?)|(?P<str>N?'(?:[^']|'')*')|(?P<op><>|<=|>=|=|<|>|\(|\)|,)"
+                    r"|(?P<word>\[?[A-Za-z_][A-Za-z0-9_]*\]?))")
+
+
+def _tokens(expr):
+    out, i = [], 0
+    while i < len(expr):
+        if expr[i:].strip() == "":
+            break
+        m = _TOKEN.match(expr, i)
+        if not m:
+            raise ValueError(f"Unsupported CHECK syntax: {expr}")
+        i = m.end()
+        if m.group("num"):
+            out.append(("val", Decimal(m.group("num"))))
+        elif m.group("str"):
+            out.append(("val", m.group("str").lstrip("N")[1:-1].replace("''", "'")))
+        elif m.group("op"):
+            out.append(("op", m.group("op")))
+        else:
+            w = m.group("word").strip("[]")
+            out.append(("kw", w.upper()) if w.upper() in ("AND", "OR", "NOT", "IS", "NULL", "IN", "BETWEEN",
+                                                         "LEN", "LTRIM", "RTRIM") else ("col", w))
+    return out
+
+
+def _num(v):
+    if isinstance(v, bool):
+        return int(v)
+    if isinstance(v, (int, float)):
+        return Decimal(str(v))
+    return v
+
+
+def compile_check(expr):
+    """A function row -> True, False or None (unknown) for the T-SQL CHECK subset the company scripts use:
+    AND, OR, NOT, comparisons, BETWEEN, IN, IS [NOT] NULL and LEN(LTRIM(RTRIM(col)))."""
+    toks = _tokens(expr)
+    pos = [0]
+
+    def peek(k=0):
+        return toks[pos[0] + k] if pos[0] + k < len(toks) else (None, None)
+
+    def take(kind=None, value=None):
+        tok = peek()
+        if (kind and tok[0] != kind) or (value and tok[1] != value):
+            raise ValueError(f"Unsupported CHECK syntax: {expr}")
+        pos[0] += 1
+        return tok
+
+    def operand():
+        kind, v = peek()
+        if kind == "val":
+            take()
+            return lambda r, v=v: v
+        if kind == "col":
+            take()
+            return lambda r, c=v: _num(r.get(c))
+        if kind == "kw" and v in ("LEN", "LTRIM", "RTRIM"):
+            take()
+            take("op", "(")
+            inner = operand()
+            take("op", ")")
+            if v == "LEN":
+                return lambda r: None if inner(r) is None else Decimal(len(str(inner(r)).rstrip()))
+            strip = str.lstrip if v == "LTRIM" else str.rstrip
+            return lambda r: None if inner(r) is None else strip(str(inner(r)))
+        if kind == "op" and v == "(":
+            take()
+            f = disjunction()
+            take("op", ")")
+            return f
+        raise ValueError(f"Unsupported CHECK syntax: {expr}")
+
+    def compare(a, op, b):
+        if a is None or b is None:
+            return None
+        return {"=": a == b, "<>": a != b, "<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b}[op]
+
+    def predicate():
+        kind, v = peek()
+        if kind == "kw" and v == "NOT":
+            take()
+            f = predicate()
+            return lambda r: None if f(r) is None else not f(r)
+        if kind == "op" and v == "(":   # a parenthesised condition (operands never start with one here)
+            take()
+            f = disjunction()
+            take("op", ")")
+            return f
+        left = operand()
+        kind, v = peek()
+        if kind == "kw" and v == "IS":
+            take()
+            neg = peek() == ("kw", "NOT")
+            if neg:
+                take()
+            take("kw", "NULL")
+            return lambda r: (left(r) is not None) if neg else (left(r) is None)
+        if kind == "kw" and v == "BETWEEN":
+            take()
+            lo = operand()
+            take("kw", "AND")
+            hi = operand()
+
+            def between(r):
+                a, b = compare(left(r), ">=", lo(r)), compare(left(r), "<=", hi(r))
+                return None if a is None or b is None else a and b
+            return between
+        if kind == "kw" and v == "IN":
+            take()
+            take("op", "(")
+            vals = [operand()]
+            while peek() == ("op", ","):
+                take()
+                vals.append(operand())
+            take("op", ")")
+            return lambda r: None if left(r) is None else any(left(r) == f(r) for f in vals)
+        if kind == "op" and v in ("=", "<>", "<", ">", "<=", ">="):
+            take()
+            right = operand()
+            return lambda r, op=v: compare(left(r), op, right(r))
+        raise ValueError(f"Unsupported CHECK syntax: {expr}")
+
+    def conjunction():
+        parts = [predicate()]
+        while peek() == ("kw", "AND"):
+            take()
+            parts.append(predicate())
+
+        def f(r):
+            vals = [p(r) for p in parts]
+            return False if False in vals else (None if None in vals else True)
+        return f
+
+    def disjunction():
+        parts = [conjunction()]
+        while peek() == ("kw", "OR"):
+            take()
+            parts.append(conjunction())
+
+        def f(r):
+            vals = [p(r) for p in parts]
+            return True if True in vals else (None if None in vals else False)
+        return f
+
+    fn = disjunction()
+    if pos[0] != len(toks):
+        raise ValueError(f"Unsupported CHECK syntax: {expr}")
+    return fn
 
 
 # ---------- data ----------

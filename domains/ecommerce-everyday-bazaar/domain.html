@@ -73,7 +73,7 @@
   </section>
   <script type="text/markdown" id="dg-md"># Everyday Bazaar: domain, architecture and data flow
 
-[Everyday Bazaar home](index.html) · [Table definitions](sql/questions/DOMAIN_GUIDE.md) · [AWS Control Tower](control-tower.html)
+[Everyday Bazaar home](index.html) · [Table definitions](sql/questions/DOMAIN_GUIDE.md) · [Full data dictionary](lakehouse/README.md) · [Lakehouse project](lakehouse/PROJECT.md) · [AWS Control Tower](control-tower.html)
 
 This guide is the story behind the Everyday Bazaar data. Read it once from top to bottom, then do the hands-on checklist at the end. After that you should be able to answer the interview request *"Walk me through a project you worked on"* with confidence: the business, the data model, the architecture, how data moves from source to target, and how the reports are produced.
 
@@ -145,18 +145,36 @@ Interviewers in this industry use these words. Our tables use some of them direc
 
 ## 3. The data model
 
-The source is a normalised **OLTP** (transaction processing) database: 6 tables in the `ecommerce` schema of SQL Server.
+The source is a normalised **OLTP** (transaction processing) database: 17 tables in the `ecommerce` schema of SQL Server, 263,700 rows in the sample data. This is the whole source system, the way a real e-commerce company has it. The SQL course questions use 6 of these tables (marked ★ below: `Customers`, `Sellers`, `Products`, `Orders`, `OrderItems`, `Payments`); the other 11 are the systems around them (people, reference data, details, history). Every target (S3, RDS, DynamoDB, DocumentDB, the streams) gets all 17.
+
+The scripts: [`sql/full/schema_solution.sql`](sql/full/schema_solution.sql) creates every table and [`sql/full/data_setup.sql`](sql/full/data_setup.sql) loads the rows, in SQL Server. The same data as CSV, JSON and Parquet, with a column dictionary and a Databricks project, is in the [lakehouse folder](lakehouse/README.md).
 
 ```text
-Customers   1 ──< many  Orders      via CustomerID
-Orders      1 ──< many  Orders      via ParentOrderID   (self-reference: links to an earlier row)
-Sellers     1 ──< many  Orders      via SellerID
-Orders      1 ──< many  OrderItems  via OrderID
-Products    1 ──< many  OrderItems  via ProductID
-Orders      1 ──< many  Payments    via OrderID
+Customers           1 ──< many  Orders              via CustomerID
+Orders              1 ──< many  Orders              via ParentOrderID   (self-reference: links to an earlier row)
+Sellers             1 ──< many  Orders              via SellerID
+Orders              1 ──< many  OrderItems          via OrderID
+Products            1 ──< many  OrderItems          via ProductID
+Orders              1 ──< many  Payments            via OrderID
+Categories          1 ──< many  Categories          via ParentCategoryID   (self-reference: links to an earlier row)
+Products            1 ──── 1    ProductListings     via ProductID
+Categories          1 ──< many  ProductListings     via CategoryID
+Sellers             1 ──< many  SellerProducts      via SellerID
+Products            1 ──< many  SellerProducts      via ProductID
+Customers           1 ──< many  CustomerAddresses   via CustomerID
+Orders              1 ──< many  Shipments           via OrderID
+CustomerAddresses   1 ──< many  Shipments           via AddressID
+OrderItems          1 ──< many  Returns             via OrderItemID
+OrderItems          1 ──< many  ProductReviews      via OrderItemID
+Products            1 ──< many  ProductReviews      via ProductID
+Customers           1 ──< many  ProductReviews      via CustomerID
+Orders              1 ──< many  OrderCoupons        via OrderID
+Coupons             1 ──< many  OrderCoupons        via CouponID
+Sellers             1 ──< many  SellerPayouts       via SellerID
+Orders              1 ──< many  OrderStatusHistory  via OrderID
 ```
 
-Read each line as "one parent row has many child rows". Every foreign key uses NO ACTION: a parent can't be deleted while children point to it.
+Read each line as "one parent row has many child rows" (`1 ──── 1`: exactly one, a detail table that shares the parent's key). Every foreign key uses NO ACTION: a parent can't be deleted while children point to it.
 
 ### The tables and their grain
 
@@ -164,16 +182,27 @@ Read each line as "one parent row has many child rows". Every foreign key uses N
 
 | Table | Kind | Grain (one row is…) | Keys | Rules (CHECK) |
 |---|---|---|---|---|
-| `Customers` | Master | one customer | PK `CustomerID`; unique `CustomerCode` | — |
-| `Sellers` | Master | one seller | PK `SellerID`; unique `SellerCode` | — |
-| `Products` | Master | one listed product | PK `ProductID`; unique `SKU` | `UnitPrice > 0` |
-| `Orders` | Transaction | one order by one customer from one seller | PK `OrderID`; unique `OrderReference` | `SalesChannel IN ('A','B','C')`<br>`OrderStatus IN ('Open','Closed','Pending')`<br>`OrderTotal >= 0`<br>`ItemCount > 0`<br>`ParentOrderID IS NULL OR ParentOrderID <> OrderID` |
-| `OrderItems` | Transaction | one product on one order | PK `OrderItemID`; unique `OrderID, ProductID` | `Quantity > 0`<br>`UnitPrice >= 0` |
-| `Payments` | Transaction | one payment towards one order | PK `PaymentID` | `PaymentMethod IN ('Card','Wallet','GiftCard','COD')`<br>`PaidAmount > 0` |
+| `Customers` ★ | Master | one customer | PK `CustomerID`; unique `CustomerCode` | — |
+| `Sellers` ★ | Master | one seller | PK `SellerID`; unique `SellerCode` | — |
+| `Products` ★ | Master | one listed product | PK `ProductID`; unique `SKU` | `UnitPrice > 0` |
+| `Orders` ★ | Transaction | one order by one customer from one seller | PK `OrderID`; unique `OrderReference` | `SalesChannel IN ('A','B','C')`<br>`OrderStatus IN ('Open','Closed','Pending')`<br>`OrderTotal >= 0`<br>`ItemCount > 0`<br>`ParentOrderID IS NULL OR ParentOrderID <> OrderID` |
+| `OrderItems` ★ | Transaction | one product on one order | PK `OrderItemID`; unique `OrderID, ProductID` | `Quantity > 0`<br>`UnitPrice >= 0` |
+| `Payments` ★ | Transaction | one payment towards one order | PK `PaymentID` | `PaymentMethod IN ('Card','Wallet','GiftCard','COD')`<br>`PaidAmount > 0` |
+| `Categories` | Master | Category tree: eight departments (parent NULL), each with ten product categories. | PK `CategoryID`; unique `CategoryName` | — |
+| `ProductListings` | Master | Catalogue details (1:1 with products): category, brand, color and listing date. | PK `ProductID` | — |
+| `SellerProducts` | Master | Which seller lists which product. Every order line's product is listed by the order's seller, and sellers only list products from their own department. | PK `SellerProductID`; unique `SellerID, ProductID`, `SellerSku` | `StockUnits >= 0` |
+| `CustomerAddresses` | Master | Postal addresses. Each customer has exactly one primary address (Shipping); about 30% also have a Billing address. | PK `AddressID`; unique `CustomerID, AddressType` | — |
+| `Shipments` | Transaction | Order shipments to the customer's Shipping address. Closed orders are delivered; about half of Open orders have shipped; Pending orders have not. | PK `ShipmentID`; unique `OrderID` | `DeliveryMethod IN ('Standard','Express','Locker')`<br>`ShipmentStatus IN ('Delivered','InTransit')`<br>`DeliveredAt IS NULL OR DeliveredAt > ShippedAt` |
+| `Returns` | Transaction | Return requests on delivered order lines. Refunded: refund_amount = return_quantity × line unit_price. | PK `ReturnID`; unique `OrderItemID` | `ReturnQuantity > 0`<br>`ReturnStatus IN ('Refunded','Rejected','Requested')`<br>`(ReturnStatus = 'Refunded' AND RefundAmount IS NOT NULL) OR (ReturnStatus <> 'Refunded' AND RefundAmount IS NULL)` |
+| `ProductReviews` | Transaction | Verified-purchase reviews; product and customer always match the reviewed line. | PK `ReviewID`; unique `OrderItemID` | `Rating BETWEEN 1 AND 5` |
+| `Coupons` | Master | Coupon campaigns. WELCOME10 applies only to a customer's first order. | PK `CouponID`; unique `CouponCode` | `DiscountPercent BETWEEN 0 AND 100`<br>`EndDate >= StartDate` |
+| `OrderCoupons` | Transaction | Coupon redeemed on an order (at most one). order_total is already after the discount, so pre-discount value = order_total + discount_amount. | PK `OrderCouponID`; unique `OrderID` | `DiscountAmount >= 0` |
+| `SellerPayouts` | Transaction | Monthly marketplace settlements. gross_sales = sum of the seller's Closed order_total by order month; commission = gross × department rate; net_payout = gross_sales − commission_amount. | PK `PayoutID`; unique `SellerID, PayoutMonth` | `GrossSales >= 0`<br>`CommissionAmount >= 0` |
+| `OrderStatusHistory` | Transaction | Workflow history of orders: Pending → Open → Closed. The latest row per order matches its current status. Closed is the delivery time. | PK `StatusHistoryID`; unique `OrderID, ToStatus` | `ToStatus IN ('Pending','Open','Closed')`<br>`FromStatus IS NULL OR FromStatus IN ('Pending','Open')` |
 
-- **Master tables** (`Customers`, `Sellers`, `Products`) have no dates and change slowly. In a warehouse they become **dimensions**.
-- **Transaction tables** (`Orders`, `OrderItems`, `Payments`) have dates and grow every day. In a warehouse they become **facts**. `Orders` is the main business event.
-- **Load order** is parents first: `Customers` → `Sellers` → `Products` → `Orders` → `OrderItems` → `Payments`. Deletes go the other way, children first. You will see this rule again in every flow below.
+- **Master tables** (`Customers`, `Sellers`, `Products`, `Categories`, `ProductListings`, `SellerProducts`, `CustomerAddresses`, `Coupons`) change slowly. Most have no dates; the ones that do are reference data whose dates describe the thing itself (a hire date, an opening date, a validity window) or one-to-one detail tables of a master row (`1 ──── 1` above). In a warehouse they become **dimensions**.
+- **Transaction tables** (`Orders`, `OrderItems`, `Payments`, `Shipments`, `Returns`, `ProductReviews`, `OrderCoupons`, `SellerPayouts`, `OrderStatusHistory`) have dates and grow every day. In a warehouse they become **facts**. `Orders` is the main business event.
+- **Load order** is parents first: `Customers` → `Sellers` → `Products` → `Orders` → `OrderItems` → `Payments` → `Categories` → `ProductListings` → `SellerProducts` → `CustomerAddresses` → `Shipments` → `Returns` → `ProductReviews` → `Coupons` → `OrderCoupons` → `SellerPayouts` → `OrderStatusHistory`. Deletes go the other way, children first. You will see this rule again in every flow below.
 - **Codes in the practice data:** `SalesChannel` A = mobile app, B = website, C = voice assistant. Closed = delivered and paid; Open = in progress (cash-on-delivery orders are unpaid until delivery); Pending = awaiting payment. `OrderTotal` equals the sum of its items.
 - **Two children of `Orders`:** items and payments. Joining both to the order in one query multiplies every amount (3 lines × 2 payments = 6 rows per order). Aggregate each child separately, then join. This is the most common money bug in e-commerce reporting.
 - **Price charged vs list price:** `OrderItems.UnitPrice` is what the customer paid after discounts; `Products.UnitPrice` is today's listing price.
@@ -194,7 +223,7 @@ The source scripts are SQL Server. The AWS platform runs Postgres, so AWS Contro
 | `RecordedAt datetimeoffset(3)` | `recorded_at timestamptz(3)` |
 | `OrderStatus ... DEFAULT ('Open')` | `order_status ... DEFAULT 'Open'` |
 
-Download the generated script from the RDS card (**Download DDL script**) and compare it with `sql/schema_solution.sql`.
+Download the generated script from the RDS card (**Download DDL script**) and compare it with `sql/full/schema_solution.sql`.
 
 ---
 
@@ -209,7 +238,7 @@ Download the generated script from the RDS card (**Download DDL script**) and co
                        ┌─ Batch ───────────────────┐
  Source database       │ initial load + daily      │      ┌─ S3 data lake ───────────────────┐
  (OLTP, SQL Server),   │ delta batches as files    ├────► │ landing → raw → curated →        │ ───► Athena / Spark /
- 6 tables in schema    │ CSV · Parquet · JSON ·    │      │ analytics                        │      DuckDB SQL,
+ 17 tables in schema   │ CSV · Parquet · JSON ·    │      │ analytics                        │      DuckDB SQL,
   ecommerce            │ XML · zipped CSV          │      └──────┬───────────────────────────┘      dashboards
         │              └───────────────────────────┘             │ COPY (load from S3)
         │                                                        ▼
@@ -257,7 +286,7 @@ Each target is chosen for its **access pattern**:
 
 | Question | Best target |
 |---|---|
-| "Totals by month and region, joined across 6 tables" | RDS Postgres (SQL, joins) or the S3 analytics zone (Athena) |
+| "Totals by month and region, joined across 17 tables" | RDS Postgres (SQL, joins) or the S3 analytics zone (Athena) |
 | "Show order 1042 to the app in 5 ms" | DynamoDB (key lookup) |
 | "Store the whole order with its child rows nested inside, as one JSON document" | DocumentDB |
 
@@ -277,10 +306,21 @@ There are six flows. Learn them in this order.
                        ├── orders/part-00000.csv   (… part-00099 for Large)
                        ├── order_items/part-00000.csv
                        ├── payments/part-00000.csv
+                       ├── categories/part-00000.csv
+                       ├── product_listings/part-00000.csv
+                       ├── seller_products/part-00000.csv
+                       ├── customer_addresses/part-00000.csv
+                       ├── shipments/part-00000.csv
+                       ├── returns/part-00000.csv
+                       ├── product_reviews/part-00000.csv
+                       ├── coupons/part-00000.csv
+                       ├── order_coupons/part-00000.csv
+                       ├── seller_payouts/part-00000.csv
+                       ├── order_status_history/part-00000.csv
                        └── _manifest.json   ← every file: table, row count, size
                                         │
                                         ▼  COPY, parent tables first
-                  RDS ecommerce_everyday_bazaar: customers → sellers → products → orders → order_items → payments
+                  RDS ecommerce_everyday_bazaar: customers → sellers → products → orders → order_items → payments → categories → product_listings → seller_products → customer_addresses → shipments → returns → product_reviews → coupons → order_coupons → seller_payouts → order_status_history
 ```
 
 1. **Extract:** every row of every table is written to the landing zone as part files, in the format you choose (CSV, Parquet, JSON Lines, XML or zipped CSV). Path: `<format>/<size>/initial/<table>/part-NNNNN.<ext>`.
@@ -345,7 +385,7 @@ Where each event goes, and how order is kept **per row**:
 
 | Destination | Name | Ordering key | Notes |
 |---|---|---|---|
-| Kafka (MSK) | topic `ecommerce-everyday-bazaar.ecommerce.payments` (one per table) | message key = primary key `{"payment_id":120544}` → same partition | Master tables (`customers`, `sellers`, `products`) are **compacted** topics (latest value per key); a delete is followed by a **tombstone** (null value). Transaction topics keep 7 days. |
+| Kafka (MSK) | topic `ecommerce-everyday-bazaar.ecommerce.payments` (one per table) | message key = primary key `{"payment_id":120544}` → same partition | Master tables (`customers`, `sellers`, `products`, `categories`, `product_listings`, `seller_products`, `customer_addresses`, `coupons`) are **compacted** topics (latest value per key); a delete is followed by a **tombstone** (null value). Transaction topics keep 7 days. |
 | SQS FIFO | `ecommerce-everyday-bazaar-changes.fifo` | `MessageGroupId = payments:120544` | Each message processed by one worker, then deleted. 3 failures → dead-letter queue. |
 | SQS Standard | `ecommerce-everyday-bazaar-changes` | none (best effort) | At-least-once, may arrive out of order: sort by `seq`. |
 | Kinesis | `ecommerce-everyday-bazaar-changes` (one stream, 2 shards) | partition key `payments:120544` → same shard | Plain log, no compaction. Consumers keep checkpoints (KCL: in DynamoDB). |
@@ -537,7 +577,7 @@ These are the points that separate a junior answer from a senior one.
 ### The 2-minute deep dive (whiteboard order)
 
 1. **Business:** what Everyday Bazaar does; the flow of the business; who reads the reports.
-2. **Model:** draw the 6 tables; say the grain of `Orders`; masters vs transactions.
+2. **Model:** draw the 17 tables; say the grain of `Orders`; masters vs transactions.
 3. **Batch flow:** source → S3 landing (initial + deltas, manifest) → RDS (COPY, parent-first, one transaction per batch).
 4. **Streaming flow:** CDC events → Kafka / SQS / Kinesis → archive to S3 (`date=`/`hour=`).
 5. **Lake zones:** landing → raw → curated (dedupe, apply deltas) → analytics (star schema).
@@ -562,7 +602,7 @@ One row per one order by one customer from one seller. OrderItems is a separate 
 Each delta file carries `change_type`, `change_ts` and `batch_id`. We apply a batch in one transaction: inserts parent-first, updates by primary key keeping the last one, deletes child-first. Batches are applied in order and recorded, so re-running is safe.
 
 **Q: Why load parents first and delete children first?**
-Because of foreign keys. `OrderItems`, `Payments` needs its `Orders` row to exist, and `Orders` needs its master rows. Deleting in the other direction would leave orphans or be rejected.
+Because of foreign keys. `OrderItems`, `Payments`, `Shipments`, `OrderCoupons`, `OrderStatusHistory` needs its `Orders` row to exist, and `Orders` needs its master rows. Deleting in the other direction would leave orphans or be rejected.
 
 **Q: What is CDC and why use it instead of daily files?**
 Change data capture publishes each insert, update and delete as an event, usually by reading the database log, so other systems get changes in seconds without querying the source. Files are still useful for history and reprocessing.
@@ -601,7 +641,7 @@ Add a schema registry (Avro/Protobuf) so producers can't break consumers; data-q
 
 | Fact | Value |
 |---|---|
-| Source tables | 6 (3 master, 3 transaction) |
+| Source tables | 17 (8 master, 9 transaction) |
 | Main event table | `Orders` (key `OrderID`) |
 | Load sizes (S3 / DocumentDB) | Small ≈ 200, Medium ≈ 100,000, Large ≈ 1,000,000 records |
 | Delta mix | ~70% inserts, ~20% updates, ~10% deletes |
@@ -616,7 +656,7 @@ Add a schema registry (Avro/Protobuf) so producers can't break consumers; data-q
 
 Do these once on the **AWS Control Tower** tab (Docker setup: [`enterprise-appliance-docker/README.md`](https://github.com/jaykumsi/enterprise-appliance/blob/main/enterprise-appliance-docker/README.md)). Then you can say *"I did this"* and describe what you saw.
 
-- [ ] **RDS:** Create data model; download the DDL and compare it with `sql/schema_solution.sql`.
+- [ ] **RDS:** Create data model; download the DDL and compare it with `sql/full/schema_solution.sql`.
 - [ ] **S3:** Create the landing-zone bucket; create a Small initial load in CSV and Parquet; open `_manifest.json`.
 - [ ] **S3:** Generate two delta batches; open a `orders` delta file and find an INSERT, an UPDATE and a DELETE.
 - [ ] **RDS:** Load initial data from S3, then apply the delta batches; check the RDS **Report** tab.

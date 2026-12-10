@@ -6,6 +6,8 @@ See [domains/README.md](domains/README.md) for the layout.
 
 Every company also has a **Domain guide** tab (`domains/<company>/domain.html`): the business, the data model, the AWS architecture, how data moves from source to target (batch loads, deltas, CDC streaming, the data lake), how the reports work, and an interview kit with a pitch and model answers. The text is `domains/<company>/domain-and-architecture.md`, written by `domain_guides.py` from the company-specific content in `domain_guides_data.py`; edit those, not the generated files.
 
+Each company's data is a full source system, the way a real company has it: the SQL course's tables plus the 11 to 14 tables around them (people, reference data, details, history), 16 to 19 tables in all. The SQL scripts are in `domains/<company>/sql/full/`, the same data as CSV, JSON and Parquet with a Databricks project in `domains/<company>/lakehouse/`. AWS Control Tower loads every table. `domains/full_model/build_domains.py` generates them; see [domains/README.md](domains/README.md).
+
 For SQL, start with the [domain assignments and hard interview practice](domains/SQL/Excerises/DOMAIN_ASSIGNMENTS.md). Student assignments are in each company's `sql/questions` folder, with matching private instructor files in its `sql/solutions` folder.
 
 Every SQL domain has all 132 subtopics, with 15 Beginner, 15 Intermediate and 15 Advanced questions per subtopic: 5,940 levelled questions per domain. Practice and interview handouts use identical canonical IDs and prompts.
