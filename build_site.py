@@ -478,7 +478,10 @@ def company_pages(slug):
               if guide else ""}
           {item("assignments.html", "i-file", GRADS[0], "Assignments", "Interactive workbook: 16 topics + interview challenges")}
           {item(f"../../docs.html?f=domains/{folder}/sql/questions/README.md", "i-layers", GRADS[3], "Full question bank", "5,940 levelled questions in topic books")}{
-              chr(10) + "          " + item("python.html", "i-check", GRADS[5], "Python assignments", f"{sum(1 for t in py if t[0] < 58)} topics + capstones, {sum(sum(t[3].values()) for t in py):,} questions")
+              chr(10) + "          " + item("python.html", "i-check", GRADS[5], "Python assignments",
+                                                f"{sum(1 for t in py if t[0] < 58)} topics + capstones, {sum(sum(t[3].values()) for t in py):,} questions"
+                                                if any(t[0] < 58 for t in py) else
+                                                f"{sum(sum(t[3].values()) for t in py)} questions on all {len(tables)} tables, Beginner to Expert")
               if py else ""}
           {item("control-tower.html", "i-bars", GRADS[2], "Control Tower", "Operational overview (coming soon)")}
           {item(f"../../docs.html?f=domains/{folder}/sql/questions/DOMAIN_GUIDE.md", "i-db", GRADS[1], "Table definitions", "Columns, keys and sample rows")}
@@ -505,6 +508,12 @@ def company_pages(slug):
         docs = f'../../docs.html?f=domains/{folder}/python'
         total = sum(sum(t[3].values()) for t in py)
         n_topics = sum(1 for t in py if t[0] < 58)
+        pq = d / 'python' / 'questions'
+        full_mod = next(iter(sorted(pq.glob('*_full.py'))), None)          # the full source system module
+        base_mod = next((m for m in sorted(pq.glob('*.py')) if m != full_mod), None)   # course practice data, if any
+        data_files = [m for m in (base_mod, full_mod) if m] + sorted(pq.glob('*.json.gz'))
+        downloads = ''.join(f'<a class="btn outline" href="python/questions/{m.name}" download>Download {e(m.name)}</a>'
+                            for m in data_files)
         groups = []
         for n, (label, lo, hi, ico) in enumerate(PY_SECTIONS):
             rows = [t for t in py if lo <= t[0] <= hi]
@@ -516,29 +525,32 @@ def company_pages(slug):
                 f'<span>{py_count_text(counts)} &middot; '
                 f'<a href="{docs}/solutions/{stem}.md">Answers</a></span></div></li>' for num, title, stem, counts in rows)
             groups.append(f'''      <h2 class="h2">{i(ico)} {e(label)}</h2>
-      <p class="sub">{len(rows)} {"projects" if lo == 58 else "topics"}, {sum(sum(t[3].values()) for t in rows):,} questions.</p>
+      <p class="sub">{len(rows)} {"projects" if lo == 58 else "topic" if len(rows) == 1 else "topics"}, {sum(sum(t[3].values()) for t in rows):,} questions.</p>
       <ul class="list">
           {items}
       </ul>''')
-        page = head(f'{e(c["company"])} &middot; Python assignments', 'Python assignments',
-                    f'{n_topics} topics from the Tinitiate Python course, each with 15 Beginner, 15 Intermediate, 15 Advanced and 5 Expert '
-                    f'questions (job-ready challenges with acceptance checks), plus capstone projects'
-                    + (' and a topic on the full source system (all tables)' if any(t[0] >= 59 for t in py) else '') + ', '
-                    f'on {e(c["short"])} data. Solve them in order, then compare with the instructor answers.',
+        lede = (f'{n_topics} topics from the Tinitiate Python course, each with 15 Beginner, 15 Intermediate, 15 Advanced and 5 Expert '
+                f'questions (job-ready challenges with acceptance checks), plus capstone projects'
+                + (' and a topic on the full source system (all tables)' if any(t[0] >= 59 for t in py) else '') + ', '
+                f'on {e(c["short"])} data. Solve them in order, then compare with the instructor answers.' if n_topics else
+                f'{total} questions on the full {e(c["short"])} source system (all {len(tables)} tables): 15 Beginner, 15 Intermediate, '
+                f'15 Advanced and 5 Expert (job-ready challenges with acceptance checks), using only the standard library. '
+                f'Solve them in order, then compare with the instructor answers.')
+        page = head(f'{e(c["company"])} &middot; Python assignments', 'Python assignments', lede,
                     f'<div class="actions"><a class="btn" href="{docs}/questions/README.md">All questions{i("i-arrow")}</a>'
-                    f'<a class="btn outline" href="{docs}/questions/DATA_GUIDE.md">Practice data</a>'
-                    f'<a class="btn outline" href="python/questions/amerimed.py" download>Download amerimed.py</a>'
+                    + (f'<a class="btn outline" href="{docs}/questions/DATA_GUIDE.md">Practice data</a>'
+                       if (pq / 'DATA_GUIDE.md').is_file() else '')
                     + (f'<a class="btn outline" href="{docs}/questions/FULL_DATA_GUIDE.md">Full data</a>'
-                       f'<a class="btn outline" href="python/questions/amerimed_full.py" download>Download amerimed_full.py</a>'
-                       if (d / 'python' / 'questions' / 'amerimed_full.py').is_file() else '') +
+                       if (pq / 'FULL_DATA_GUIDE.md').is_file() else '')
+                    + downloads +
                     f'<a class="btn outline" href="{docs}/solutions/README.md">Instructor answers</a></div>') + f'''
   <section class="section gutter">
     <div class="wrap">
       <div class="stats" style="margin-top:0">
-        <div class="stat"><strong>{n_topics}</strong><span>topics + capstones</span></div>
+        <div class="stat"><strong>{n_topics or len(tables)}</strong><span>{"topics + capstones" if n_topics else "source tables"}</span></div>
         <div class="stat"><strong>{total:,}</strong><span>levelled questions</span></div>
         <div class="stat"><strong>15 / 15 / 15 / 5</strong><span>Beginner / Intermediate / Advanced / Expert</span></div>
-        <div class="stat"><strong>Python 3.11+</strong><span>with amerimed.py practice data</span></div>
+        <div class="stat"><strong>Python 3.11+</strong><span>with {e((base_mod or full_mod).name if (base_mod or full_mod) else "the")} practice data</span></div>
       </div>
     </div>
   </section>

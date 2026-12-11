@@ -78,11 +78,11 @@ For each `ClaimStatus` return the number of claims, the total `BilledAmount` and
 
 From `Vitals`, return the number of readings, the average systolic and diastolic blood pressure (one decimal) and the lowest and highest heart rate.
 
-### HEALTHCARE-FULL-B12: Status changes per status
+### HEALTHCARE-FULL-B12: Medication spend
 
-*Status history*
+*Prescriptions*
 
-`EncounterStatusHistory` records each step of an encounter's workflow. Count the rows per `ToStatus`, in workflow order (Pending, Open, Closed).
+Which medications cost the most? For each prescribed medication return `MedicationCode`, `MedicationName`, the number of prescriptions, the total `Quantity` and the cost `SUM(Quantity * UnitCost)`. Show the ten highest costs.
 
 ### HEALTHCARE-FULL-B13: Current coverages per payer
 
@@ -188,11 +188,11 @@ A coverage applies to an encounter when `StartDate <= EncounterDate` and (`EndDa
 
 For the patients with two addresses, show one row each: `PatientNumber`, the `Home` city and the `Mailing` city (conditional aggregation, not two joins).
 
-### HEALTHCARE-FULL-I15: Monthly appointment volume
+### HEALTHCARE-FULL-I15: Encounters without a prescription and drug cost
 
-*Appointments*
+*Prescriptions*
 
-For each month of 2024, count the appointments by outcome: `Month` (1-12), `Completed`, `NoShow`, `Cancelled` and `Total`.
+The business asks for encounters **without** a prescription. Per `EncounterType` return the encounters, those without any prescription, that share in percent (one decimal), and the medication cost of the prescriptions written (`Quantity * UnitCost`, two decimals).
 
 ## Advanced
 

@@ -27,6 +27,7 @@ Start with Beginner in each subtopic. Intermediate combines concepts. Advanced r
 
 ## Additional practice
 
+- [Full source system](FULL_SYSTEM.md): 50 questions on all 18 tables (suppliers, purchase orders, recipes, production, stock, cycle counts, status history), Beginner to Expert.
 - [Domain reporting assignments](REPORTING_ASSIGNMENTS.md):6 earlier integration tasks.
 - [Earlier advanced bridge exercises](ADVANCED_QUERIES.md):5 retained IDs;use the Advanced levelled questions for the new hard standard.
 - [Extra substring practice](SUBSTRING_PRACTICE.md):12 focused drills.

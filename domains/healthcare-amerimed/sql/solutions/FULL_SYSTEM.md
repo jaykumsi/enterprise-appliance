@@ -283,28 +283,33 @@ FROM healthcare.Vitals;
 
 **Teaching note:** AVG of an int column is an int in SQL Server: multiply by 1.0 first.
 
-### HEALTHCARE-FULL-B12: Status changes per status
+### HEALTHCARE-FULL-B12: Medication spend
 
-*Status history*
+*Prescriptions*
 
-`EncounterStatusHistory` records each step of an encounter's workflow. Count the rows per `ToStatus`, in workflow order (Pending, Open, Closed).
+Which medications cost the most? For each prescribed medication return `MedicationCode`, `MedicationName`, the number of prescriptions, the total `Quantity` and the cost `SUM(Quantity * UnitCost)`. Show the ten highest costs.
 
 **Reference answer**
 
 ```sql
-SELECT ToStatus, COUNT(*) AS Changes
-FROM healthcare.EncounterStatusHistory
-GROUP BY ToStatus
-ORDER BY CASE ToStatus WHEN 'Pending' THEN 1 WHEN 'Open' THEN 2 ELSE 3 END;
+SELECT m.MedicationCode, m.MedicationName, COUNT(*) AS Prescriptions, SUM(p.Quantity) AS TotalQuantity,
+       SUM(p.Quantity * m.UnitCost) AS Cost
+FROM healthcare.Prescriptions p
+JOIN healthcare.Medications m ON m.MedicationID = p.MedicationID
+GROUP BY m.MedicationCode, m.MedicationName
+ORDER BY Cost DESC, m.MedicationName
+OFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY;
 ```
 
-**Result on the full data:** 3 rows:
+**Result on the full data:** 10 rows; the first 5:
 
-| ToStatus | Changes |
-|---|---|
-| Pending | 240 |
-| Open | 228 |
-| Closed | 204 |
+| MedicationCode | MedicationName | Prescriptions | TotalQuantity | Cost |
+|---|---|---|---|---|
+| MED-00009 | Omeprazole 10mg tablet | 5 | 360 | 86.40 |
+| MED-00006 | Cetirizine 10mg tablet | 5 | 360 | 82.80 |
+| MED-00012 | Famotidine 20mg tablet | 5 | 300 | 78 |
+| MED-00008 | Loratadine 10mg tablet | 5 | 360 | 75.60 |
+| MED-00034 | Levothyroxine 50mcg tablet | 4 | 300 | 75 |
 
 ### HEALTHCARE-FULL-B13: Current coverages per payer
 
@@ -795,35 +800,37 @@ ORDER BY p.PatientNumber;
 | PT-0000015 | Tulsa | Detroit |
 | PT-0000019 | Madison | Sacramento |
 
-### HEALTHCARE-FULL-I15: Monthly appointment volume
+### HEALTHCARE-FULL-I15: Encounters without a prescription and drug cost
 
-*Appointments*
+*Prescriptions*
 
-For each month of 2024, count the appointments by outcome: `Month` (1-12), `Completed`, `NoShow`, `Cancelled` and `Total`.
+The business asks for encounters **without** a prescription. Per `EncounterType` return the encounters, those without any prescription, that share in percent (one decimal), and the medication cost of the prescriptions written (`Quantity * UnitCost`, two decimals).
 
 **Reference answer**
 
 ```sql
-SELECT MONTH(ScheduledAt) AS Month,
-       SUM(CASE WHEN AppointmentStatus = 'Completed' THEN 1 ELSE 0 END) AS Completed,
-       SUM(CASE WHEN AppointmentStatus = 'NoShow' THEN 1 ELSE 0 END) AS NoShow,
-       SUM(CASE WHEN AppointmentStatus = 'Cancelled' THEN 1 ELSE 0 END) AS Cancelled,
-       COUNT(*) AS Total
-FROM healthcare.Appointments
-WHERE YEAR(ScheduledAt) = 2024
-GROUP BY MONTH(ScheduledAt)
-ORDER BY Month;
+SELECT e.EncounterType, COUNT(*) AS Encounters,
+       SUM(CASE WHEN rx.EncounterID IS NULL THEN 1 ELSE 0 END) AS WithoutPrescription,
+       CAST(100.0 * SUM(CASE WHEN rx.EncounterID IS NULL THEN 1 ELSE 0 END) / COUNT(*) AS decimal(5,1)) AS WithoutPct,
+       CAST(SUM(ISNULL(rx.DrugCost, 0)) AS decimal(12,2)) AS DrugCost
+FROM healthcare.Encounters e
+LEFT JOIN (SELECT p.EncounterID, SUM(p.Quantity * m.UnitCost) AS DrugCost
+           FROM healthcare.Prescriptions p
+           JOIN healthcare.Medications m ON m.MedicationID = p.MedicationID
+           GROUP BY p.EncounterID) rx ON rx.EncounterID = e.EncounterID
+GROUP BY e.EncounterType
+ORDER BY e.EncounterType;
 ```
 
-**Result on the full data:** 12 rows; the first 5:
+**Result on the full data:** 3 rows:
 
-| Month | Completed | NoShow | Cancelled | Total |
+| EncounterType | Encounters | WithoutPrescription | WithoutPct | DrugCost |
 |---|---|---|---|---|
-| 1 | 21 | 2 | 6 | 29 |
-| 2 | 19 | 5 | 0 | 24 |
-| 3 | 20 | 2 | 1 | 23 |
-| 4 | 20 | 6 | 4 | 30 |
-| 5 | 20 | 1 | 3 | 24 |
+| A | 38 | 6 | 15.8 | 309.90 |
+| B | 181 | 66 | 36.5 | 1105.50 |
+| C | 21 | 4 | 19 | 185.10 |
+
+**Teaching note:** Aggregate prescriptions to one row per encounter before the LEFT JOIN, so an encounter is never counted twice. LEFT JOIN plus IS NULL finds the encounters with no prescription.
 
 ## Advanced
 

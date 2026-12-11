@@ -748,25 +748,37 @@ Output:
 ### FULL-I15 · Prescriptions
 
 The business asks for encounters **without** a prescription. Count them per encounter type label (A office visit,
-B follow-up, C telehealth) and as a share of that type's encounters (1 decimal).
+B follow-up, C telehealth) and as a share of that type's encounters (1 decimal). Then use MEDICATIONS: print the
+drug cost (`quantity * unit_cost`, 2 decimals) per type, and the number of catalog medications that were **never**
+prescribed.
 
 ```python
-from collections import Counter
-from amerimed_full import ENCOUNTERS, PRESCRIPTIONS
+from collections import Counter, defaultdict
+from amerimed_full import ENCOUNTERS, MEDICATIONS, PRESCRIPTIONS
 label = {"A": "Office visit", "B": "Follow-up", "C": "Telehealth"}
+unit_cost = {m["medication_id"]: m["unit_cost"] for m in MEDICATIONS}
+type_of = {e["encounter_id"]: e["encounter_type"] for e in ENCOUNTERS}
 with_rx = {p["encounter_id"] for p in PRESCRIPTIONS}
+cost = defaultdict(float)
+for p in PRESCRIPTIONS:
+    cost[type_of[p["encounter_id"]]] += p["quantity"] * unit_cost[p["medication_id"]]
 total = Counter(e["encounter_type"] for e in ENCOUNTERS)
 without = Counter(e["encounter_type"] for e in ENCOUNTERS if e["encounter_id"] not in with_rx)
 for code in sorted(total):
-    print(f"{label[code]:12} {without[code]:>3} of {total[code]:>3} {100 * without[code] / total[code]:5.1f}%")
+    print(f"{label[code]:12} {without[code]:>3} of {total[code]:>3} {100 * without[code] / total[code]:5.1f}%"
+          f"  drug cost {cost[code]:8.2f}")
+never = sorted(m["medication_name"] for m in MEDICATIONS
+               if m["medication_id"] not in {p["medication_id"] for p in PRESCRIPTIONS})
+print(len(never), "medications never prescribed, e.g.", never[:3])
 ```
 
 Output:
 
 ```text
-Office visit   6 of  38  15.8%
-Follow-up     66 of 181  36.5%
-Telehealth     4 of  21  19.0%
+Office visit   6 of  38  15.8%  drug cost   309.90
+Follow-up     66 of 181  36.5%  drug cost  1105.50
+Telehealth     4 of  21  19.0%  drug cost   185.10
+10 medications never prescribed, e.g. ['Atorvastatin 20mg tablet', 'Cetirizine 5mg tablet', 'Lisinopril 5mg tablet']
 ```
 
 ## Advanced

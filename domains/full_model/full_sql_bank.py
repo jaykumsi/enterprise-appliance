@@ -15,7 +15,7 @@ Every answer runs against the company's full data (sql/full/schema_solution.sql 
 the T-SQL names kept. translate() maps the few T-SQL functions the answers use to DuckDB, so write answers with:
 DATEDIFF(unit, a, b), DATEADD(unit, n, d), DATEFROMPARTS, EOMONTH, YEAR/MONTH/DAY, DATEPART(quarter|month|..., d),
 ISNULL, LEN, CAST, COALESCE, CASE, window functions and STRING_AGG(x, sep) WITHIN GROUP (ORDER BY ...).
-Avoid TOP, FORMAT, CONVERT styles and integer division (write 100.0 * a / b): those differ between the two engines.
+Avoid TOP, FORMAT, CONVERT styles, string + (use CONCAT) and integer division (write 100.0 * a / b): those differ between the two engines.
 
 Output: domains/<company>/sql/questions/FULL_SYSTEM.md (students) and sql/solutions/FULL_SYSTEM.md (instructors,
 with the real result of every answer).
@@ -103,6 +103,12 @@ def translate(sql):
         close = s.rstrip()[:m.start()].rstrip()
         j = len(close) - 1          # the ')' that ends STRING_AGG(...)
         s = close[:j] + f' ORDER BY {order})' + s[i:]
+    # a CTE that references itself is recursive: T-SQL infers it, DuckDB needs WITH RECURSIVE
+    for name in re.findall(r'\b(\w+)\s+AS\s*\(', s):
+        body = s[s.find(name):]
+        if re.search(rf'\b(FROM|JOIN)\s+{name}\b', body) and not re.match(r'\s*WITH\s+RECURSIVE', s, re.I):
+            s = re.sub(r'^(\s*)WITH\s', r'\1WITH RECURSIVE ', s, count=1, flags=re.I)
+            break
     return s
 
 
@@ -132,6 +138,9 @@ def database(folder):
         cols = ', '.join(f'"{c.name}" {_duck_type(c)}' for c in t.columns)
         con.execute(f'CREATE TABLE {t.schema}."{t.name}" ({cols})')
         frame = pd.DataFrame(data[t.name], columns=[c.name for c in t.columns]).astype(object)
+        for c in t.columns:  # decimals go in as text: DuckDB would guess DECIMAL(p,s) from the first values only
+            if c.type in ('decimal', 'numeric'):
+                frame[c.name] = frame[c.name].map(lambda v: None if v is None else str(v))
         con.register('_rows', frame)
         con.execute(f'INSERT INTO {t.schema}."{t.name}" SELECT '
                     + ', '.join(f'CAST("{c.name}" AS {_duck_type(c)})' for c in t.columns) + ' FROM _rows')
@@ -233,6 +242,10 @@ def build(slug):
     sql = DOMAINS / folder / 'sql'
     (sql / 'questions' / FILE).write_text('\n'.join(student), encoding='utf-8', newline='\n')
     (sql / 'solutions' / FILE).write_text('\n'.join(teacher), encoding='utf-8', newline='\n')
+    every_sql = ' '.join(s for x in items for s in x['stmts'])
+    unused = [t.name for t in tables if not re.search(rf'\b{schema}\.{t.name}\b', every_sql)]
+    if unused:   # every table of the source system must appear in at least one answer
+        failures.append(('TABLES', 'no question uses: ' + ', '.join(unused)))
     for qid, err in failures:
         print(f'\n--- FAIL {qid}\n{err}')
     print(f'{slug}: {sum(counts.values())} questions '

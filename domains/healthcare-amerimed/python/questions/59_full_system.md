@@ -164,7 +164,9 @@ Write the clinic directory (code, name, city, state, region; ordered by region t
 ### FULL-I15 · Prescriptions
 
 The business asks for encounters **without** a prescription. Count them per encounter type label (A office visit,
-B follow-up, C telehealth) and as a share of that type's encounters (1 decimal).
+B follow-up, C telehealth) and as a share of that type's encounters (1 decimal). Then use MEDICATIONS: print the
+drug cost (`quantity * unit_cost`, 2 decimals) per type, and the number of catalog medications that were **never**
+prescribed.
 
 ## Advanced
 

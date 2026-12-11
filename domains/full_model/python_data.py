@@ -7,6 +7,7 @@ with one list of dicts per table: TABLE names in UPPER_SNAKE_CASE, columns in sn
 Decimals become float, bit becomes bool, dates stay ISO strings ('2024-01-31'), timestamps become
 '2024-01-31T09:15:00' (datetime.fromisoformat reads them), NULL becomes None.
 """
+import gzip
 import json
 import re
 import sys
@@ -17,6 +18,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / 'enterprise-appliance-docker' / 'control-tower-api'))
 DOMAINS = HERE.parent
 import tsql  # noqa: E402
+
+
+PACK_ABOVE = 20_000   # more rows than this: data goes to <module>.json.gz with a small loader module
 
 
 def snake(name):
@@ -62,16 +66,31 @@ def write(folder, out_dir, module=None, company=None):
         lines.append(f'    {snake(t.name).upper()} ({len(data[t.name])}): ' + ', '.join(snake(c.name) for c in t.columns))
         if purpose.get(t.name):
             lines.append(f'        {purpose[t.name]}')
+    total = sum(len(data[t.name]) for t in tables)
+    packed = total > PACK_ABOVE
+    if packed:
+        lines[2:3] = [f'Copy this file AND {module}.json.gz next to your answer files and use:  from {module} import *',
+                      f'The {total:,} rows are stored compressed in {module}.json.gz; this module loads them on import.']
     lines += ['"""', '']
-    for t in tables:
-        name = snake(t.name).upper()
-        lines.append(f'# {t.name}: {len(data[t.name])} rows')
-        lines.append(f'{name} = [')
-        for row in data[t.name]:
-            items = ', '.join(f'"{snake(c.name)}": {literal(value(row[c.name], c.type))}' for c in t.columns)
-            lines.append(f'    {{{items}}},')
-        lines += [']', '']
     out = Path(out_dir) / f'{module}.py'
+    if packed:
+        rows = {snake(t.name).upper(): [{snake(c.name): value(r[c.name], c.type) for c in t.columns}
+                                        for r in data[t.name]] for t in tables}
+        payload = json.dumps(rows, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        (Path(out_dir) / f'{module}.json.gz').write_bytes(gzip.compress(payload, mtime=0))
+        lines += ['import gzip as _gzip', 'import json as _json', 'from pathlib import Path as _Path', '',
+                  f'_DATA = _json.loads(_gzip.decompress(_Path(__file__).with_name("{module}.json.gz").read_bytes()))', '']
+        lines += [f'{name} = _DATA["{name}"]' for name in rows]
+        lines += ['', 'del _DATA', '']
+    else:
+        for t in tables:
+            name = snake(t.name).upper()
+            lines.append(f'# {t.name}: {len(data[t.name])} rows')
+            lines.append(f'{name} = [')
+            for row in data[t.name]:
+                items = ', '.join(f'"{snake(c.name)}": {literal(value(row[c.name], c.type))}' for c in t.columns)
+                lines.append(f'    {{{items}}},')
+            lines += [']', '']
     out.write_text('\n'.join(lines), encoding='utf-8')
     return out, {snake(t.name).upper(): len(data[t.name]) for t in tables}
 

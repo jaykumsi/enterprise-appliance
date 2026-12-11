@@ -104,13 +104,17 @@ ORDER BY ClaimStatus''',
        MIN(HeartRate) AS MinHeartRate, MAX(HeartRate) AS MaxHeartRate
 FROM healthcare.Vitals''',
          note='AVG of an int column is an int in SQL Server: multiply by 1.0 first.'),
-    dict(level=B, sub='Status history', title='Status changes per status',
-         q='`EncounterStatusHistory` records each step of an encounter\'s workflow. Count the rows per `ToStatus`, '
-           'in workflow order (Pending, Open, Closed).',
-         sql='''SELECT ToStatus, COUNT(*) AS Changes
-FROM healthcare.EncounterStatusHistory
-GROUP BY ToStatus
-ORDER BY CASE ToStatus WHEN 'Pending' THEN 1 WHEN 'Open' THEN 2 ELSE 3 END'''),
+    dict(level=B, sub='Prescriptions', title='Medication spend',
+         q='Which medications cost the most? For each prescribed medication return `MedicationCode`, '
+           '`MedicationName`, the number of prescriptions, the total `Quantity` and the cost '
+           '`SUM(Quantity * UnitCost)`. Show the ten highest costs.',
+         sql='''SELECT m.MedicationCode, m.MedicationName, COUNT(*) AS Prescriptions, SUM(p.Quantity) AS TotalQuantity,
+       SUM(p.Quantity * m.UnitCost) AS Cost
+FROM healthcare.Prescriptions p
+JOIN healthcare.Medications m ON m.MedicationID = p.MedicationID
+GROUP BY m.MedicationCode, m.MedicationName
+ORDER BY Cost DESC, m.MedicationName
+OFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY'''),
     dict(level=B, sub='Coverage periods', title='Current coverages per payer',
          q='A coverage with no `EndDate` is still active. Count the active coverages per payer: `PayerName`, '
            '`PayerType`, `ActiveCoverages`, largest first.',
@@ -318,18 +322,24 @@ JOIN healthcare.PatientAddresses a ON a.PatientID = p.PatientID
 GROUP BY p.PatientNumber
 HAVING COUNT(*) = 2
 ORDER BY p.PatientNumber'''),
-    dict(level=I, sub='Appointments', title='Monthly appointment volume',
-         q='For each month of 2024, count the appointments by outcome: `Month` (1-12), `Completed`, `NoShow`, '
-           '`Cancelled` and `Total`.',
-         sql='''SELECT MONTH(ScheduledAt) AS Month,
-       SUM(CASE WHEN AppointmentStatus = 'Completed' THEN 1 ELSE 0 END) AS Completed,
-       SUM(CASE WHEN AppointmentStatus = 'NoShow' THEN 1 ELSE 0 END) AS NoShow,
-       SUM(CASE WHEN AppointmentStatus = 'Cancelled' THEN 1 ELSE 0 END) AS Cancelled,
-       COUNT(*) AS Total
-FROM healthcare.Appointments
-WHERE YEAR(ScheduledAt) = 2024
-GROUP BY MONTH(ScheduledAt)
-ORDER BY Month'''),
+    dict(level=I, sub='Prescriptions', title='Encounters without a prescription and drug cost',
+         q='The business asks for encounters **without** a prescription. Per `EncounterType` return the encounters, '
+           'those without any prescription, that share in percent (one decimal), and the medication cost of the '
+           'prescriptions written (`Quantity * UnitCost`, two decimals).',
+         sql='''SELECT e.EncounterType, COUNT(*) AS Encounters,
+       SUM(CASE WHEN rx.EncounterID IS NULL THEN 1 ELSE 0 END) AS WithoutPrescription,
+       CAST(100.0 * SUM(CASE WHEN rx.EncounterID IS NULL THEN 1 ELSE 0 END) / COUNT(*) AS decimal(5,1)) AS WithoutPct,
+       CAST(SUM(ISNULL(rx.DrugCost, 0)) AS decimal(12,2)) AS DrugCost
+FROM healthcare.Encounters e
+LEFT JOIN (SELECT p.EncounterID, SUM(p.Quantity * m.UnitCost) AS DrugCost
+           FROM healthcare.Prescriptions p
+           JOIN healthcare.Medications m ON m.MedicationID = p.MedicationID
+           GROUP BY p.EncounterID) rx ON rx.EncounterID = e.EncounterID
+GROUP BY e.EncounterType
+ORDER BY e.EncounterType''',
+         expect=lambda d: d['Encounters'].sum() == 240 and d['WithoutPrescription'].sum() == 76,
+         note='Aggregate prescriptions to one row per encounter before the LEFT JOIN, so an encounter is never '
+              'counted twice. LEFT JOIN plus IS NULL finds the encounters with no prescription.'),
 
     # ------------------------------------------------------------------ Advanced
     dict(level=A, sub='Claims', title='Claim arithmetic audit',
